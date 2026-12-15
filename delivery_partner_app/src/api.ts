@@ -208,7 +208,10 @@ export const riderApi = {
   earnings: (cursor?: string, budget?: RequestBudget) => request<Page<Earning>>(`/v1/rider/earnings${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, budget),
   cash: (budget?: RequestBudget) => request<{ cashInHandPaise: string; limitPaise: string | null }>("/v1/rider/cash-in-hand", budget),
   notifications: (budget?: RequestBudget) => request<Page<Notice>>("/v1/rider/notifications", budget),
-  appContent: (locale?: string, budget?: RequestBudget) => request<AppContentItem[]>(`/v1/rider/app-content${locale ? `?locale=${encodeURIComponent(locale)}` : ""}`, budget),
+  // The rider app also offers locales the content API does not serve (e.g. kn);
+  // normalize to a supported locale so the server applies its en fallback
+  // instead of rejecting the request.
+  appContent: (locale?: string, budget?: RequestBudget) => request<AppContentItem[]>(`/v1/rider/app-content${locale ? `?locale=${encodeURIComponent(locale === 'hi' || locale === 'te' ? locale : 'en')}` : ""}`, budget),
   readNotifications: () => post<void>("/v1/rider/notifications/read-all"),
   readNotification: (id: string) => post<void>(`/v1/rider/notifications/${encodeURIComponent(id)}/read`),
   registerDevice: (token: string) => post<void>("/v1/rider/device-tokens", { token, platform: "ANDROID", identifierType: "FCM_TOKEN" }),

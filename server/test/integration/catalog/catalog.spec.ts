@@ -76,6 +76,10 @@ beforeAll(async () => {
   await sql`INSERT INTO addresses(id,user_id,line1,pincode,contact_name,contact_phone,point,is_default) VALUES(${address}::uuid,${user}::uuid,'road','560001','name','+919876543210',ST_SetSRID(ST_MakePoint(77.6,13),4326)::geography,true)`.execute(
     db.db,
   );
+  // Serviceability is PIN-driven (057): map the test PIN to the test store.
+  await sql`INSERT INTO delivery_pincodes(id,pincode,store_id,locality,active) VALUES(${uuidV7()}::uuid,'560001',${store}::uuid,'Test city',true)`.execute(
+    db.db,
+  );
   await sql`INSERT INTO catalog_categories(id,name) VALUES(${category}::uuid,'Dairy')`.execute(
     db.db,
   );

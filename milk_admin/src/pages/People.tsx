@@ -1,5 +1,5 @@
 // ── §6 People — customers · rider applications · workforce (REAL API) ────────
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useForm, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -188,17 +188,26 @@ function RiderApplicationDrawer({ userId, onClose }: { userId: string | null; on
   const app: RiderApplicationDetail | null = appQ.data ?? null
   const actions = usePeopleActions()
   const [busyId, setBusyId] = useState<string | null>(null)
+  const decidingRef = useRef(false)
+  const [decideError, setDecideError] = useState<string | null>(null)
   const [viewingId, setViewingId] = useState<string | null>(null)
   const [viewError, setViewError] = useState<string | null>(null)
   const [rejectDoc, setRejectDoc] = useState<RiderApplicationDocument | null>(null)
   const [rejectReason, setRejectReason] = useState('')
 
   const decide = (doc: RiderApplicationDocument, approved: boolean, reason: string) => {
+    // One decision in flight at a time: the ref blocks a duplicate submit
+    // fired before React re-renders with the disabled state.
+    if (decidingRef.current) return
+    decidingRef.current = true
+    setDecideError(null)
     setBusyId(doc.id)
     actions.reviewRiderDocument(doc.id, approved, reason).mutate(undefined, {
-      onSuccess: () => { setBusyId(null); void appQ.refetch() },
+      onSuccess: () => { decidingRef.current = false; setBusyId(null); void appQ.refetch() },
       onError: (e) => {
+        decidingRef.current = false
         setBusyId(null)
+        setDecideError(e instanceof Error ? e.message : 'Could not record the decision.')
         // A stale or simultaneous decision conflicts: reload the current state.
         if (e instanceof ApiError && e.status === 409) void appQ.refetch()
       },
@@ -265,10 +274,10 @@ function RiderApplicationDrawer({ userId, onClose }: { userId: string | null; on
                       </Button>
                       {inReview && doc.status === 'pending' && (
                         <>
-                          <Button size="sm" variant="primary" disabled={busyId === doc.id} onClick={() => decide(doc, true, '')}>
+                          <Button size="sm" variant="primary" disabled={busyId !== null} onClick={() => decide(doc, true, '')}>
                             <Check className="h-3.5 w-3.5" /> Approve
                           </Button>
-                          <Button size="sm" variant="destructive" disabled={busyId === doc.id} onClick={() => { setRejectDoc(doc); setRejectReason('') }}>
+                          <Button size="sm" variant="destructive" disabled={busyId !== null} onClick={() => { setRejectDoc(doc); setRejectReason('') }}>
                             <X className="h-3.5 w-3.5" /> Reject
                           </Button>
                         </>
@@ -292,6 +301,7 @@ function RiderApplicationDrawer({ userId, onClose }: { userId: string | null; on
               ))}
             </div>
             {viewError && <p role="alert" className="mt-2 text-xs font-semibold text-destructive">{viewError}</p>}
+            {decideError && <p role="alert" className="mt-2 text-xs font-semibold text-destructive">{decideError}</p>}
             <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
               Decide documents here or from the assigned store's portal — both act on the same application.
             </p>
@@ -309,7 +319,7 @@ function RiderApplicationDrawer({ userId, onClose }: { userId: string | null; on
               <Button
                 variant="destructive"
                 size="md"
-                disabled={!rejectReason.trim() || (rejectDoc ? busyId === rejectDoc.id : false)}
+                disabled={!rejectReason.trim() || busyId !== null}
                 onClick={() => {
                   if (!rejectDoc || !rejectReason.trim()) return
                   const doc = rejectDoc

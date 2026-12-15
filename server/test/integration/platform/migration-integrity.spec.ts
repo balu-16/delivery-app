@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import { resolve } from 'node:path';
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { runner } from 'node-pg-migrate';
 import { Client } from 'pg';
 import { uuidV7 } from '../../../src/common/ids/ids.js';
@@ -216,4 +216,71 @@ it('migrates unexpired pending INVENTORY_COUNT rows to v2 under the approval loc
     [pendingId],
   );
   expect(Number(audit.rows[0]!.n)).toBe(1);
+});
+
+it('backfills UNDER_REVIEW review snapshots from the effective policy (072/073)', async () => {
+  // 072 adds the nullable snapshot column; application code owns the
+  // transition-time write, so here we execute the 073 backfill SQL itself
+  // against seeded pre-cutover rows.
+  const column = await client.query(
+    `SELECT udt_name, is_nullable FROM information_schema.columns
+     WHERE table_name='rider_profiles' AND column_name='review_required_documents'`,
+  );
+  expect(column.rows).toEqual([{ udt_name: '_text', is_nullable: 'YES' }]);
+  const seeded: string[] = [];
+  const seed = async (status: string, snapshot: string[] | null) => {
+    const user = uuidV7();
+    await client.query(
+      "INSERT INTO users(id,pool,cognito_sub,normalized_email,name) VALUES($1::uuid,'WORKFORCE',$1::text,$2,'snapshot-fixture')",
+      [user, `${user}@example.invalid`],
+    );
+    await client.query(
+      'INSERT INTO rider_profiles(user_id,status,review_required_documents) VALUES($1::uuid,$2,$3::text[])',
+      [user, status, snapshot],
+    );
+    seeded.push(user);
+    return user;
+  };
+  const snapshotOf = async (user: string) =>
+    (
+      await client.query<{ review_required_documents: string[] | null }>(
+        'SELECT review_required_documents FROM rider_profiles WHERE user_id=$1::uuid',
+        [user],
+      )
+    ).rows[0]!.review_required_documents;
+  const upSql = (
+    await readFile(resolve('db/migrations/073_rider_review_snapshot_backfill.sql'), 'utf8')
+  ).split('-- Down Migration')[0]!;
+  try {
+    const underReview = await seed('UNDER_REVIEW', null);
+    const approved = await seed('APPROVED', null);
+    const pending = await seed('PENDING', null);
+    const alreadySnapshotted = await seed('UNDER_REVIEW', ['licence']);
+    // The persisted policy is the effective pre-cutover policy.
+    await client.query(
+      "INSERT INTO app_config(key,value) VALUES('requiredRiderDocuments',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
+      [JSON.stringify(['licence', 'custom_proof'])],
+    );
+    await client.query(upSql);
+    expect(await snapshotOf(underReview)).toEqual(['licence', 'custom_proof']);
+    // Approved eligibility and editable applications are never rewritten,
+    // and an existing snapshot is preserved.
+    expect(await snapshotOf(approved)).toBeNull();
+    expect(await snapshotOf(pending)).toBeNull();
+    expect(await snapshotOf(alreadySnapshotted)).toEqual(['licence']);
+    // Without a persisted row the ConfigService default applies.
+    const defaulted = await seed('UNDER_REVIEW', null);
+    await client.query("DELETE FROM app_config WHERE key='requiredRiderDocuments'");
+    await client.query(upSql);
+    expect(await snapshotOf(defaulted)).toEqual([
+      'licence',
+      'vehicle_rc',
+      'id_proof',
+      'bank_proof',
+    ]);
+  } finally {
+    await client.query('DELETE FROM rider_profiles WHERE user_id = ANY($1::uuid[])', [seeded]);
+    await client.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [seeded]);
+    await client.query("DELETE FROM app_config WHERE key='requiredRiderDocuments'");
+  }
 });

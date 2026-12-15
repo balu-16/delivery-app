@@ -133,7 +133,7 @@ export class CatalogMediaService implements CatalogMedia {
     const found = await sql<{
       object_key: string;
       content_type: string;
-    }>`SELECT object_key,content_type FROM catalog_media WHERE id=${id}::uuid AND purpose IN ('PRODUCT_IMAGE','CONTENT_IMAGE') AND state='REGISTERED'`.execute(
+    }>`SELECT object_key,content_type FROM catalog_media m WHERE m.id=${id}::uuid AND m.purpose IN ('PRODUCT_IMAGE','CONTENT_IMAGE') AND m.state='REGISTERED' AND (m.purpose<>'PRODUCT_IMAGE' OR EXISTS(SELECT 1 FROM catalog_product_images im WHERE im.media_id=m.id))`.execute(
       this.db,
     );
     if (!found.rows[0] || !found.rows[0].object_key.startsWith('public/'))

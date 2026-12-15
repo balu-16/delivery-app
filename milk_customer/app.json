@@ -52,6 +52,13 @@
       "expo-secure-store",
       "expo-notifications",
       [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "DairyDirect uses the microphone so you can talk to Milo hands-free.",
+          "speechRecognitionPermission": "DairyDirect uses speech recognition to turn your voice into text for Milo."
+        }
+      ],
+      [
         "expo-image-picker",
         {
           "photosPermission": "DairyDirect uses the photo you choose for your profile cover.",

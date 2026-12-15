@@ -97,7 +97,9 @@ export class PostgresCatalogQuery implements CatalogQuery, SearchPort {
       product_id: string;
     }>`SELECT f.product_id::text FROM customer_favorites f
       JOIN catalog_products p ON p.id=f.product_id AND p.published AND p.deleted_at IS NULL
-      WHERE f.user_id=${user}::uuid AND f.active AND (${cursor ?? null}::uuid IS NULL OR f.product_id>${cursor ?? null}::uuid)
+      WHERE f.user_id=${user}::uuid AND f.active
+      AND EXISTS (SELECT 1 FROM catalog_variants v JOIN store_inventory i ON i.variant_id=v.id AND i.listed WHERE v.product_id=f.product_id AND v.deleted_at IS NULL)
+      AND (${cursor ?? null}::uuid IS NULL OR f.product_id>${cursor ?? null}::uuid)
       ORDER BY f.product_id LIMIT 101`.execute(this.db);
     const items = rows.rows.slice(0, 100).map((row) => row.product_id);
     return { items, nextCursor: rows.rows.length > 100 ? (items.at(-1) ?? null) : null };

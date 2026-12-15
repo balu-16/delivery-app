@@ -16,7 +16,12 @@ import type {
 import { dedupeKey } from '../domain/dedupe.js';
 import { planForEvent } from '../domain/matrix.js';
 import { nextRetryDelaySeconds, MAX_DELIVERY_ATTEMPTS } from '../domain/retry.js';
-import { renderTemplate, resolveLocale, selectTemplate } from '../domain/render.js';
+import {
+  renderTemplate,
+  resolveLocale,
+  selectTemplate,
+  type TemplateRow,
+} from '../domain/render.js';
 import { ChannelSender, recordSendFailure, type DeliveryContext } from './channel-send.js';
 import { resolveRecipients, userLocale } from './recipients.js';
 import { loadTemplates, QuietHoursSettings } from './settings.js';
@@ -158,6 +163,9 @@ export class PostgresNotificationPipeline implements NotificationPipeline {
         orderId: uuidAt(payload, 'orderId'),
         storeId: uuidAt(payload, 'storeId'),
       });
+      // Load the winning copy once per plan, not per recipient (§3E batch
+      // rule): every recipient/channel below resolves from this same set.
+      const templates = await loadTemplates(tx, [plan.templateKey]);
       for (const recipient of recipients) {
         if (
           (plan.class === 'PROMOTIONAL' || plan.category === 'ASSISTANT_UPDATES') &&
@@ -182,6 +190,7 @@ export class PostgresNotificationPipeline implements NotificationPipeline {
             eventType: event.eventType,
             aggregateId: event.aggregateId,
             transitionVersion: event.aggregateVersion,
+            templates,
           });
         }
       }
@@ -200,6 +209,7 @@ export class PostgresNotificationPipeline implements NotificationPipeline {
     dedupeContext: { eventType: string; aggregateId: string; transitionVersion: string };
   }): Promise<number> {
     let inserted = 0;
+    const templates = await loadTemplates(input.tx, [input.templateKey]);
     for (const recipientId of input.recipientIds)
       for (const channel of input.channels) {
         const created = await this.insertNotification(input.tx, {
@@ -215,6 +225,7 @@ export class PostgresNotificationPipeline implements NotificationPipeline {
           eventType: input.dedupeContext.eventType,
           aggregateId: input.dedupeContext.aggregateId,
           transitionVersion: input.dedupeContext.transitionVersion,
+          templates,
         });
         if (created) inserted += 1;
       }
@@ -250,6 +261,8 @@ export class PostgresNotificationPipeline implements NotificationPipeline {
       eventType: string;
       aggregateId: string;
       transitionVersion: string;
+      /** Preloaded per batch by the caller; loaded here only as a fallback. */
+      templates?: readonly TemplateRow[];
     },
   ): Promise<boolean> {
     const payload: Json = {
@@ -260,7 +273,7 @@ export class PostgresNotificationPipeline implements NotificationPipeline {
     // customize2 §3E: resolve the winning copy (override > default, locale/
     // channel fallback) once at creation and freeze it in rendered_* so a
     // later edit never rewrites an already-composed notification.
-    const templates = await loadTemplates(tx, [input.templateKey]);
+    const templates = input.templates ?? (await loadTemplates(tx, [input.templateKey]));
     const winning = selectTemplate(templates, input.templateKey, input.channel, input.locale);
     const renderedTitle = winning ? renderTemplate(winning.subject, input.data) : null;
     const renderedBody = winning ? renderTemplate(winning.body, input.data) : null;
@@ -311,7 +324,13 @@ export class PostgresNotificationPipeline implements NotificationPipeline {
       storedBody: row.rendered_body ?? null,
     };
     try {
-      const templates = await loadTemplates(this.db, [row.template_key]);
+      // Rows with frozen text send that text (sender prefers it); legacy
+      // rows without it fall back to the original seeded defaults only, so
+      // a later override never rewrites an already-composed delivery.
+      const hasStoredText = row.rendered_title !== null && row.rendered_body !== null;
+      const templates = await loadTemplates(this.db, [row.template_key], {
+        defaultsOnly: !hasStoredText,
+      });
       const outcome = await this.sender.send(
         context,
         row.class === 'PROMOTIONAL' ? await this.quiet.get() : { startMinute: 0, endMinute: 0 },

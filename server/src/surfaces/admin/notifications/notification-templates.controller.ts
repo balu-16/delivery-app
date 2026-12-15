@@ -8,8 +8,8 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { ApiBearerAuth, ApiOperation, ApiProperty } from '@nestjs/swagger';
+import { IsInt, IsString, MaxLength, Min } from 'class-validator';
 import { DomainErrorInterceptor } from '../../domain-errors.js';
 import { AuthPolicy, CurrentPrincipal } from '../../../modules/identity/contracts/http.js';
 import { IdentityGuard } from '../../../modules/identity/contracts/identity-guard.js';
@@ -22,7 +22,8 @@ import {
 class TemplateWriteDto {
   @ApiProperty() @IsString() @MaxLength(200) subject!: string;
   @ApiProperty() @IsString() @MaxLength(2000) body!: string;
-  @ApiPropertyOptional() @IsOptional() expectedVersion?: number;
+  // Revision is required on save (§3E): 0 = first publish over seeded copy.
+  @ApiProperty() @IsInt() @Min(0) expectedVersion!: number;
 }
 
 /** SUPER_ADMIN notification copy (customize2 §3E): list, publish/restore, history. */

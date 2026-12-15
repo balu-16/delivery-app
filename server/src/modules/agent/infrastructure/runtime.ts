@@ -52,7 +52,7 @@ import type {
 import type { CustomerTracking } from '../../dispatch/contracts/tasks.js';
 import type { Serviceability } from '../../serviceability/contracts/serviceability.js';
 import type { CouponValidation } from '../../coupons/contracts/coupons.js';
-import { createAssistantModel } from './llm/llm.factory.js';
+import { createAssistantModel, metaAssistantConfigured } from './llm/llm.factory.js';
 import { createReadTools } from './read-tools.js';
 import { AgentToolKit } from './tool-kit.js';
 import { AgentCandidateStore } from './product-candidates.js';
@@ -235,7 +235,9 @@ export class AgentRuntime {
     return {
       graph,
       kit,
-      modelLabel: `${this.config.get('LLM_PROVIDER')}/${this.config.get('LLM_MODEL')}`,
+      modelLabel: metaAssistantConfigured(this.config)
+        ? `meta/${this.config.get('META_MODEL')?.trim() || 'muse-ember-1.1'}`
+        : `${this.config.get('LLM_PROVIDER')}/${this.config.get('LLM_MODEL')}`,
     };
   }
 

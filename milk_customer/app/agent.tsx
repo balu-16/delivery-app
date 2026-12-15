@@ -14,7 +14,7 @@ import { AssistantDecisionSheet } from '@/components/connected/AssistantDecision
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { addressContinuationKey, continuationText, lastShoppingRequest, readAddressContinuation, type AddressContinuation } from '@/src/agent/address-continuation';
 import { decisionWasRecorded } from '@/src/agent/confirmation-recovery';
-import { agentClient } from '@/src/agent/client';
+import { agentClient, agentTurnBlocker } from '@/src/agent/client';
 import { pendingCardActionKey, readPendingCardAction, type PendingCardAction } from '@/src/agent/pending-card-action';
 import { toolActivity, updateActiveTools } from '@/src/agent/activity';
 import { agentStrings } from '@/src/agent/strings';
@@ -33,6 +33,9 @@ import {
   type CartChoiceReference, type CartChoiceSelection, type PendingCartChoice,
 } from '@/src/agent/cart-choice';
 import { welcomeFor } from '@/src/agent/welcome';
+import { MiloOrb } from '@/components/connected/MiloOrb';
+import { miloGreetingFor, orbPressAction, VoiceConversationController, type VoiceState } from '@/src/agent/voice';
+import { createNativeVoicePorts, requestVoiceAccess, voiceAccessGranted, voiceSupported } from '@/src/agent/voice-native';
 import { images } from '@/constants/assets';
 
 const initialConfig: AgentConfig = { enabled: false, suggestedPrompts: [], maxMessageChars: 2000, disclosureVersion: '1', supportedLocales: ['en'] };
@@ -47,7 +50,7 @@ export default function AssistantScreen() {
   const profile = useCustomer(state => state.profile);
   const params = useLocalSearchParams<{ threadId?: string; nudgeName?: string }>();
   const threadId = typeof params.threadId === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(params.threadId) ? params.threadId : undefined;
-  const locale: AgentLocale = 'en';
+  const locale: AgentLocale = profile?.locale === 'hi' || profile?.locale === 'te' ? profile.locale : 'en';
   const nudgeName = typeof params.nudgeName === 'string' ? params.nudgeName.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 100) : '';
   return <AssistantConversation key={`${profile?.userId ?? ''}:${locale}:${threadId ?? ''}:${nudgeName}`} userId={profile?.userId ?? ''} locale={locale} initialThreadId={threadId} profileName={profile?.name ?? ''} nudgeName={nudgeName} />;
 }
@@ -77,6 +80,11 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const [historyCursor, setHistoryCursor] = useState<string | null>(null), [historyBusy, setHistoryBusy] = useState(false), [historyError, setHistoryError] = useState('');
   const [addressSeed, setAddressSeed] = useState<{ addressId?: string; line1?: string; line2?: string; pincode?: string; phone?: string; contact?: string; focus?: 'line1' | 'pincode' | 'phone' } | undefined>();
   const [streaming, setStreaming] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceState>('idle');
+  const [voiceInterim, setVoiceInterim] = useState('');
+  const voiceController = useRef<VoiceConversationController | null>(null);
+  const voiceSend = useRef<(text: string) => void>(() => undefined);
+  const profileNameRef = useRef(profileName);
   const [pendingAttach, setPendingAttach] = useState<{ threadId: string; runId: string } | null>(null);
   const [showBrowseNotice, setShowBrowseNotice] = useState(false), [alertsEnabled, setAlertsEnabled] = useState(false);
   const pushStatus = usePushStatus(state => state.status);
@@ -274,6 +282,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
         hasReply = true;
         if (!activeTools.length && !waitingForConfirmation) setStatus('');
         setThread(current => current ? { ...current, messages: current.messages.map(message => message.id === temporaryId ? { ...message, text: message.text + delta } : message) } : current);
+        voiceController.current?.handleAgentDelta(delta);
       }
       if (event.event === 'card') {
         const card = extractCard(event.data);
@@ -338,6 +347,8 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
         } catch { /* Keep the on-screen response until reconnection. */ }
       }
     } finally {
+      if (!runFailure && !abort.signal.aborted) voiceController.current?.handleAgentTurnComplete();
+      else voiceController.current?.interrupt();
       if (controller.current === abort) controller.current = null;
       if (mounted.current) { setStreaming(false); setStatus(''); setShowBrowseNotice(false); }
     }
@@ -348,9 +359,11 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
     try { await agentClient.cancel(thread.id); }
     catch { stopRequested.current = false; setError(t.error); }
   };
+  const activeChoice = thread?.messages.flatMap(message => message.cards).reverse()
+    .find(card => !submittedChoices[card.cardId] && cartChoiceOpen(card));
   const send = (value = input) => {
     const text = value.trim(); if (!text || streaming || busy || thread?.status === 'archived' || text.length > config.maxMessageChars) return;
-    if (!cardStorageReady || !choiceStorageReady || pendingCardAction.current || pendingChoice.current) { setError('Finish the previous cart update before continuing.'); return; }
+    if (!cardStorageReady || !choiceStorageReady || pendingCardAction.current || pendingChoice.current) { setError(t.cartUpdatePending); return; }
     if (/\b(?:never mind|nevermind|forget|cancel|stop)\b/i.test(text) && continuationRef.current && thread && userId) {
       continuationRef.current = null; setPendingContinuation(null);
       const key = addressContinuationKey(userId, thread.id);
@@ -360,6 +373,59 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
     const current = pending.current?.text === text ? pending.current : { id: randomUUID(), text, choice };
     pending.current = current; setCanRetry(true); setInput(''); void run('message', current);
   };
+  const getVoiceController = () => {
+    if (!voiceController.current) {
+      let controller!: VoiceConversationController;
+      const ports = createNativeVoicePorts({
+        onResult: (text, isFinal) => controller.handleResult(text, isFinal),
+        onEnd: () => controller.handleRecognizerEnd(),
+        onError: () => controller.handleRecognizerError(),
+      });
+      controller = new VoiceConversationController({
+        ...ports,
+        locale,
+        greeting: () => miloGreetingFor(profileNameRef.current, t.miloGreeting, t.miloGreetingNoName),
+        onSend: text => voiceSend.current(text),
+        onState: (state, interim) => { setVoiceState(state); setVoiceInterim(interim); },
+      });
+      voiceController.current = controller;
+    }
+    return voiceController.current;
+  };
+  const toggleVoice = async () => {
+    const existing = voiceController.current;
+    if (existing?.active) { existing.stop(); return; }
+    if (!voiceSupported()) { setError(t.voiceUnsupported); return; }
+    if (!(await voiceAccessGranted()) && !(await requestVoiceAccess())) { setError(t.voicePermissionDenied); return; }
+    getVoiceController().startStandby();
+  };
+  const pressOrb = () => {
+    const controller = voiceController.current;
+    // Tap semantics live in orbPressAction (voice.ts): wake in standby,
+    // interrupt while waking/speaking/thinking, stop while listening.
+    switch (orbPressAction(controller?.state ?? 'idle', controller?.active ?? false)) {
+      case 'wake': controller?.wake(); break;
+      case 'interrupt': controller?.interrupt(); break;
+      case 'stop': controller?.stop(); break;
+      default: void toggleVoice();
+    }
+  };
+  const currentThreadId = thread?.id;
+  const currentThreadStatus = thread?.status;
+  useEffect(() => {
+    if (consent !== 'accepted' || !currentThreadId || currentThreadStatus === 'archived') return undefined;
+    let cancelled = false;
+    void (async () => {
+      if (voiceSupported() && (await voiceAccessGranted()) && !cancelled) getVoiceController().startStandby();
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [consent, currentThreadId, currentThreadStatus]);
+  // Consent withdrawn or thread archived: the mic must stop with the chat.
+  useEffect(() => {
+    if (consent !== 'accepted' || currentThreadStatus === 'archived') voiceController.current?.stop();
+  }, [consent, currentThreadStatus]);
+  useEffect(() => () => { voiceController.current?.stop(); }, []);
   const setRecoverCardAction = (recover: boolean) => setCardStorage(current =>
     current && current.threadId === thread?.id ? { ...current, recover } : current,
   );
@@ -367,6 +433,24 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   useEffect(() => {
     attachRef.current = (threadId, runId) => { void run('attach', { id: runId, threadId }); };
     continuationRunRef.current = (id, text) => {pending.current = {id,text};setCanRetry(true);void run('message',{id,text});};
+    voiceSend.current = text => {
+      // Voice turns go through the same send() path (same thread, tools,
+      // pending cards and confirmations as text). Pre-check with the shared
+      // guard so a rejected spoken turn returns the controller to listening
+      // instead of hanging in 'thinking' waiting for a run that never starts.
+      const blocker = agentTurnBlocker({
+        text, streaming, busy, threadStatus: thread?.status, maxMessageChars: config.maxMessageChars,
+        cardStorageReady, choiceStorageReady,
+        pendingCardAction: !!pendingCardAction.current, pendingChoice: !!pendingChoice.current,
+      });
+      if (blocker) {
+        voiceController.current?.interrupt();
+        setError(blocker === 'archived' ? t.archived : blocker === 'cartBusy' ? t.cartUpdatePending : t.voiceBusy);
+        return;
+      }
+      send(text);
+    };
+    profileNameRef.current = profileName;
   });
   useEffect(() => {
     if (!busy && !streaming && pendingAttach && attachedRun.current !== pendingAttach.runId) {
@@ -548,10 +632,13 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       </View>}
     </View>;
   };
-  const activeChoice = thread?.messages.flatMap(message => message.cards).reverse()
-    .find(card => !submittedChoices[card.cardId] && cartChoiceOpen(card));
   const choicePending = !!activeChoice;
   const footerStatus = status || (consent === 'loading' ? t.loading : '') || (choicePending && !streaming && !busy ? t.activityChoice : '');
+  const voiceLabel = voiceState === 'listening' ? (voiceInterim.trim() ? voiceInterim.trim() : t.voiceListening)
+    : voiceState === 'speaking' || voiceState === 'waking' ? t.voiceSpeaking
+    : voiceState === 'thinking' ? t.thinking
+    : voiceState === 'error' ? t.error
+    : voiceState === 'standby' ? t.voiceWakeHint : undefined;
   return <View style={[styles.root, { paddingTop: insets.top }]}>
     <View style={styles.header}><Pressable accessibilityRole="button" accessibilityLabel={t.close} hitSlop={12} onPress={() => router.back()}><Ionicons name="arrow-back" size={24} color="#263520" /></Pressable><Text style={styles.headerTitle}>{t.title}</Text>{consent === 'accepted' && <><Pressable accessibilityRole="button" accessibilityLabel="Chat history" hitSlop={10} disabled={busy || streaming} onPress={() => { setHistoryOpen(true); void loadChatHistory(); }} style={styles.headerButton}><Ionicons name="time-outline" size={23} color="#365a25" /></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Ask support" hitSlop={10} onPress={() => setSupportOpen(true)} style={styles.headerButton}><Ionicons name="headset-outline" size={23} color="#365a25" /></Pressable><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={newChat} style={styles.headerButton}><Text style={styles.link}>{t.newChat}</Text></Pressable></>}</View>
     {consent === 'required' ? <View style={styles.consent}><Ionicons name="chatbubble-ellipses-outline" size={36} color="#405f29" /><Text style={styles.heading}>{t.consentTitle}</Text><Text style={styles.body}>{t.consentBody}</Text>{!!error && <Text style={styles.error}>{error}</Text>}<Pressable accessibilityRole="button" disabled={busy} onPress={() => void accept()} style={styles.primary}><Text style={styles.primaryText}>{t.agree}</Text></Pressable><Pressable accessibilityRole="button" onPress={() => router.back()} style={styles.secondary}><Text style={styles.link}>{t.decline}</Text></Pressable></View>
@@ -563,8 +650,9 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       {recoverCardAction && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart update needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const action = pendingCardAction.current; if (action) void cardAction(action.cardId, action.action, JSON.parse(action.payload) as Record<string, unknown>); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
       {recoverChoice && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart choice needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const choice = pendingChoice.current; if (choice) void cardAction(choice.cardId, 'cart_choice', { choiceId: choice.choiceId, choiceVersion: choice.choiceVersion, variantId: choice.variantId, quantity: choice.quantity }).catch(() => undefined); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
       {!!error && <View style={styles.errorRow}><Text style={styles.error}>{error}</Text>{canRetry ? <Pressable onPress={() => send(pending.current?.text)}><Text style={styles.link}>{t.retry}</Text></Pressable> : consent === 'loading' ? <Pressable onPress={() => { setError(''); setLoadAttempt(value => value + 1); }}><Text style={styles.link}>{t.retry}</Text></Pressable> : null}</View>}
-      {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}><TextInput style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} /><Pressable style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
+      {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}><Pressable style={[styles.voiceButton, voiceState !== 'idle' && styles.voiceButtonActive]} accessibilityRole="button" accessibilityLabel={voiceState !== 'idle' ? t.stop : t.voiceWakeHint} onPress={() => void toggleVoice()}><Ionicons name={voiceState !== 'idle' ? 'mic-off-outline' : 'mic-outline'} size={20} color="#fff" /></Pressable><TextInput style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} /><Pressable style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
     </KeyboardAvoidingView>}
+    {consent === 'accepted' && thread?.status !== 'archived' ? <MiloOrb state={voiceState} label={voiceLabel} accessibilityLabel={voiceLabel ?? t.voiceWakeHint} onPress={pressOrb} /> : null}
     <AddressPanel visible={addressOpen} seed={addressSeed} onClose={() => setAddressOpen(false)} onAddressSaved={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:true,selected:false});}} onLocationConfirmed={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:false,selected:true});}} />
     <AssistantHelpSheet visible={supportOpen} onClose={() => setSupportOpen(false)} />
     <AssistantDecisionSheet key={decisionCard?.cardId ?? 'closed'} card={decisionCard} onClose={() => setDecisionCard(null)}
@@ -591,6 +679,6 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#f8f9f6' }, grow: { flex: 1 }, header: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, backgroundColor: '#fff', borderBottomWidth: 1, borderColor: '#e1e3dc' }, headerTitle: { flex: 1, fontSize: 19, fontWeight: '700', color: '#263520' }, headerButton: { minHeight: 44, justifyContent: 'center' }, historyItem: { padding: 12, borderRadius: 12, borderWidth: 1, borderColor: '#e1e3dc', gap: 4 }, historyTitle: { fontSize: 15, fontWeight: '600', color: '#263520' },
   consent: { flex: 1, justifyContent: 'center', padding: 28, gap: 18 }, branding: { alignItems: 'center', gap: 16 }, brandArt: { width: '100%', height: 180, borderRadius: 22 }, brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 }, heading: { color: '#263520', fontSize: 22, fontWeight: '700' }, body: { fontSize: 15, lineHeight: 22, color: '#293027' }, link: { color: '#365a25', fontWeight: '700' }, primary: { backgroundColor: '#405f29', minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12 }, primaryText: { color: '#fff', fontWeight: '700' }, secondary: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   list: { padding: 16, gap: 12, flexGrow: 1 }, empty: { paddingVertical: 28, gap: 16 }, suggestions: { gap: 8, alignItems: 'flex-start' }, chip: { padding: 12, minHeight: 44, borderRadius: 18, borderWidth: 1, borderColor: '#d8dfd0', backgroundColor: '#fff' }, message: { maxWidth: '92%', borderRadius: 14, padding: 12, gap: 8 }, userMessage: { alignSelf: 'flex-end', backgroundColor: '#e3eddb' }, assistantMessage: { alignSelf: 'flex-start', backgroundColor: '#fff', borderWidth: 1, borderColor: '#e6e9e3' },
-  status: { paddingHorizontal: 18, paddingBottom: 5, color: '#687263' }, browseNotice: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginBottom: 8, padding: 10, borderRadius: 10, backgroundColor: '#edf3e7' }, browseText: { flex: 1, color: '#405f29', fontSize: 13, lineHeight: 18 }, errorRow: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 6 }, error: { color: '#a2382e', flexShrink: 1 }, composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, backgroundColor: '#fff', paddingHorizontal: 12, paddingTop: 10, borderTopWidth: 1, borderColor: '#e1e3dc' }, input: { flex: 1, backgroundColor: '#f4f5f2', borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10, minHeight: 46, maxHeight: 120, color: '#252820', fontSize: 15 }, send: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: '#405f29' },
+  status: { paddingHorizontal: 18, paddingBottom: 5, color: '#687263' }, browseNotice: { flexDirection: 'row', alignItems: 'center', gap: 10, marginHorizontal: 16, marginBottom: 8, padding: 10, borderRadius: 10, backgroundColor: '#edf3e7' }, browseText: { flex: 1, color: '#405f29', fontSize: 13, lineHeight: 18 }, errorRow: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 6 }, error: { color: '#a2382e', flexShrink: 1 }, composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, backgroundColor: '#fff', paddingHorizontal: 12, paddingTop: 10, borderTopWidth: 1, borderColor: '#e1e3dc' }, input: { flex: 1, backgroundColor: '#f4f5f2', borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10, minHeight: 46, maxHeight: 120, color: '#252820', fontSize: 15 }, send: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: '#405f29' }, voiceButton: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: '#8a9a7b' }, voiceButtonActive: { backgroundColor: '#e8764b' },
   feedback: { flexDirection: 'row', gap: 18, alignItems: 'center', paddingTop: 6 }, activity: {alignSelf:'flex-start', color:'#687263', fontSize:13, paddingHorizontal:4, paddingVertical:4},
 });

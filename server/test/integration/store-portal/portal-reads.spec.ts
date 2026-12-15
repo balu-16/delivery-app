@@ -96,21 +96,21 @@ beforeAll(async () => {
   await sql`INSERT INTO cities(id,name,bounds) VALUES(${city}::uuid,'city',ST_GeomFromText('POLYGON((77 12,78 12,78 14,77 14,77 12))',4326))`.execute(
     db.db,
   );
-  await sql`INSERT INTO stores(id,legal_entity_id,city_id,name,location,status,hourly_capacity) VALUES
-    (${storeId}::uuid,${entity}::uuid,${city}::uuid,'Portal Store',ST_SetSRID(ST_MakePoint(77.6,13),4326)::geography,'ONLINE',10),
-    (${otherStoreId}::uuid,${entity}::uuid,${city}::uuid,'Other Store',ST_SetSRID(ST_MakePoint(77.7,13.1),4326)::geography,'ONLINE',10)`.execute(
+  await sql`INSERT INTO stores(id,legal_entity_id,city_id,name,location,status,hourly_capacity,version) VALUES
+    (${storeId}::uuid,${entity}::uuid,${city}::uuid,'Portal Store',ST_SetSRID(ST_MakePoint(77.6,13),4326)::geography,'ONLINE',10,2),
+    (${otherStoreId}::uuid,${entity}::uuid,${city}::uuid,'Other Store',ST_SetSRID(ST_MakePoint(77.7,13.1),4326)::geography,'ONLINE',10,1)`.execute(
     db.db,
   );
   await sql`INSERT INTO store_hours(store_id,weekday,start_minute,end_minute) VALUES(${storeId}::uuid,1,480,1080)`.execute(
     db.db,
   );
-  await sql`INSERT INTO store_status_history(store_id,version,previous_status,status,reason,actor_id)
-    VALUES(${storeId}::uuid,1,'OFFLINE','ONLINE',NULL,${managerId}::uuid),
-      (${storeId}::uuid,2,'ONLINE','PAUSED','test pause',${managerId}::uuid)`.execute(db.db);
   await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name,email_verified)
     VALUES(${managerId}::uuid,'WORKFORCE','portal-reads-manager','portal-reads-manager@example.test','Portal Manager',true)`.execute(
     db.db,
   );
+  await sql`INSERT INTO store_status_history(store_id,version,previous_status,status,reason,actor_id)
+    VALUES(${storeId}::uuid,1,'OFFLINE','ONLINE',NULL,${managerId}::uuid),
+      (${storeId}::uuid,2,'ONLINE','PAUSED','test pause',${managerId}::uuid)`.execute(db.db);
   await sql`INSERT INTO user_roles(user_id,role) VALUES(${managerId}::uuid,'STORE_MANAGER')`.execute(
     db.db,
   );
@@ -139,7 +139,7 @@ beforeAll(async () => {
     VALUES(${batch}::uuid,${storeId}::uuid,${variant}::uuid,'PORTAL-B1','ACTIVE',10,0,clock_timestamp() + interval '20 days')`.execute(
     db.db,
   );
-  await sql`INSERT INTO inventory_operations(reference,kind,actor_id) VALUES('portal-receipt-1','RECEIPT',${managerId}::uuid)`.execute(
+  await sql`INSERT INTO inventory_operations(reference,kind,request_hash) VALUES('portal-receipt-1','RECEIPT','portal-receipt-hash')`.execute(
     db.db,
   );
   await sql`INSERT INTO inventory_ledger(id,reference,store_id,variant_id,batch_id,kind,on_hand_delta,reserved_delta,actor_id)
@@ -322,7 +322,7 @@ maybeRun('marks an owned notification unread and rejects cross-store facts', asy
     headers: { cookie: managerCookie, 'x-store-csrf': managerCsrf },
     payload: {},
   });
-  expect(marked.statusCode).toBe(200);
+  expect(marked.statusCode).toBe(201);
   const after = (await get('/v1/store/notifications')) as {
     items: Array<{ id: string; readAt: string | null }>;
   };
@@ -376,12 +376,12 @@ maybeRun('exposes pause capabilities and the inventory approval threshold', asyn
 });
 
 maybeRun('manager pause is resumable by the manager and records MANAGER provenance', async () => {
-  expect((await postStatus('PAUSED', 'staff shortage')).statusCode).toBe(200);
+  expect((await postStatus('PAUSED', 'staff shortage')).statusCode).toBe(201);
   const paused = await statusView();
   expect(paused.store.status).toBe('PAUSED');
   expect(paused.store.canResume).toBe(true);
   expect(paused.store.restrictionReason).toBe('STORE_NOT_ONLINE');
-  expect((await postStatus('ONLINE')).statusCode).toBe(200);
+  expect((await postStatus('ONLINE')).statusCode).toBe(201);
   const resumed = await statusView();
   expect(resumed.store.status).toBe('ONLINE');
   const latest = (
@@ -410,18 +410,30 @@ maybeRun('manager cannot resume admin, system or legacy pauses', async () => {
   const legacyDenied = await postStatus('ONLINE');
   expect(legacyDenied.statusCode).toBe(403);
   expect((legacyDenied.json() as { code: string }).code).toBe('STORE_RESUME_NOT_MANAGER_OWNED');
+  // Restore ONLINE for the following tests (direct write: a legacy pause
+  // cannot be cleared through the manager surface by design).
+  const restored = (
+    await sql<{
+      version: string;
+    }>`UPDATE stores SET status='ONLINE',pause_reason=NULL,version=version+1
+      WHERE id=${storeId}::uuid RETURNING version::text AS version`.execute(db.db)
+  ).rows[0]!;
+  await sql`INSERT INTO store_status_history(store_id,version,previous_status,status,reason,actor_id,source)
+    VALUES(${storeId}::uuid,${restored.version}::bigint,'PAUSED','ONLINE',NULL,NULL,'ADMIN')`.execute(
+    db.db,
+  );
 });
 
 maybeRun(
   'simultaneous resumes leave exactly one winner and delivery reads survive a pause',
   async () => {
-    expect((await postStatus('PAUSED', 'simultaneous resume check')).statusCode).toBe(200);
+    expect((await postStatus('PAUSED', 'simultaneous resume check')).statusCode).toBe(201);
     const [first, second] = await Promise.all([postStatus('ONLINE'), postStatus('ONLINE')]);
     const codes = [first.statusCode, second.statusCode].sort();
-    expect(codes).toEqual([200, 403]);
+    expect(codes).toEqual([201, 403]);
     // Active orders keep a fulfillment path while the store is paused again:
     // the pick-task queue remains readable.
-    expect((await postStatus('PAUSED', 'keep fulfilling active orders')).statusCode).toBe(200);
+    expect((await postStatus('PAUSED', 'keep fulfilling active orders')).statusCode).toBe(201);
     const queue = (await get(`/v1/store/pick-tasks?storeId=${storeId}&scope=ALL`)) as {
       items: unknown[];
     };
@@ -429,14 +441,30 @@ maybeRun(
     const paused = await statusView();
     expect(paused.store.status).toBe('PAUSED');
     expect(paused.store.canResume).toBe(true);
-    expect((await postStatus('ONLINE')).statusCode).toBe(200);
+    expect((await postStatus('ONLINE')).statusCode).toBe(201);
   },
 );
 
 maybeRun('manager pause requires an ONLINE store', async () => {
-  expect((await postStatus('PAUSED', 'pause first')).statusCode).toBe(200);
+  expect((await postStatus('PAUSED', 'pause first')).statusCode).toBe(201);
   const denied = await postStatus('PAUSED', 'pause twice');
   expect(denied.statusCode).toBe(403);
   expect((denied.json() as { code: string }).code).toBe('STORE_PAUSE_NOT_ALLOWED');
-  expect((await postStatus('ONLINE')).statusCode).toBe(200);
+  expect((await postStatus('ONLINE')).statusCode).toBe(201);
+});
+
+maybeRun('legacy store approval route denies managers with a clear admin-only code', async () => {
+  const server = app.getHttpAdapter().getInstance();
+  const denied = await server.inject({
+    method: 'POST',
+    url: `/v1/store/inventory/approvals/${uuidV7()}/approve`,
+    headers: {
+      cookie: managerCookie,
+      'x-store-csrf': managerCsrf,
+      'idempotency-key': 'legacy-approve-denied',
+    },
+    payload: {},
+  });
+  expect(denied.statusCode).toBe(403);
+  expect((denied.json() as { code: string }).code).toBe('INVENTORY_APPROVAL_ADMIN_ONLY');
 });

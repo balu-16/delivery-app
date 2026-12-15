@@ -23,6 +23,10 @@ const en = {
   browseNotice: 'You can browse the app while your assistant works. We’ll send an alert when there is an update.',
   browseNoticeNoPush: 'You can browse the app while your assistant works. Return here to see the result.', dismissNotice: 'Dismiss notice',
   activityOffline: 'Connection lost. Your assistant may still be working; reopen the chat to check.', archived: 'This conversation is archived. Start a new chat to continue.',
+  miloGreeting: 'Hey {name}, how are you? What can I do for you today?', miloGreetingNoName: 'Hey there, how are you? What can I do for you today?',
+  voiceListening: 'Listening… speak now', voiceSpeaking: 'Milo is speaking… tap the orb to interrupt', voiceWakeHint: 'Say “Hey Milo” or tap the dot',
+  voicePermissionDenied: 'Microphone permission is needed for voice chat.', voiceUnsupported: 'Voice chat is not available on this device.',
+  voiceBusy: 'Finish the previous request before continuing.', cartUpdatePending: 'Finish the previous cart update before continuing.',
 } as const;
 export type AgentDictionary = { [K in keyof typeof en]: string };
 type Dictionary = AgentDictionary;
@@ -51,6 +55,10 @@ const hi: Dictionary = {
   browseNotice: 'सहायक के काम करते समय आप ऐप देख सकते हैं। अपडेट होने पर हम सूचना भेजेंगे।',
   browseNoticeNoPush: 'सहायक के काम करते समय आप ऐप देख सकते हैं। परिणाम देखने के लिए यहां लौटें।', dismissNotice: 'सूचना बंद करें',
   activityOffline: 'कनेक्शन टूट गया। आपका सहायक अभी काम कर रहा हो सकता है; जांचने के लिए चैट फिर खोलें।', archived: 'यह बातचीत संग्रहित है। आगे बढ़ने के लिए नई बातचीत शुरू करें।',
+  miloGreeting: 'नमस्ते {name}, आप कैसे हैं? मैं आज आपकी क्या मदद कर सकता हूँ?', miloGreetingNoName: 'नमस्ते, आप कैसे हैं? मैं आज आपकी क्या मदद कर सकता हूँ?',
+  voiceListening: 'सुन रहा हूँ… अब बोलिए', voiceSpeaking: 'मिलो बोल रहा है… बीच में रोकने के लिए गोले पर टैप करें', voiceWakeHint: '“Hey Milo” कहें या बिंदु टैप करें',
+  voicePermissionDenied: 'वॉयस चैट के लिए माइक्रोफ़ोन अनुमति आवश्यक है।', voiceUnsupported: 'इस डिवाइस पर वॉयस चैट उपलब्ध नहीं है।',
+  voiceBusy: 'जारी रखने से पहले पिछला अनुरोध पूरा करें।', cartUpdatePending: 'जारी रखने से पहले पिछला कार्ट अपडेट पूरा करें।',
 };
 const te: Dictionary = {
   title: 'సహాయకుడు', close: 'మూసివేయి', newChat: 'కొత్త సంభాషణ', input: 'మీ ఆర్డర్ లేదా ఉత్పత్తుల గురించి అడగండి', send: 'పంపు', stop: 'ఆపు',
@@ -77,6 +85,14 @@ const te: Dictionary = {
   browseNotice: 'సహాయకుడు పనిచేస్తుండగా మీరు యాప్‌ను చూడవచ్చు. అప్‌డేట్ వచ్చినప్పుడు మీకు నోటిఫికేషన్ పంపుతాం.',
   browseNoticeNoPush: 'సహాయకుడు పనిచేస్తుండగా మీరు యాప్‌ను చూడవచ్చు. ఫలితం కోసం ఇక్కడికి తిరిగి రండి.', dismissNotice: 'సూచనను మూసివేయండి',
   activityOffline: 'కనెక్షన్ పోయింది. మీ సహాయకుడు ఇంకా పనిచేస్తూ ఉండవచ్చు; తనిఖీ చేయడానికి చాట్‌ను మళ్లీ తెరవండి.', archived: 'ఈ సంభాషణ ఆర్కైవ్ చేయబడింది. కొనసాగించడానికి కొత్త చాట్ ప్రారంభించండి.',
+  miloGreeting: 'హలో {name}, మీరు ఎలా ఉన్నారు? ఈ రోజు నేను మీకు ఎలా సహాయం చేయగలను?', miloGreetingNoName: 'హలో, మీరు ఎలా ఉన్నారు? ఈ రోజు నేను మీకు ఎలా సహాయం చేయగలను?',
+  voiceListening: 'వింటున్నాను… ఇప్పుడు మాట్లాడండి', voiceSpeaking: 'మిలో మాట్లాడుతోంది… అంతరాయం కోసం గోళంపై నొక్కండి', voiceWakeHint: '“Hey Milo” అని చెప్పండి లేదా చుక్కను నొక్కండి',
+  voicePermissionDenied: 'వాయిస్ చాట్‌కు మైక్రోఫోన్ అనుమతి అవసరం.', voiceUnsupported: 'ఈ పరికరంలో వాయిస్ చాట్ అందుబాటులో లేదు.',
+  voiceBusy: 'కొనసాగించే ముందు మునుపటి అభ్యర్థనను పూర్తి చేయండి.', cartUpdatePending: 'కొనసాగించే ముందు మునుపటి కార్ట్ నవీకరణను పూర్తి చేయండి.',
 };
 const dictionaries: Record<'en' | 'hi' | 'te', Dictionary> = { en, hi, te };
-export function agentStrings(_locale?: string | null): Dictionary { return dictionaries.en; }
+export function agentStrings(locale?: string | null): Dictionary {
+  const language = locale?.trim().toLowerCase().split(/[-_]/, 1)[0];
+  if (language === 'hi' || language === 'te') return dictionaries[language];
+  return dictionaries.en;
+}

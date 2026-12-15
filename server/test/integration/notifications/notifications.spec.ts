@@ -536,13 +536,19 @@ describe('admin push campaigns', () => {
       platform: 'ANDROID',
       app: 'CUSTOMER',
     });
+    const campaigns = new PostgresPushCampaigns(db.db);
+    // PLATFORM counts are over the whole shared world, so capture the WEB
+    // baseline before this customer's web device registers.
+    const webBefore = (await campaigns.preview({
+      target: { mode: 'PLATFORM', apps: ['CUSTOMER'], platform: 'WEB' },
+      kind: 'OPERATIONAL',
+    })) as { devices: number; users: number };
     await tokens.register(customer, {
       token: 'campaign-modes-web-fid-0123456',
       platform: 'WEB',
       app: 'CUSTOMER',
       identifierType: 'FID',
     });
-    const campaigns = new PostgresPushCampaigns(db.db);
     // USERS mode counts devices+users for the selected accounts only.
     expect(
       await campaigns.preview({
@@ -550,13 +556,14 @@ describe('admin push campaigns', () => {
         kind: 'OPERATIONAL',
       }),
     ).toEqual({ devices: 2, users: 1 });
-    // PLATFORM mode restricts to the chosen device platform.
+    // PLATFORM mode restricts to the chosen device platform: exactly this
+    // customer's new web device (and user) joins the shared-world baseline.
     expect(
       await campaigns.preview({
         target: { mode: 'PLATFORM', apps: ['CUSTOMER'], platform: 'WEB' },
         kind: 'OPERATIONAL',
       }),
-    ).toMatchObject({ devices: 1 });
+    ).toEqual({ devices: webBefore.devices + 1, users: webBefore.users + 1 });
     // No-recipient create is rejected; oversized user selection is rejected.
     await expect(
       campaigns.create(world.admin, 'campaign-empty', {
@@ -612,6 +619,259 @@ describe('admin push campaigns', () => {
     expect(detail.results.length).toBeGreaterThan(0);
     expect(detail.results.some((row) => row.status === 'PENDING')).toBe(true);
   });
+  test('ALL preview counts every active device/user in the apps; wrong-app USERS selection finds no recipients', async () => {
+    const { PostgresPushCampaigns } =
+      await import('../../../src/modules/notifications/infrastructure/postgres-campaigns.js');
+    const campaigns = new PostgresPushCampaigns(db.db);
+    const targetAll = { mode: 'ALL' as const, apps: ['CUSTOMER' as const] };
+    const before = (await campaigns.preview({ target: targetAll, kind: 'OPERATIONAL' })) as {
+      devices: number;
+      users: number;
+    };
+    const c1 = uuid(1001);
+    const c2 = uuid(1002);
+    await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name) VALUES(${c1}::uuid,'CUSTOMER','campaign-all-1','campaign-all-1@example.test','All One'),(${c2}::uuid,'CUSTOMER','campaign-all-2','campaign-all-2@example.test','All Two')`.execute(
+      db.db,
+    );
+    await tokens.register(c1, {
+      token: 'campaign-all-c1-android-012345',
+      platform: 'ANDROID',
+      app: 'CUSTOMER',
+    });
+    await tokens.register(c2, {
+      token: 'campaign-all-c2-android-012345',
+      platform: 'ANDROID',
+      app: 'CUSTOMER',
+    });
+    await tokens.register(c2, {
+      token: 'campaign-all-c2-web-fid-0123456',
+      platform: 'WEB',
+      app: 'CUSTOMER',
+      identifierType: 'FID',
+    });
+    const after = (await campaigns.preview({ target: targetAll, kind: 'OPERATIONAL' })) as {
+      devices: number;
+      users: number;
+    };
+    // Delta assertions stay exact even though the shared world has other devices.
+    expect(after.devices - before.devices).toBe(3);
+    expect(after.users - before.users).toBe(2);
+    // Selected accounts must have a device registered to the intended app:
+    // c1 owns only a CUSTOMER device, so a RIDER USERS send reaches nobody.
+    expect(
+      await campaigns.preview({
+        target: { mode: 'USERS', apps: ['RIDER'], userIds: [c1] },
+        kind: 'OPERATIONAL',
+      }),
+    ).toEqual({ devices: 0, users: 0 });
+    await expect(
+      campaigns.create(world.admin, 'campaign-wrong-app', {
+        target: { mode: 'USERS', apps: ['RIDER'], userIds: [c1] },
+        kind: 'OPERATIONAL',
+        title: 'T',
+        body: 'B',
+      }),
+    ).rejects.toThrow('INVALID_INPUT');
+  });
+  test('PLATFORM create snapshots only devices on the chosen platform', async () => {
+    const { PostgresPushCampaigns } =
+      await import('../../../src/modules/notifications/infrastructure/postgres-campaigns.js');
+    const campaigns = new PostgresPushCampaigns(db.db);
+    const owner = uuid(1003);
+    await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name) VALUES(${owner}::uuid,'CUSTOMER','campaign-platform-owner','campaign-platform-owner@example.test','Platform Owner')`.execute(
+      db.db,
+    );
+    await tokens.register(owner, {
+      token: 'campaign-platform-android-0123',
+      platform: 'ANDROID',
+      app: 'CUSTOMER',
+    });
+    await tokens.register(owner, {
+      token: 'campaign-platform-web-fid-012345',
+      platform: 'WEB',
+      app: 'CUSTOMER',
+      identifierType: 'FID',
+    });
+    const androidBefore = (await campaigns.preview({
+      target: { mode: 'PLATFORM', apps: ['CUSTOMER'], platform: 'ANDROID' },
+      kind: 'OPERATIONAL',
+    })) as { devices: number; users: number };
+    expect(androidBefore.devices).toBeGreaterThan(0);
+    const created = (await campaigns.create(world.admin, 'campaign-platform-key', {
+      target: { mode: 'PLATFORM', apps: ['CUSTOMER'], platform: 'ANDROID' },
+      kind: 'OPERATIONAL',
+      title: 'Android only',
+      body: 'Web not invited',
+    })) as { id: string };
+    // Every snapshotted target device is ANDROID, and the owner is reached
+    // exactly once (their web device is not a target).
+    const platforms = await sql<{
+      platform: string;
+    }>`SELECT DISTINCT d.platform FROM push_campaign_targets t JOIN device_tokens d ON d.id=t.token_id WHERE t.campaign_id=${created.id}::uuid`.execute(
+      db.db,
+    );
+    expect(platforms.rows.map((row) => row.platform)).toEqual(['ANDROID']);
+    const ownerTargets = await sql<{
+      count: string;
+    }>`SELECT count(*)::text AS count FROM push_campaign_targets WHERE campaign_id=${created.id}::uuid AND user_id=${owner}::uuid`.execute(
+      db.db,
+    );
+    expect(ownerTargets.rows[0]!.count).toBe('1');
+  });
+  test('selected-user send snapshots only the chosen recipients and an idempotent replay creates no duplicates', async () => {
+    const { PostgresPushCampaigns } =
+      await import('../../../src/modules/notifications/infrastructure/postgres-campaigns.js');
+    const chosen = uuid(1010);
+    const bystander = uuid(1011);
+    await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name) VALUES(${chosen}::uuid,'CUSTOMER','campaign-chosen','campaign-chosen@example.test','Chosen'),(${bystander}::uuid,'CUSTOMER','campaign-bystander','campaign-bystander@example.test','Bystander')`.execute(
+      db.db,
+    );
+    await tokens.register(chosen, {
+      token: 'campaign-chosen-android-012345',
+      platform: 'ANDROID',
+      app: 'CUSTOMER',
+    });
+    await tokens.register(chosen, {
+      token: 'campaign-chosen-web-fid-01234567',
+      platform: 'WEB',
+      app: 'CUSTOMER',
+      identifierType: 'FID',
+    });
+    await tokens.register(bystander, {
+      token: 'campaign-bystander-android-0123',
+      platform: 'ANDROID',
+      app: 'CUSTOMER',
+    });
+    const campaigns = new PostgresPushCampaigns(db.db);
+    // The test-send shape: exactly one selected user.
+    const input = {
+      target: { mode: 'USERS' as const, apps: ['CUSTOMER' as const], userIds: [chosen] },
+      kind: 'OPERATIONAL' as const,
+      title: 'Test only',
+      body: 'For the chosen user alone',
+    };
+    const created = (await campaigns.create(world.admin, 'campaign-test-send-key', input)) as {
+      id: string;
+    };
+    const countFor = async (query: string) => {
+      const rows =
+        query === 'targets'
+          ? await sql<{
+              count: string;
+            }>`SELECT count(*)::text AS count FROM push_campaign_targets WHERE campaign_id=${created.id}::uuid`.execute(
+              db.db,
+            )
+          : await sql<{
+              count: string;
+            }>`SELECT count(*)::text AS count FROM notifications WHERE payload->>'campaignId'=${created.id}`.execute(
+              db.db,
+            );
+      return Number(rows.rows[0]!.count);
+    };
+    expect(await countFor('targets')).toBe(2);
+    expect(await countFor('notifications')).toBe(1);
+    const targetUsers = await sql<{
+      user_id: string;
+    }>`SELECT DISTINCT user_id FROM push_campaign_targets WHERE campaign_id=${created.id}::uuid`.execute(
+      db.db,
+    );
+    expect(targetUsers.rows.map((row) => row.user_id)).toEqual([chosen]);
+    // Ambiguous-result retry with the same key + payload replays without
+    // creating a second campaign, notification or target snapshot.
+    expect(await campaigns.create(world.admin, 'campaign-test-send-key', input)).toMatchObject({
+      id: created.id,
+      replay: true,
+    });
+    expect(await countFor('targets')).toBe(2);
+    expect(await countFor('notifications')).toBe(1);
+  });
+  test('detail aggregates the server actual per-device statuses (SENT/INVALID/PENDING)', async () => {
+    const { PostgresPushCampaigns } =
+      await import('../../../src/modules/notifications/infrastructure/postgres-campaigns.js');
+    const okUser = uuid(1020);
+    const invalidUser = uuid(1021);
+    const pendingUser = uuid(1022);
+    await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name) VALUES(${okUser}::uuid,'CUSTOMER','campaign-status-ok','campaign-status-ok@example.test','Status Ok'),(${invalidUser}::uuid,'CUSTOMER','campaign-status-invalid','campaign-status-invalid@example.test','Status Invalid'),(${pendingUser}::uuid,'CUSTOMER','campaign-status-pending','campaign-status-pending@example.test','Status Pending')`.execute(
+      db.db,
+    );
+    const okToken = 'campaign-status-ok-token-0123456';
+    const invalidToken = 'campaign-status-invalidtok-0123';
+    await tokens.register(okUser, { token: okToken, platform: 'ANDROID', app: 'CUSTOMER' });
+    await tokens.register(invalidUser, {
+      token: invalidToken,
+      platform: 'ANDROID',
+      app: 'CUSTOMER',
+    });
+    await tokens.register(pendingUser, {
+      token: 'campaign-status-pendingtok-012',
+      platform: 'ANDROID',
+      app: 'CUSTOMER',
+    });
+    const campaigns = new PostgresPushCampaigns(db.db);
+    const created = (await campaigns.create(world.admin, 'campaign-status-key', {
+      target: { mode: 'USERS', apps: ['CUSTOMER'], userIds: [okUser, invalidUser, pendingUser] },
+      kind: 'OPERATIONAL',
+      title: 'Status check',
+      body: 'Per-status detail',
+    })) as { id: string };
+    const isolatedPush = new FakePush();
+    isolatedPush.scriptInvalid(invalidToken);
+    const service = new PostgresNotificationPipeline(
+      db.db,
+      isolatedPush,
+      email,
+      undefined,
+      new TestAppConfig(db.db),
+    );
+    for (const userId of [okUser, invalidUser]) {
+      const rows = await sql<{
+        id: string;
+      }>`SELECT d.id FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE n.user_id=${userId}::uuid AND n.payload->>'campaignId'=${created.id}`.execute(
+        db.db,
+      );
+      await service.deliverOnce(rows.rows[0]!.id);
+    }
+    const detail = (await campaigns.detail(created.id)) as unknown as {
+      results: Array<{ status: string; devices: number }>;
+      deliveries: Array<{ status: string; user_id: string }>;
+    };
+    const byStatus = Object.fromEntries(detail.results.map((row) => [row.status, row.devices]));
+    expect(byStatus).toMatchObject({ SENT: 1, INVALID: 1, PENDING: 1 });
+    expect(detail.deliveries.map((row) => row.status).sort()).toEqual([
+      'INVALID',
+      'PENDING',
+      'SENT',
+    ]);
+    // No token values ever leak through the detail projection.
+    expect(JSON.stringify(detail)).not.toContain(okToken);
+    expect(JSON.stringify(detail)).not.toContain(invalidToken);
+  });
+  test('preview and create reject an audience over the 10,000-device limit instead of truncating', async () => {
+    const { PostgresPushCampaigns } =
+      await import('../../../src/modules/notifications/infrastructure/postgres-campaigns.js');
+    const campaigns = new PostgresPushCampaigns(db.db);
+    const owner = uuid(1030);
+    await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name) VALUES(${owner}::uuid,'CUSTOMER','campaign-over-limit','campaign-over-limit@example.test','Over Limit')`.execute(
+      db.db,
+    );
+    await sql`INSERT INTO device_tokens(id,user_id,token,platform,app,identifier_type) SELECT gen_random_uuid(),${owner}::uuid,'campaign-over-limit-'||g,'ANDROID','CUSTOMER','FCM_TOKEN' FROM generate_series(1,10050) AS g`.execute(
+      db.db,
+    );
+    await expect(
+      campaigns.preview({
+        target: { mode: 'ALL', apps: ['CUSTOMER'] },
+        kind: 'OPERATIONAL',
+      }),
+    ).rejects.toThrow('INVALID_INPUT');
+    await expect(
+      campaigns.create(world.admin, 'campaign-over-limit-key', {
+        target: { mode: 'ALL', apps: ['CUSTOMER'] },
+        kind: 'OPERATIONAL',
+        title: 'Too big',
+        body: 'Exceeds the device cap',
+      }),
+    ).rejects.toThrow('INVALID_INPUT');
+  });
   test('template overrides win at creation and stored text survives a later edit in inbox and retry', async () => {
     const { PostgresTemplateOverrides } =
       await import('../../../src/modules/notifications/infrastructure/postgres-template-overrides.js');
@@ -629,12 +889,13 @@ describe('admin push campaigns', () => {
       await sql<{
         rendered_title: string;
         rendered_body: string;
-      }>`SELECT rendered_title,rendered_body FROM notifications WHERE user_id=${customer}::uuid AND template_key='order.confirmed' ORDER BY created_at DESC LIMIT 1`.execute(
+      }>`SELECT rendered_title,rendered_body FROM notifications WHERE user_id=${customer}::uuid AND channel='PUSH' AND template_key='order.confirmed' AND payload->'data'->>'orderId'=${orderId}`.execute(
         db.db,
       )
     ).rows;
     // Stored text was frozen at creation from the winning (default) template.
-    expect(stored!.rendered_title).toContain('ORD-STORED');
+    expect(stored!.rendered_title).toBe('Order confirmed');
+    expect(stored!.rendered_body).toContain('ORD-STORED');
     const beforeInbox = await views.inbox(customer);
     const beforeTitle = beforeInbox.items.find(
       (item) => item.templateKey === 'order.confirmed' && item.status === 'SENT',
@@ -667,11 +928,223 @@ describe('admin push campaigns', () => {
     const [overridden] = (
       await sql<{
         rendered_title: string;
-      }>`SELECT rendered_title FROM notifications WHERE user_id=${customer}::uuid AND template_key='order.confirmed' ORDER BY created_at DESC LIMIT 1`.execute(
+      }>`SELECT rendered_title FROM notifications WHERE user_id=${customer}::uuid AND channel='PUSH' AND template_key='order.confirmed' AND payload->'data'->>'orderId'=${uuid(1000)}`.execute(
         db.db,
       )
     ).rows;
     expect(overridden!.rendered_title).toBe('Edited ORD-OVERRIDE');
+  });
+  test('first publish from seeded copy carries revision 0; stale, invalid and non-admin writes are rejected; restore writes a new version', async () => {
+    const { PostgresTemplateOverrides } =
+      await import('../../../src/modules/notifications/infrastructure/postgres-template-overrides.js');
+    const overrides = new PostgresTemplateOverrides(db.db);
+    const entry = (await overrides.list()).find(
+      (item) =>
+        item.templateKey === 'order.picking' && item.locale === 'en' && item.channel === 'PUSH',
+    )!;
+    // Seeded state: revision 0 is what the first publish must send back.
+    expect(entry.source).toBe('default');
+    expect(entry.version).toBe(0);
+    expect(entry.seededSubject).toBe(entry.subject);
+    expect(entry.seededBody).toBe(entry.body);
+    // Sample preview renders seeded copy against sample data.
+    expect(entry.preview.body).toContain('ORD-1234');
+    expect(entry.placeholders).toEqual(['orderId', 'orderNumber']);
+    // Invalid placeholders (unknown key, then malformed syntax) never persist.
+    await expect(
+      overrides.write(world.admin, 'order.picking', 'en', 'PUSH', {
+        subject: 'Picking {{orderNumber}}',
+        body: 'Bad {{hack}}',
+        expectedVersion: 0,
+      }),
+    ).rejects.toThrow('INVALID_INPUT');
+    await expect(
+      overrides.write(world.admin, 'order.picking', 'en', 'PUSH', {
+        subject: 'Picking {{orderNumber}}',
+        body: 'Bad {{ orderNumber }}',
+        expectedVersion: 0,
+      }),
+    ).rejects.toThrow('INVALID_INPUT');
+    // A store manager is not a SUPER_ADMIN editor.
+    await expect(
+      overrides.write(world.manager, 'order.picking', 'en', 'PUSH', {
+        subject: 'Picking {{orderNumber}}',
+        body: 'Picking {{orderNumber}}',
+        expectedVersion: 0,
+      }),
+    ).rejects.toThrow('FORBIDDEN');
+    // First publish lands as version 1 with a sample-data preview of the new copy.
+    const v1 = await overrides.write(world.admin, 'order.picking', 'en', 'PUSH', {
+      subject: 'Picking {{orderNumber}}',
+      body: 'We are picking {{orderNumber}} now',
+      expectedVersion: 0,
+    });
+    expect(v1.version).toBe(1);
+    expect(v1.source).toBe('override');
+    expect(v1.preview.subject).toBe('Picking ORD-1234');
+    expect(v1.preview.body).toBe('We are picking ORD-1234 now');
+    expect(v1.seededSubject).toBe(entry.subject);
+    // Replaying the stale revision conflicts instead of overwriting.
+    await expect(
+      overrides.write(world.admin, 'order.picking', 'en', 'PUSH', {
+        subject: 'Picking again {{orderNumber}}',
+        body: 'Picking again {{orderNumber}}',
+        expectedVersion: 0,
+      }),
+    ).rejects.toThrow('CONCURRENT_MODIFICATION');
+    const v2 = await overrides.write(world.admin, 'order.picking', 'en', 'PUSH', {
+      subject: 'Picking v2 {{orderNumber}}',
+      body: 'Picking v2 {{orderNumber}}',
+      expectedVersion: 1,
+    });
+    expect(v2.version).toBe(2);
+    // History holds v1; restoring it is a new validated write at v3.
+    const history = await overrides.history('order.picking', 'en', 'PUSH');
+    expect(history[0]!.version).toBe(1);
+    expect(history[0]!.subject).toBe('Picking {{orderNumber}}');
+    const restored = await overrides.write(world.admin, 'order.picking', 'en', 'PUSH', {
+      subject: history[0]!.subject,
+      body: history[0]!.body,
+      expectedVersion: 2,
+    });
+    expect(restored.version).toBe(3);
+    expect(restored.subject).toBe('Picking {{orderNumber}}');
+  });
+  test('an en/PUSH override does not leak into the INBOX channel or the te locale', async () => {
+    const { PostgresTemplateOverrides } =
+      await import('../../../src/modules/notifications/infrastructure/postgres-template-overrides.js');
+    const overrides = new PostgresTemplateOverrides(db.db);
+    const entry = (await overrides.list()).find(
+      (item) =>
+        item.templateKey === 'order.packed' && item.locale === 'en' && item.channel === 'PUSH',
+    )!;
+    await overrides.write(world.admin, 'order.packed', 'en', 'PUSH', {
+      subject: 'Packed now {{orderNumber}}',
+      body: 'Packed now body {{orderNumber}}',
+      expectedVersion: entry.version,
+    });
+    const readRows = async (userId: string, orderId: string) =>
+      (
+        await sql<{
+          channel: string;
+          locale: string;
+          rendered_title: string;
+          rendered_body: string;
+        }>`SELECT channel,locale,rendered_title,rendered_body FROM notifications WHERE user_id=${userId}::uuid AND template_key='order.packed' AND payload->'data'->>'orderId'=${orderId} ORDER BY channel`.execute(
+          db.db,
+        )
+      ).rows;
+    const emitPacked = async (
+      userId: string,
+      orderId: string,
+      orderNumber: string,
+      aggregate: string,
+    ) => {
+      const emit = await emitNotificationEvent(db, {
+        eventType: 'ORDER_PACKED',
+        aggregateId: aggregate,
+        aggregateVersion: '1',
+        payload: { orderId, orderNumber, userId },
+      });
+      expect(await consumeEvent(db, pipeline, emit)).toBe(true);
+    };
+    await emitPacked(world.customer, uuid(1201), 'ORD-CHAN', uuid(1203));
+    const enRows = await readRows(world.customer, uuid(1201));
+    expect(enRows.find((row) => row.channel === 'PUSH')?.rendered_title).toBe(
+      'Packed now ORD-CHAN',
+    );
+    // Same key+locale on INBOX keeps the seeded copy.
+    expect(enRows.find((row) => row.channel === 'INBOX')?.rendered_title).toBe('Order packed');
+    await emitPacked(world.customerTe, uuid(1202), 'ORD-TE', uuid(1204));
+    const teRows = await readRows(world.customerTe, uuid(1202));
+    const tePush = teRows.find((row) => row.channel === 'PUSH');
+    expect(tePush?.locale).toBe('te');
+    expect(tePush?.rendered_title).not.toContain('Packed now');
+    expect(tePush?.rendered_body).toContain('ORD-TE');
+  });
+  test('legacy inbox rows without stored text keep the seeded copy after an override is published', async () => {
+    const { PostgresTemplateOverrides } =
+      await import('../../../src/modules/notifications/infrastructure/postgres-template-overrides.js');
+    const overrides = new PostgresTemplateOverrides(db.db);
+    const legacyId = uuid(1301);
+    await sql`INSERT INTO notifications(id,user_id,channel,template_key,locale,category,class,payload,status,dedupe_key,rendered_title,rendered_body)
+      VALUES(${legacyId}::uuid,${world.other}::uuid,'INBOX','order.confirmed','en','ORDER_UPDATES','TRANSACTIONAL',${JSON.stringify({ data: { orderNumber: 'ORD-LEGACY', orderId: uuid(1302) } })}::jsonb,'SENT','legacy-e2-order-confirmed',NULL,NULL)`.execute(
+      db.db,
+    );
+    const entry = (await overrides.list()).find(
+      (item) =>
+        item.templateKey === 'order.confirmed' && item.locale === 'en' && item.channel === 'INBOX',
+    )!;
+    await overrides.write(world.admin, 'order.confirmed', 'en', 'INBOX', {
+      subject: 'Edited inbox {{orderNumber}}',
+      body: 'Edited inbox body {{orderNumber}}',
+      expectedVersion: entry.version,
+    });
+    const inbox = await views.inbox(world.other);
+    const legacy = inbox.items.find((item) => item.id === legacyId);
+    expect(legacy?.title).toBe('Order confirmed');
+    expect(legacy?.body).toBe('Your order ORD-LEGACY is confirmed.');
+  });
+  test('a delivery retry sends the copy frozen at creation, not a later override', async () => {
+    const { PostgresTemplateOverrides } =
+      await import('../../../src/modules/notifications/infrastructure/postgres-template-overrides.js');
+    const overrides = new PostgresTemplateOverrides(db.db);
+    await tokens.register(world.customer, {
+      token: 'e2-retry-token-0123456789',
+      platform: 'ANDROID',
+      app: 'CUSTOMER',
+    });
+    const orderId = uuid(1401);
+    const emit = await emitNotificationEvent(db, {
+      eventType: 'ORDER_DELIVERED',
+      aggregateId: uuid(1402),
+      aggregateVersion: '1',
+      payload: { orderId, orderNumber: 'ORD-RETRY', userId: world.customer },
+    });
+    expect(await consumeEvent(db, pipeline, emit)).toBe(true);
+    const [row] = (
+      await sql<{
+        id: string;
+        rendered_title: string;
+        rendered_body: string;
+      }>`SELECT id,rendered_title,rendered_body FROM notifications WHERE user_id=${world.customer}::uuid AND channel='PUSH' AND template_key='order.delivered' AND payload->'data'->>'orderId'=${orderId}`.execute(
+        db.db,
+      )
+    ).rows;
+    expect(row!.rendered_title).toBe('Order delivered');
+    expect(row!.rendered_body).toContain('ORD-RETRY');
+    // Editing copy after composition must not change what the retry sends.
+    const entry = (await overrides.list()).find(
+      (item) =>
+        item.templateKey === 'order.delivered' && item.locale === 'en' && item.channel === 'PUSH',
+    )!;
+    await overrides.write(world.admin, 'order.delivered', 'en', 'PUSH', {
+      subject: 'Delivered edited {{orderNumber}}',
+      body: 'Edited delivered {{orderNumber}}',
+      expectedVersion: entry.version,
+    });
+    const [delivery] = (
+      await sql<{
+        id: string;
+      }>`SELECT id FROM notification_deliveries WHERE notification_id=${row!.id}::uuid`.execute(
+        db.db,
+      )
+    ).rows;
+    await sql`UPDATE notification_deliveries SET next_retry_at=clock_timestamp()-interval '1 second',status='PENDING' WHERE id=${delivery!.id}::uuid`.execute(
+      db.db,
+    );
+    const before = push.sent.length;
+    await pipeline.deliverOnce(delivery!.id, new Date());
+    const sent = push.sent
+      .slice(before)
+      .find(
+        (record) =>
+          (record.payload.data as Record<string, string> | undefined)?.['orderNumber'] ===
+          'ORD-RETRY',
+      );
+    expect(sent?.payload.title).toBe('Order delivered');
+    expect(sent?.payload.body).toContain('ORD-RETRY');
+    expect(sent?.payload.body).not.toContain('Edited');
   });
 });
 

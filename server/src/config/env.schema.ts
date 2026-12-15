@@ -30,7 +30,17 @@ const envBaseSchema = z
     AGENT_WORKER_IN_PROCESS: z.enum(['true', 'false']).default('false'),
     AGENT_ROUTING: z.enum(['on', 'off']).default('on'),
     LLM_PROVIDER: z
-      .enum(['', 'fake', 'anthropic', 'bedrock', 'openai', 'google', 'openai_compatible', 'nvidia'])
+      .enum([
+        '',
+        'fake',
+        'anthropic',
+        'bedrock',
+        'openai',
+        'google',
+        'openai_compatible',
+        'nvidia',
+        'meta',
+      ])
       .default(''),
     LLM_MODEL: optional,
     LLM_FAST_MODEL: optional,
@@ -46,6 +56,9 @@ const envBaseSchema = z
     OPENAI_API_KEY: optional,
     GOOGLE_API_KEY: optional,
     NVIDIA_API_KEY: optional,
+    META_API_KEY: optional,
+    META_BASE_URL: optional,
+    META_MODEL: z.string().default('muse-ember-1.1'),
     LANGSMITH_TRACING: z.enum(['true', 'false']).default('false'),
     LANGSMITH_API_KEY: optional,
     STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
@@ -166,11 +179,28 @@ export const envSchema = envBaseSchema.superRefine((env, ctx) => {
         'Explicit OpenRouter reasoning requires an HTTPS OpenRouter base URL and the openai_compatible provider',
       );
   }
+  // Thinking kwargs are only ever sent to the nvidia/google legacy model
+  // (in the meta-primary wiring that model is the fallback). The meta primary
+  // never receives thinking kwargs, so LLM_THINKING=on with meta as the sole
+  // selected provider (or no legacy provider) is rejected instead of being
+  // silently dropped.
   if (env.LLM_THINKING === 'on' && !['nvidia', 'google'].includes(env.LLM_PROVIDER))
     fail(
       'LLM_THINKING',
-      'Thinking is supported only for the nvidia and google assistant providers',
+      'Thinking is supported only for the nvidia and google assistant providers (never sent to the meta primary)',
     );
+  if (env.LLM_PROVIDER === 'meta') need(['META_API_KEY', 'META_BASE_URL']);
+  if (Boolean(set(env.META_API_KEY)) !== Boolean(set(env.META_BASE_URL))) {
+    need(set(env.META_API_KEY) ? ['META_BASE_URL'] : ['META_API_KEY']);
+  }
+  if (env.META_BASE_URL) {
+    try {
+      if (new URL(env.META_BASE_URL).protocol !== 'https:')
+        fail('META_BASE_URL', 'The Meta base URL must use HTTPS');
+    } catch {
+      fail('META_BASE_URL', 'Invalid Meta base URL');
+    }
+  }
   if (env.LLM_PROVIDER === 'nvidia' && env.LLM_BASE_URL) {
     try {
       if (new URL(env.LLM_BASE_URL).protocol !== 'https:')

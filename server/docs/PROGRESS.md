@@ -189,8 +189,82 @@ Generated evidence is under ignored `artifacts/`, `coverage/` and `openapi/`. CI
 
 [ADR 0005](DECISIONS/0005-catalog-media-and-imports.md) records immediate/delayed price activation, cross-admin file dedupe and storage/import design. [ADR 0006](DECISIONS/0006-stock-units-reservations-and-expiry.md) records base units, lock order, QC/shortage policy and minute-level maintenance. Stock approval through an admin route additionally requires a current assigned store-manager role and a checker different from the maker.
 
+## Milo voice agent integration (INT-MILO, base 625d992, never pushed)
+
+Merged approved slices M1 (STT recognizer), M3 (Ember mid-model), M4 (wake/orb),
+M5 (Android E2E harness) and M6 (thread parity) into one tree; M2 TTS stays
+BLOCKED on the owner-supplied TTS API key and is deliberately excluded (device
+expo-speech fallback remains the spoken path until the key lands; FINAL must
+record TTS disposition before pushing `features`).
+- `milk_customer`: voice-native.ts from M1 (empty-transcript segment join,
+  nomatch->onEnd); voice.ts from M4 (superset of M1/M6: greeting/orb/press
+  helpers + speakToken stale-callback guard); client.ts from M6 (speech glue +
+  turn-guard re-export); strings.ts from M6 (superset: voiceBusy/
+  cartUpdatePending + hi/te region-tag locale fix); turn-guard.ts (new, M6);
+  MiloOrb.tsx from M4 (orbVisualFor + reduce-motion, component-tested);
+  agent.tsx merged (M6 parity/consent/archived/locale base + M4 greeting via
+  miloGreetingFor, orbPressAction tap switch incl. thinking->interrupt, error
+  voice label, `voiceLabel ?? voiceWakeHint` orb label); package.json keeps
+  M1 `expo run:*` scripts (native dev builds); agent-voice.test.ts is the
+  M1+M4 union (45 tests, control-char case via String.fromCharCode).
+- `server` (M3 only): META_* paired-HTTPS env, Meta primary with legacy
+  fallback, thinking allowed only for nvidia/google and never sent to Meta,
+  runtime modelLabel; new meta-provider.spec.ts. Caveat: with META set, a
+  legacy misconfig (e.g. missing LLM_MODEL) is absorbed into meta-only
+  instead of surfacing.
+- Gates (node 26.12.1; milk_customer 297/297 includes the one backend-port
+  case that fails only on node 18): tsc clean (both), eslint clean (both),
+  boundaries 613 files + manifests 441 ops pass, voice suites 58/58
+  (agent-voice 45 + parity 4 + milo-orb 9), server unit 112 suites 582/582,
+  M5 preflight 25/25 contract PASS with BLOCKED_ENV (no adb/java/kvm/Maestro
+  on this VM), Layer-A simulation 9/9 PASS against the integrated voice.ts,
+  e2e jest 3/3, android-voice.sh exits 2 (missing adb) as designed. Layer-B
+  device flows and on-device mic/TTS stay unexecuted until real hardware.
+
 ## Remaining activation and next phase
 
 Run hosted CI and the actual image/Compose path with Docker available. Before enabling real providers, validate owner-created Cognito pools/clients/groups/alias mode, Ola credentials, distinct S3 buckets, runtime IAM, browser upload CORS, CloudFront origin access and conditional-copy behavior. No cloud resources were created during implementation.
 
 The temporary P6 integration stand-ins described in ADRs 0010 and 0011 have been removed. [ADR 0012](DECISIONS/0012-p4-p9-integrity-and-recovery.md) records the final bindings, recovery policies and local evidence. The 52 source cases, 24 additional cases and ten system invariants remain tracked; compound later-phase requirements and unmeasured load budgets are not declared complete by this local gate.
+
+## Customize2 section A — access, stock approval, and store status integration (15 December 2026)
+
+Merged the three approved section-A worker slices (base `625d992`) into `wt/A-integration` with no file overlaps and no conflicts: A1 portal-session CSRF rotation plus admin/store HTTP refresh recovery (6 files), A2 manager store-scope enforcement with the new `scope.ts` guard (6 files), and A3 stock-approval/store-pause acceptance coverage with portal-reads fixture fixes (committed as `a875a09`, 2 test files). No new migrations were required; `069`/`070` already exist sequentially after `067`/`068` in base and migration-integrity passes. OpenAPI export re-validated (customer 114, rider 57, store 71, admin 199 operations) and all four regenerated client types are byte-identical, confirming no contract change. Boundaries (614 files) and manifests (441 operations) validate clean.
+
+Section A gates (customize2 section 5, Authorization / Store lifecycle / Inventory rows) pass on local Postgres 16 + local Redis: server guard unit 20/20; store-scope 9/9; reservation threshold/stale/double-click/provenance acceptance tests green; store-portal portal-reads 13/15 (the 2 failures are the pre-existing A2-surface defects — store search 404 and returns feed — reproduced on unmodified base where the suite instead fails earlier at fixture setup); store-portal-auth 6/7 with the known pre-existing cookie-assertion failure; permission-matrix green; migration-integrity 3/3; server/milk_admin/milk_store typechecks clean; full server ESLint, milk_store lint and Prettier clean on touched files; milk_store suite 12/12; milk_admin http.test.ts 7/7; milk_store build passes. `milk_admin build` fails identically on unmodified base (vite-plugin-pwa cannot resolve `workbox-window` — a pre-existing worktree dependency issue, not a section-A regression). The stale-at-execution INVENTORY_COUNT path leaves the request PENDING surfacing CONCURRENT_MODIFICATION rather than terminal REJECTED; that behavior lives in compliance-owned MakerChecker code outside A3 ownership and is accepted as-is. No commit, no push.
+
+## Section B integration (customize2.md: store setup, catalog, pricing)
+
+Integrated 15 December 2026 on `wt/B-integration` from approved worker slices wt/B-1 (store setup portal), wt/B-2 (catalog editor portal) and wt/B-3 (product images/listing/imports server). Base 625d99242f5dc970a26536b3ead5dc57546d6120. No file overlaps between slices; no new migrations (sequence 061–074+080 intact, 071 already covers listing/media). OpenAPI regen (customer 114 / rider 57 / store 71 / admin 199 ops) and admin client regen both produced zero diff. Uncommitted, unpushed per hard rules.
+
+- Portal: `milk_admin` typecheck clean; full suite 69 passed / 8 failed with the same 8 failing on clean base (auth-store 5, Login, operational-controls wallet, people-rider-review preview — pre-existing node26/jsdom localStorage env failures). New suites 26/26 pass (stores-cities-pincodes 12/12, products-editor 14/14).
+- Server: typecheck, eslint + boundaries (613 files) + manifests (6/441), prettier on changed files all clean. Unit 111 suites / 576 tests pass. Integration catalog dir 25/27, coupons 9/9, withdraw-vs-place concurrency 1/1, migrations 12/12, e2e p13-admin-crud 4/4.
+- The 2 remaining `catalog.spec` failures (Redis price-boundary, price-expiry ETag) fail identically on clean base (base: 3/12 pass; merged: 10/12 pass — the B-3 PIN-mapping fixture fix recovered 7) and touch pricing/Redis/ETag paths none of the B diffs modify. Pre-existing, tracked as follow-up outside section B.
+- `milk_admin` production build fails identically on base and merged tree (`workbox-window` unresolvable from vite-plugin-pwa; missing from all worktree installs). Pre-existing environment issue, not a section B regression.
+
+## Customize2 section C — rider acceptance integration (15 December 2026)
+
+Merged the three approved section-C worker slices (base `625d992`) into one working tree with no production-code conflicts: C1 concurrent-decision and denial acceptance tests, C2 snapshot-gated reject-when-incomplete path plus the admin `People` review UX guards, and C3 end-to-end rider-acceptance harnesses for both portals. No new migrations were required; `072`/`073` remain sequential and applied. OpenAPI export re-validated (customer 114, rider 57, store 71, admin 199 operations) and regenerated client types are byte-identical, confirming no contract change. Boundaries (613 files) and manifests (441 operations) validate clean.
+
+Section C gates (customize2 section 5, rider-onboarding row) pass on local Postgres 16 + PostGIS with local Redis: server unit rider-onboarding 10/10; server integration 19/19 across rider-applications (10, covering admin/manager completion, concurrency conflict, reject-and-replace, mid-review policy freeze and incomplete-snapshot resubmission), rider-acceptance (2), migration-integrity (4), private-media and permission-matrix (3); milk_admin rider-review plus rider-acceptance suites 11/11; foundation-journey e2e rider filter 2 passed / 5 skipped; server and milk_admin typechecks clean; ESLint clean on changed server files. Prettier reports pre-existing style drift on two C2 server files and milk_admin files that also warn on untouched base files, so no new drift was introduced. No commit, no push.
+
+## Customization Section D — portal configuration and referrals
+
+Integrated on branch `wt/D-integration` from approved slices D1 (config contracts), D2 (portal config registry) and D3 (referral keys + customer summary) over base `625d992`. No new migrations were added by any slice; `067`/`068` remain the latest, so no central renumbering was required. One integrator fix: restored the `setSaved(false)` clear on the second input of `PairRow` in the portal operational settings (D2 review advisory). OpenAPI export re-validated (customer 114, rider 57, store 71, admin 199 operations) and regenerated admin/customer client types are byte-identical, confirming no contract-shape change.
+
+Section D acceptance evidence (node 26.12.1, system PostgreSQL 16 + PostGIS 3.4.2 on 5432, local Redis 6379, isolated `intd` role with per-suite disposable databases): server typecheck, ESLint plus boundary/manifest checks (613 files, 441 operation records), and full unit suite **583/583** pass; integration `(app-config|referral)` **22/22** across 3 suites (config revisions incl. 409 conflicts, referrals 8/8 with policy-change and issuance-toggle cases, referral-invites 7/7); e2e `p13-admin-crud` **5/5**; migration-integrity fresh/upgrade **3/3**. Portal: typecheck clean, config-registry unit **20/20** plus Settings-page UI suite **6/6**, production build passes; customer app typecheck, lint (0 errors) and full jest **236/236** pass.
+
+Known pre-existing issues, verified identical on pristine base `625d992` and left untouched: 8 portal test failures (auth-store 5, login 1, rider-preview 1, wallet-confirmation 1) and 2 prettier-check drifts (`app-config/contracts/history.ts`, `payouts/contracts/payouts.ts`). No push was performed; the integrated tree awaits the FINAL cross-section merge.
+
+## Section E integration (customize2 §3E), 15 December 2026
+
+Merged approved slices E1 (campaigns/admin Offers), E2 (notification-copy versioned overrides) and E3 (app-content) from `wt/E-1`, `wt/E-2`, `wt/E-3` into `wt/E-integration` (base `625d992`). The only textual conflict was the PLATFORM-preview assertion in `server/test/integration/notifications/notifications.spec.ts`, resolved toward E1's shared-world delta form; both slices' new tests are retained. No new migrations: E slices add none and base already carries `074_app_content_and_template_overrides`. The one tracked regen diff is `milk_admin/src/api/admin.generated.ts` (`expectedVersion` now required on template publish); customer/rider clients regenerated with no diff.
+
+Gates (Node 26.12.1, local PG16 + Redis): server `typecheck`/`lint` clean; server unit **578/578**; integration notifications **25/25**; integration app-content **7/7**; migration suites **12/12**; `openapi:export` four audiences validated (customer 114, rider 57, store 71, admin 199 ops); `milk_admin` tsc clean, offers-campaigns suite **5/5**, full vitest 48 passed + same 8 pre-existing failures (auth-store/login/operational-controls/people-rider-review fallbacks, untouched by §3E); `milk_customer` tsc + `expo lint` (0 errors) clean, app-content-home **4/4**; `delivery_partner_app` tsc + `expo lint` clean, app-content suites **9/9**. Not pushed; main-tree dirty files left for the FINAL gate.
+
+## FINAL cross-section integration (features branch, 15 December 2026)
+
+Merged `wt/A-integration`, `wt/B-integration`, `wt/C-integration`, `wt/D-integration` (commit `0fc216d`), `wt/E-integration` and `wt/M-integration` (all base `625d992`) into one tree by applying each integration's tracked diff plus its untracked new files; every merged file verified byte-identical to its source worktree except `server/docs/PROGRESS.md` (union of the six appended blocks) and 8 server files normalized with the repo's pinned prettier (formatting only, no base drift remains). The only shared-file seam was `server/test/concurrency/inventory/reservation.spec.ts` (A appends acceptance tests at EOF, B corrects the withdraw-vs-place assertions mid-file) — both apply cleanly. No new migrations: `067`–`074`+`080` remain sequential; migration-integrity fresh+upgrade 4/4.
+- Main-tree dirty files disposition (nothing lost): strict Milo supersets `app.json`, `app/agent.tsx`, `package.json`, `pnpm-lock.yaml`, `agent/client.ts`, `agent/strings.ts`, `env.schema.ts`, `agent/config.ts`, `llm.factory.ts` (plus identical `runtime.ts`/`pnpm-lock.yaml`) were superseded by the reviewed `wt/M-integration` versions; the pre-existing `milk_customer` dirty pair and untracked `agent-voice.test.ts` are likewise contained in M. Full backup of the pre-merge main tree (tracked patch + untracked tarball) kept at `/tmp/final/main-tracked.patch` + `/tmp/final/main-untracked-backup.tar.gz`. Excluded residue (M2 TTS: `server/.../agent/speech.ts`, `speech.spec.ts`, `OPENROUTER/TTS` env keys, `agent-service`/`contracts/agent.ts`/`customer.controller.ts`/`operations.json` edits) belongs to unfinished sibling work, stays out of `features`, and is preserved only in that backup.
+- TTS disposition (M2): deliberately excluded — BLOCKED on the owner-supplied TTS API key. Spoken path is the device `expo-speech` fallback; no server TTS wiring in this branch. Layer-B Maestro/on-device runs stay for real hardware (no adb/SDK/KVM on this VM).
+- Full gates on the integrated tree (node 26.12.1, local PG16+PostGIS, local Redis): server typecheck/eslint/boundaries(614)/manifests(441) clean; unit 113 suites 598/598; concurrency 9/9 (42/42); integration 406 passed with the same 17 suites failing on pristine base `625d992` (merged 82 failed vs base 101 — strictly fewer, no regressions; remaining failures are the documented pre-existing cookie/HttpOnly, workbox, Redis/ETag, rate-limit and fixture-env issues); e2e same 3 suites/4 tests fail on base and merged; OpenAPI export customer 114 / rider 57 / store 71 / admin 199 ops with zero regen drift (1-line `expectedVersion` change already carried by E); `milk_store` typecheck/lint/test 12/12/build/e2e 11 passed+1 skipped all match base; `milk_customer` tsc/eslint(0 errors)/jest 301/301; rider tsc/lint/test 140/140; `milk_admin` typecheck clean, vitest 112 passed with 7 failures that are a strict subset of base's 8 (C fixed people-rider-review); `milk_admin build` fails identically on base (`workbox-window`, pre-existing env issue); smaller store client regenerated + typecheck clean.

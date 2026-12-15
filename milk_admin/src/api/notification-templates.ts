@@ -7,8 +7,11 @@ export interface NotificationTemplateEntry {
   channel: 'PUSH' | 'EMAIL' | 'INBOX'
   subject: string
   body: string
+  // 0 = no override yet (seeded copy showing); send back as expectedVersion.
   version: number
   source: 'default' | 'override'
+  seededSubject: string | null
+  seededBody: string | null
   placeholders: string[]
   preview: { subject: string; body: string }
 }

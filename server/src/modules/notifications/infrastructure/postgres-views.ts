@@ -53,9 +53,14 @@ export class PostgresNotificationViews implements NotificationViews {
         );
     const page = rows.rows.slice(0, size);
     const last = page.at(-1);
-    const templates = await loadTemplates(this.db, [
-      ...new Set(page.map((row) => row.template_key)),
-    ]);
+    // Only legacy rows (rendered_* null) need templates here, and they
+    // render against the original seeded defaults — an override published
+    // after they were composed must not rewrite historical inbox text.
+    const templates = await loadTemplates(
+      this.db,
+      [...new Set(page.map((row) => row.template_key))],
+      { defaultsOnly: true },
+    );
     return {
       items: page.map((row) => {
         // §3E: stored text when present (frozen at creation); legacy rows

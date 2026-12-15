@@ -6,6 +6,7 @@ import { Button, Card, IconBox, PageTitle, Text } from '../components/Ui';
 import { CardListSkeleton } from '../components/Skeleton';
 import { colors, fonts } from '../theme';
 import { useRefresh } from '../useRefresh';
+import { useDemo } from '../store';
 import { dedupedRead, liveRequestGeneration, shortTime } from './liveHelpers';
 
 type SupportMessage = { id: string; body: string; created_at: string };
@@ -36,6 +37,7 @@ export function SupportScreen({ subject, refreshSignal = 0, onboarding = false, 
   const [error, setError] = useState('');
   const [cursor, setCursor] = useState<string | null>(null);
   const [ticketsState, setTicketsState] = useState<'loading' | 'success' | 'error'>('loading');
+  const language = useDemo((state) => state.language);
   const [retry, setRetry] = useState(0), [messageLoading, setMessageLoading] = useState(false), [messageError, setMessageError] = useState(false), [moreLoading, setMoreLoading] = useState(false);
   const messageRequest = useRef(0);
   const scope = onboarding ? 'onboarding:' : '';
@@ -70,7 +72,12 @@ export function SupportScreen({ subject, refreshSignal = 0, onboarding = false, 
   async function refresh(id = selectedRef.current) {
     await Promise.all([refreshTickets(), id ? refreshMessages(id) : undefined]);
   }
-  const refreshVisible = () => selectedRef.current ? refreshMessages(selectedRef.current) : refreshTickets();
+  async function refreshHelp() {
+    try {
+      setHelp(await riderApi.appContent(language));
+    } catch { /* keep prior view / bundled help copy */ }
+  }
+  const refreshVisible = async () => { await refreshHelp(); return selectedRef.current ? refreshMessages(selectedRef.current) : refreshTickets(); };
   const pull = useRefresh(refreshVisible);
   const pullProps = { refreshing: pull.refreshing, onRefresh: () => { void pull.onRefresh(); } };
   const refreshed = useRef(0);
@@ -98,12 +105,14 @@ export function SupportScreen({ subject, refreshSignal = 0, onboarding = false, 
     void refreshVisible();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSignal]);
-  // RIDER_HELP (customize2 §3E): prior view kept during refresh.
+  // RIDER_HELP (customize2 §3E): entry + language change + pull-to-refresh
+  // (via refreshVisible); prior view kept during refresh, failure keeps the
+  // bundled reply card. The api layer normalizes unsupported locales to en.
   useEffect(() => {
     let active = true;
-    riderApi.appContent('en').then((items) => { if (active) setHelp(items); }).catch(() => undefined);
+    riderApi.appContent(language).then((items) => { if (active) setHelp(items); }).catch(() => undefined);
     return () => { active = false; };
-  }, [subject]);
+  }, [subject, language]);
   const helpItem = help?.find(item => item.slot === 'RIDER_HELP');
   const helpCard = helpItem?.state === 'VISIBLE'
     ? <Card><Text style={styles.strong}>{helpItem.title ?? 'Help & support'}</Text>{helpItem.body ? <Text style={styles.muted}>{helpItem.body}</Text> : null}</Card>

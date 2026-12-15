@@ -161,9 +161,28 @@ function ContentDialog({ record, onOpenChange, onSaved }: {
   )
 }
 
-function TemplateDialog({ entry, entries, onOpenChange, onSaved }: {
-  entry: { templateKey: string; locale: string; channel: string; subject: string; body: string; version: number; source: string; placeholders: string[]; preview: { subject: string; body: string } } | null
-  entries: Array<{ templateKey: string; locale: string; channel: string; subject: string; body: string; version: number; source: string; placeholders: string[]; preview: { subject: string; body: string } }>
+// Mirrors the server sampleDataFor() so the dialog preview matches send-time rendering.
+function sampleValue(key: string): string {
+  if (key === 'productName') return 'Whole Milk (500 ml)'
+  if (key === 'orderNumber') return 'ORD-1234'
+  if (key === 'amount' || key === 'available' || key === 'failed' || key === 'suspended' || key === 'eventErrors') return '₹1'
+  if (key.toLowerCase().includes('id')) return `${key.slice(0, 3).toUpperCase()}-1234`
+  return 'example'
+}
+function samplePreview(text: string): string {
+  return text.replace(/\{\{([a-zA-Z_][a-zA-Z0-9_]{0,63})\}\}/g, (_match, key: string) => sampleValue(key))
+}
+function placeholderKeys(text: string): string[] {
+  return [...text.matchAll(/\{\{([a-zA-Z_][a-zA-Z0-9_]{0,63})\}\}/g)].map((match) => match[1]!)
+}
+function hasMalformedPlaceholders(text: string): boolean {
+  const stripped = text.replace(/\{\{[\s\S]*?\}\}/g, '')
+  if (stripped.includes('{{') || stripped.includes('}}')) return true
+  return [...text.matchAll(/\{\{([\s\S]*?)\}\}/g)].some((match) => !/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(match[1] ?? ''))
+}
+
+function TemplateDialog({ entry, onOpenChange, onSaved }: {
+  entry: { templateKey: string; locale: string; channel: string; subject: string; body: string; version: number; source: string; seededSubject: string | null; seededBody: string | null; placeholders: string[]; preview: { subject: string; body: string } } | null
   onOpenChange: (v: boolean) => void
   onSaved: () => void
 }) {
@@ -174,10 +193,15 @@ function TemplateDialog({ entry, entries, onOpenChange, onSaved }: {
   const [error, setError] = useState<string | null>(null)
   const [restoreId, setRestoreId] = useState<string | null>(null)
   if (!entry) return null
-  const used = [...subject.matchAll(/\{\{([a-zA-Z_][a-zA-Z0-9_]{0,63})\}\}/g)].map((match) => match[1]!)
-  const unknown = used.filter((key) => !entry.placeholders.includes(key))
-  const invalid = !subject.trim() || subject.length > 200 || !body.trim() || body.length > 2000 || unknown.length > 0
-  const seeded = entries.find((item) => item.templateKey === entry.templateKey && item.locale === entry.locale && item.channel === entry.channel && item.source === 'default')
+  const unknownSubject = placeholderKeys(subject).filter((key) => !entry.placeholders.includes(key))
+  const unknownBody = placeholderKeys(body).filter((key) => !entry.placeholders.includes(key))
+  const malformedSubject = hasMalformedPlaceholders(subject)
+  const malformedBody = hasMalformedPlaceholders(body)
+  const invalid =
+    !subject.trim() || subject.length > 200 || !body.trim() || body.length > 2000 ||
+    unknownSubject.length > 0 || unknownBody.length > 0 || malformedSubject || malformedBody
+  const canRestoreSeeded =
+    entry.source === 'override' && entry.seededSubject !== null && entry.seededBody !== null
   const save = (nextSubject: string, nextBody: string) => {
     setError(null)
     actions.writeTemplate(entry.templateKey, entry.locale, entry.channel, {
@@ -200,12 +224,12 @@ function TemplateDialog({ entry, entries, onOpenChange, onSaved }: {
         <div className="space-y-3">
           <div className="rounded-xl border border-border/70 bg-muted/30 p-4">
             <p className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">Sample preview</p>
-            <p className="font-bold">{entry.preview.subject}</p>
-            <p className="text-[13px] text-foreground/85">{entry.preview.body}</p>
+            <p className="font-bold">{samplePreview(subject)}</p>
+            <p className="text-[13px] text-foreground/85">{samplePreview(body)}</p>
           </div>
           <Field label="Allowed placeholders" hint={entry.placeholders.join(', ') || 'none'}><p className="text-xs text-muted-foreground">{entry.placeholders.map((key) => `{{${key}}}`).join(' ') || 'No placeholders for this template.'}</p></Field>
-          <Field label="Subject" required error={unknown.length ? `Unknown: ${unknown.join(', ')}` : undefined}><Input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} /></Field>
-          <Field label="Body" required><Textarea value={body} onChange={(e) => setBody(e.target.value)} maxLength={2000} /></Field>
+          <Field label="Subject" required error={malformedSubject ? 'Malformed placeholder (use {{name}} exactly)' : unknownSubject.length ? `Unknown: ${[...new Set(unknownSubject)].join(', ')}` : undefined}><Input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} /></Field>
+          <Field label="Body" required error={malformedBody ? 'Malformed placeholder (use {{name}} exactly)' : unknownBody.length ? `Unknown: ${[...new Set(unknownBody)].join(', ')}` : undefined}><Textarea value={body} onChange={(e) => setBody(e.target.value)} maxLength={2000} /></Field>
           {error && <p className="rounded-lg bg-destructive-soft px-3 py-2 text-xs font-semibold text-destructive">{error}</p>}
           <div className="space-y-2">
             <Label>History (restore writes a new validated version)</Label>
@@ -221,7 +245,7 @@ function TemplateDialog({ entry, entries, onOpenChange, onSaved }: {
               <Button size="sm" variant="outline" disabled={!restoreId} onClick={() => restoreId && restore(restoreId)}>
                 <History className="h-3.5 w-3.5" /> Restore selected
               </Button>
-              {seeded && <Button size="sm" variant="outline" disabled={invalid} onClick={() => save(seeded.subject, seeded.body)}>Restore to seeded copy</Button>}
+              {canRestoreSeeded && <Button size="sm" variant="outline" onClick={() => save(entry.seededSubject!, entry.seededBody!)}>Restore to seeded copy</Button>}
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-1">
@@ -308,7 +332,7 @@ export function AppContent() {
               {templates.map((entry, index) => (
                 <Card key={`${entry.templateKey}-${entry.locale}-${entry.channel}`} className="flex items-center justify-between gap-3 p-4">
                   <div className="min-w-0">
-                    <p className="truncate text-[13px] font-semibold">{entry.templateKey} <span className="font-normal text-muted-foreground">{entry.locale} · {entry.channel} · v{entry.version} · {entry.source}</span></p>
+                    <p className="truncate text-[13px] font-semibold">{entry.templateKey} <span className="font-normal text-muted-foreground">{entry.locale} · {entry.channel} · {entry.source === 'override' ? `v${entry.version}` : 'seeded'} · {entry.source}</span></p>
                     <p className="truncate text-xs text-muted-foreground">{entry.preview.subject} — {entry.preview.body}</p>
                   </div>
                   <Button size="sm" variant="outline" onClick={() => setEditingTemplate(index)}>
@@ -330,7 +354,6 @@ export function AppContent() {
       />
       <TemplateDialog
         entry={editingTemplate == null ? null : templates[editingTemplate] ?? null}
-        entries={templates}
         onOpenChange={(v) => { if (!v) setEditingTemplate(null) }}
         onSaved={() => void templatesQ.refetch()}
       />

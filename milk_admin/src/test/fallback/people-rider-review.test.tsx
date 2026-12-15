@@ -162,10 +162,62 @@ describe('FALLBACK: People rider document review', () => {
       '_blank',
       'noopener,noreferrer',
     )
-    expect(window.localStorage.length).toBe(0)
+    expect(window.localStorage?.length ?? 0).toBe(0)
     expect(logSpy.mock.calls.some((args) => String(args[0] ?? '').includes('short-lived'))).toBe(false)
     expect(
       requests.filter((r) => r.method === 'GET' && r.path === '/v1/admin/rider-documents/doc-licence/read-url'),
     ).toHaveLength(1)
   })
+
+  it('disables every decision button while one review is in flight, so a second submit cannot fire', async () => {
+    setRoute('GET', DETAIL_RE, () => ({
+      ...underReviewDetail(),
+      documents: [
+        { id: 'doc-licence', type: 'licence', status: 'PENDING', reason: null, createdAt: '2026-01-20T00:00:00.000Z' },
+        { id: 'doc-rc', type: 'vehicle_rc', status: 'PENDING', reason: null, createdAt: '2026-01-20T00:00:00.000Z' },
+      ],
+    }))
+    let release!: () => void
+    setRoute('POST', REVIEW_RE, () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            release = () => {
+              controller.enqueue(new TextEncoder().encode('{"reviewed":true}'))
+              controller.close()
+            }
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+    await openDrawer()
+    const user = userEvent.setup()
+    const [firstApprove, secondApprove] = screen.getAllByRole('button', { name: /Approve/ })
+    await user.click(firstApprove!)
+    await waitFor(() => expect(firstApprove).toBeDisabled())
+    // The other pending document's decisions are disabled too.
+    expect(secondApprove).toBeDisabled()
+    expect(screen.getAllByRole('button', { name: /Reject/ }).every((b) => b.hasAttribute('disabled'))).toBe(true)
+    await user.click(secondApprove!)
+    release()
+    await waitFor(() => expect(firstApprove).toBeEnabled())
+    const posts = requests.filter((r) => r.method === 'POST' && r.path.includes('/rider-documents/'))
+    expect(posts).toHaveLength(1)
+  })
+
+  it('surfaces a failed decision instead of failing silently and re-enables the buttons', async () => {
+    setRoute('GET', DETAIL_RE, () => underReviewDetail())
+    setRoute('POST', REVIEW_RE, () => ({
+      status: 503,
+      body: { code: 'SERVICE_UNAVAILABLE', detail: 'Review service unavailable' },
+    }))
+    await openDrawer()
+    const user = userEvent.setup()
+    const approve = screen.getByRole('button', { name: /Approve/ })
+    await user.click(approve)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Review service unavailable')
+    await waitFor(() => expect(approve).toBeEnabled(), { timeout: 5000 })
+  })
 })
+

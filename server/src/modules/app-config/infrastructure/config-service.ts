@@ -22,6 +22,13 @@ function assertVersion(expected: string | undefined, actual: string): void {
   if (BigInt(expected) !== BigInt(actual)) throw new Error('CONCURRENT_MODIFICATION');
 }
 
+/** Effective value of a key with no persisted row: its schema default. Audit
+ * and history record this as `before`, so a first write (and a later restore
+ * of the default) never records a meaningless null. */
+function effectiveValue(key: ConfigKey, stored: Json | undefined): unknown {
+  return structuredClone(definitions[key].parse(stored));
+}
+
 async function assertSuperAdmin(actorId: string, tx: TransactionContext): Promise<void> {
   const authorized = await sql<{
     id: string;
@@ -343,8 +350,9 @@ export class ConfigService implements AppConfig, AdminConfig {
         value: Json;
         version: string;
       }>`SELECT key,value,version::text AS version FROM app_config`.execute(tx);
-      assertVersion(expectedVersion, values.rows.find((row) => row.key === key)?.version ?? '0');
-      const previous = values.rows.find((row) => row.key === key)?.value ?? null;
+      const currentRow = values.rows.find((row) => row.key === key);
+      assertVersion(expectedVersion, currentRow?.version ?? '0');
+      const previous = currentRow ? currentRow.value : effectiveValue(key, undefined);
       const input: Record<string, unknown> = Object.fromEntries(
         values.rows.map((r) => [r.key, r.value]),
       );
@@ -434,7 +442,8 @@ export class ConfigService implements AppConfig, AdminConfig {
         }
         const out: ConfigChangeResult[] = [];
         for (const change of parsed) {
-          const previous = current.get(change.key)?.value ?? null;
+          const row = current.get(change.key);
+          const previous = row ? row.value : effectiveValue(change.key, undefined);
           const written = await sql<{
             version: string;
           }>`INSERT INTO app_config(key,value,updated_by) VALUES (${change.key},${JSON.stringify(change.value)}::jsonb,${actorId}::uuid)
@@ -462,35 +471,49 @@ export class ConfigService implements AppConfig, AdminConfig {
     configRevisions: Record<string, string>;
     flagRevisions: Record<string, string>;
   }> {
-    const config = await this.getMany(Object.keys(definitions) as ConfigKey[]);
-    const configRows = await sql<{
-      key: ConfigKey;
-      version: string;
-    }>`SELECT key,version::text AS version FROM app_config`.execute(this.db);
-    const configRevisions = Object.fromEntries(
-      (Object.keys(definitions) as ConfigKey[]).map((key) => [
-        key,
-        configRows.rows.find((row) => row.key === key)?.version ?? '0',
-      ]),
-    );
-    const rows = await sql<{
-      key: FeatureFlagKey;
-      enabled: boolean;
-      version: string;
-    }>`SELECT key,enabled,version::text AS version FROM feature_flags`.execute(this.db);
-    const flags = Object.fromEntries(
-      FEATURE_FLAG_KEYS.map((key) => [
-        key,
-        rows.rows.find((row) => row.key === key)?.enabled ?? false,
-      ]),
-    ) as Record<FeatureFlagKey, boolean>;
-    const flagRevisions = Object.fromEntries(
-      FEATURE_FLAG_KEYS.map((key) => [
-        key,
-        rows.rows.find((row) => row.key === key)?.version ?? '0',
-      ]),
-    );
-    return { config, flags, configRevisions, flagRevisions };
+    // One transaction under the shared side of the writer lock (701001):
+    // values and revisions come from the same rows, so a portal can never
+    // pair a value read before a concurrent save with the revision read
+    // after it (which would silently overwrite the other admin's change).
+    return this.db.transaction().execute(async (tx) => {
+      await sql`SELECT pg_advisory_xact_lock_shared(701001)`.execute(tx);
+      const configRows = await sql<{
+        key: ConfigKey;
+        value: Json;
+        version: string;
+      }>`SELECT key,value,version::text AS version FROM app_config`.execute(tx);
+      const byKey = new Map(configRows.rows.map((row) => [row.key, row]));
+      const config = Object.fromEntries(
+        (Object.keys(definitions) as ConfigKey[]).map((key) => [
+          key,
+          effectiveValue(key, byKey.get(key)?.value),
+        ]),
+      ) as unknown as ConfigValues;
+      const configRevisions = Object.fromEntries(
+        (Object.keys(definitions) as ConfigKey[]).map((key) => [
+          key,
+          byKey.get(key)?.version ?? '0',
+        ]),
+      );
+      const rows = await sql<{
+        key: FeatureFlagKey;
+        enabled: boolean;
+        version: string;
+      }>`SELECT key,enabled,version::text AS version FROM feature_flags`.execute(tx);
+      const flags = Object.fromEntries(
+        FEATURE_FLAG_KEYS.map((key) => [
+          key,
+          rows.rows.find((row) => row.key === key)?.enabled ?? false,
+        ]),
+      ) as Record<FeatureFlagKey, boolean>;
+      const flagRevisions = Object.fromEntries(
+        FEATURE_FLAG_KEYS.map((key) => [
+          key,
+          rows.rows.find((row) => row.key === key)?.version ?? '0',
+        ]),
+      );
+      return { config, flags, configRevisions, flagRevisions };
+    });
   }
   async flag(key: FeatureFlagKey, tx?: TransactionContext): Promise<boolean> {
     if (!(FEATURE_FLAG_KEYS as readonly string[]).includes(key)) throw new Error('INVALID_FLAG');

@@ -146,18 +146,22 @@ export const createCampaign = (idempotencyKey: string, input: CampaignCreateInpu
 
 interface CampaignRow {
   id: string; title?: string; body?: string; kind?: string
+  // The detail endpoint spreads the stored campaign row, so title/body/kind
+  // live under `payload` there instead of at the top level.
+  payload?: { title?: string; body?: string; kind?: string; target?: CampaignRow['target'] }
   target?: { mode?: string; apps?: string[] }
   estimated_recipients?: number | null; recipients?: number | null
   created_by?: string; created_at?: string
 }
 
 function mapCampaign(r: CampaignRow): PushCampaign {
+  const target = r.target ?? r.payload?.target
   return {
     id: r.id,
-    title: r.title ?? 'Campaign',
-    body: r.body ?? '',
-    kind: (r.kind ?? 'PROMOTIONAL').toLowerCase() as PushCampaign['kind'],
-    target: { mode: (r.target?.mode ?? 'ALL').toLowerCase() as PushCampaign['target']['mode'], apps: r.target?.apps ?? [] },
+    title: r.title ?? r.payload?.title ?? 'Campaign',
+    body: r.body ?? r.payload?.body ?? '',
+    kind: (r.kind ?? r.payload?.kind ?? 'PROMOTIONAL').toLowerCase() as PushCampaign['kind'],
+    target: { mode: (target?.mode ?? 'ALL').toLowerCase() as PushCampaign['target']['mode'], apps: target?.apps ?? [] },
     recipients: (r.estimated_recipients ?? r.recipients ?? null) as number | null,
     createdAt: r.created_at ?? new Date(0).toISOString(),
   }
@@ -204,12 +208,19 @@ function toCounts(results: Array<{ status: string; devices: number }> = []): Cam
 }
 
 export function getCampaign(id: string, cursor?: string): Promise<CampaignDetail> {
-  return get<CampaignRow & { deliveries?: unknown[]; results?: Array<{ status: string; devices: number }>; nextCursor?: string | null }>(`/v1/admin/push-campaigns/${id}${buildQuery({ cursor })}`).then((r) => ({
-    ...mapCampaign(r),
-    counts: toCounts(r.results ?? []),
-    deliveries: r.deliveries ?? [],
-    nextCursor: r.nextCursor ?? null,
-  }))
+  return get<CampaignRow & { deliveries?: unknown[]; results?: Array<{ status: string; devices: number }>; nextCursor?: string | null }>(`/v1/admin/push-campaigns/${id}${buildQuery({ cursor })}`).then((r) => {
+    const base = mapCampaign(r)
+    // The detail endpoint reports no recipient total; the per-status device
+    // counts sum to it.
+    const total = (r.results ?? []).reduce((sum, row) => sum + (Number(row.devices) || 0), 0)
+    return {
+      ...base,
+      recipients: total > 0 ? total : base.recipients,
+      counts: toCounts(r.results ?? []),
+      deliveries: r.deliveries ?? [],
+      nextCursor: r.nextCursor ?? null,
+    }
+  })
 }
 
 // ── Admin inbox (self-scoped notifications) ──────────────────────────────────

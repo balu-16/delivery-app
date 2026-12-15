@@ -80,6 +80,24 @@ describe('placeholder validation against the matrix (customize2 §3E)', () => {
       unknown: ['hack', 'name'],
     });
   });
+  it('rejects malformed placeholder syntax instead of leaking it', () => {
+    expect(validatePlaceholders('order.confirmed', 'Order {{ orderNumber }}', 'Confirmed')).toEqual(
+      { unknown: ['malformed'] },
+    );
+    expect(
+      validatePlaceholders('order.confirmed', 'Order {{orderNumber}}', 'Bad {{order-number}}'),
+    ).toEqual({ unknown: ['malformed'] });
+    expect(validatePlaceholders('order.confirmed', 'Order {{orderNumber}', 'Confirmed')).toEqual({
+      unknown: ['malformed'],
+    });
+    expect(validatePlaceholders('order.confirmed', 'Order {{1abc}}', 'a }} b')).toEqual({
+      unknown: ['malformed'],
+    });
+    // Single braces are ordinary copy and stay valid.
+    expect(validatePlaceholders('order.confirmed', 'Order {x}', 'Confirmed {y}')).toEqual({
+      unknown: [],
+    });
+  });
   it('provides sample data covering every permitted key for preview', () => {
     const sample = sampleDataFor('agent.reorder_nudge');
     expect(sample['productName']).toBe('Whole Milk (500 ml)');

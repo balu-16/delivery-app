@@ -35,9 +35,22 @@ export class CatalogImportWorker {
     return this.reports.recoverOne(jobId);
   }
   async runOne(jobId?: string): Promise<boolean> {
+    // Explicit-rejection recovery: normally the reject transaction itself
+    // terminalizes the job in the same tx, but if the worker attaches the
+    // approval id after that transaction ran, the job would point at a
+    // REJECTED approval forever. Honor the rejection here: terminal FAILED
+    // with the recorded reason, preserving errors/fingerprint/report.
+    await sql`UPDATE catalog_import_jobs j SET status='FAILED',rejection_reason=COALESCE((SELECT r.reason FROM compliance_reviews r WHERE r.kind='APPROVAL' AND r.subject_id=j.approval_id ORDER BY r.created_at DESC LIMIT 1),'Rejected'),lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp() FROM maker_checker_requests a WHERE j.status='AWAITING_APPROVAL' AND j.approval_id=a.id AND a.status='REJECTED' AND (j.lease_until IS NULL OR j.lease_until<clock_timestamp())`.execute(
+      this.db,
+    );
+    // Symmetric executed-approval recovery: an EXECUTED approval for this
+    // exact job+fingerprint means the import was approved; move to APPLYING
+    // instead of stranding the job in AWAITING_APPROVAL.
+    await sql`UPDATE catalog_import_jobs j SET status='APPLYING',lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp() FROM maker_checker_requests a WHERE j.status='AWAITING_APPROVAL' AND j.approval_id=a.id AND a.status='EXECUTED' AND a.payload->>'jobId'=j.id::text AND a.payload->>'fingerprint'=j.fingerprint AND (j.lease_until IS NULL OR j.lease_until<clock_timestamp())`.execute(
+      this.db,
+    );
     // Expiry recovery for UNDECIDED requests only: an explicitly REJECTED
-    // approval is terminal (the job is FAILED with a rejection_reason set in
-    // the reject transaction) and must never re-request approval.
+    // approval is terminal (handled above) and must never re-request approval.
     await sql`UPDATE catalog_import_jobs j SET approval_id=NULL,updated_at=clock_timestamp() FROM maker_checker_requests a WHERE j.status='AWAITING_APPROVAL' AND j.approval_id=a.id AND (a.status='EXPIRED' OR (a.status='PENDING' AND a.expires_at<=clock_timestamp())) AND (j.lease_until IS NULL OR j.lease_until<clock_timestamp())`.execute(
       this.db,
     );

@@ -159,7 +159,12 @@ export class RiderOnboarding {
         FROM rider_documents WHERE rider_id=${row.rider_id}::uuid
         ORDER BY document_type,created_at DESC,id DESC`.execute(tx);
       const latestDocument = latest.rows.find((doc) => doc.document_type === row.document_type);
-      if (latestDocument?.id !== documentId || !documentsReady(required, latest.rows))
+      // Approval requires the full snapshot checklist to be ready. Rejection
+      // stays available when it is not (e.g. a backfilled snapshot naming a
+      // document type the rider never uploaded): rejecting the latest
+      // pending document is the audited path back into the editable
+      // replacement flow, where a fresh snapshot is taken on re-entry.
+      if (latestDocument?.id !== documentId || (approved && !documentsReady(required, latest.rows)))
         throw new Error('DOCUMENT_STATE_INVALID');
       latestDocument.status = approved ? 'APPROVED' : 'REJECTED';
       await sql`UPDATE rider_documents SET status=${latestDocument.status},reviewed_by=${reviewerId}::uuid,reason=${reason.trim().slice(0, 500)} WHERE id=${documentId}::uuid`.execute(

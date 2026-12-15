@@ -103,17 +103,21 @@ async function request<T>(
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   path: string,
   init?: RequestInitLite,
-  retried = false,
 ): Promise<T> {
   try {
     return await requestOnce<T>(method, path, init)
   } catch (error) {
     const status = (error as ApiError).status
     const code = (error as ApiError).code
-    const stale = retried === false && method !== 'GET' && reauthHook !== null &&
+    const stale = method !== 'GET' && reauthHook !== null &&
       ((status === 403 && code === 'CSRF_TOKEN_INVALID') || (status === 401 && code === 'SESSION_EXPIRED'))
     if (!stale) throw error
     await reauthenticate()
+    // A re-auth that establishes no CSRF token (the bootstrap found the
+    // session expired and cleared it) cannot make a cookie write pass the
+    // guard; surface the original failure to the sign-in flow instead of
+    // retrying a request that is bound to fail the same way.
+    if (!csrfToken) throw error
     return requestOnce<T>(method, path, init)
   }
 }

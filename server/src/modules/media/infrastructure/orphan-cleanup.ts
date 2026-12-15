@@ -15,7 +15,9 @@ export class MediaOrphanCleanup {
     }>`UPDATE media_orphan_objects SET lease_token=${lease}::uuid,lease_until=clock_timestamp()+interval '2 minutes' WHERE object_key=(
       SELECT o.object_key FROM media_orphan_objects o WHERE o.remove_after<=clock_timestamp() AND (o.lease_until IS NULL OR o.lease_until<clock_timestamp())
       AND NOT EXISTS(SELECT 1 FROM catalog_media m WHERE m.object_key=o.object_key AND m.state='REGISTERED'
-        AND (m.purpose<>'CONTENT_IMAGE' OR NOT EXISTS(SELECT 1 FROM app_content a WHERE a.image_media_id=m.id)))
+        AND ((m.purpose='PRODUCT_IMAGE' AND EXISTS(SELECT 1 FROM catalog_product_images im WHERE im.media_id=m.id))
+          OR (m.purpose='CONTENT_IMAGE' AND EXISTS(SELECT 1 FROM app_content a WHERE a.image_media_id=m.id))
+          OR (m.purpose<>'PRODUCT_IMAGE' AND m.purpose<>'CONTENT_IMAGE')))
       AND NOT EXISTS(SELECT 1 FROM push_campaigns c WHERE c.payload->>'imageMediaId' IS NOT NULL
         AND EXISTS(SELECT 1 FROM catalog_media m WHERE m.object_key=o.object_key AND m.id::text=c.payload->>'imageMediaId'))
       AND NOT EXISTS(SELECT 1 FROM catalog_import_jobs j WHERE j.report_key=o.object_key)
@@ -43,6 +45,12 @@ export class MediaOrphanCleanup {
           );
         if (!locked.rows.length) return;
         await sql`DELETE FROM catalog_media WHERE object_key=${key} AND state='PENDING' AND expires_at<clock_timestamp()`.execute(
+          tx,
+        );
+        // Detached product images retire with their object: no link remains,
+        // so the catalog_media row goes too (reference-aware re-check above
+        // ran under the orphan lease and above).
+        await sql`DELETE FROM catalog_media WHERE object_key=${key} AND state='REGISTERED' AND purpose='PRODUCT_IMAGE' AND NOT EXISTS(SELECT 1 FROM catalog_product_images im WHERE im.media_id=catalog_media.id)`.execute(
           tx,
         );
         if (key.startsWith('kyc/staging/'))

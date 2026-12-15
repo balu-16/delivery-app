@@ -170,6 +170,43 @@ describe('product image collection (§3B)', () => {
       url: `/media/${first}`,
     });
   });
+
+  it('ordered read, primary reorder, and detached-media retirement queue', async () => {
+    const second = await productImage();
+    const current = await catalog.listImages(admin, product);
+    const ids = current.items.map((i) => i.mediaId);
+    // Registration appends at the end; position 0 (primary) is unchanged.
+    expect(current.items.at(-1)).toMatchObject({
+      mediaId: second,
+      position: current.items.length - 1,
+    });
+    expect(current.items.map((i) => i.position)).toEqual(ids.map((_, idx) => idx));
+    // Reordering by version-checked write moves the primary (position 0).
+    const reversed = [...ids].reverse();
+    const reordered = await catalog.replaceImages(admin, product, reversed, current.revision);
+    expect(reordered.items.map((i) => i.mediaId)).toEqual(reversed);
+    expect(reordered.items[0]).toMatchObject({ mediaId: second, position: 0 });
+    await expect(catalog.replaceImages(admin, product, reversed, current.revision)).rejects.toThrow(
+      'CONCURRENT_MODIFICATION',
+    );
+    // Detaching the old primary queues its object for reference-aware
+    // cleanup and removes public readability; the kept image stays primary.
+    const detached = reversed.at(-1)!;
+    const kept = await catalog.replaceImages(admin, product, [second], reordered.revision);
+    expect(kept.items).toEqual([{ mediaId: second, url: `/media/${second}`, position: 0 }]);
+    const orphan = await sql<{
+      object_key: string;
+    }>`SELECT o.object_key FROM media_orphan_objects o JOIN catalog_media m ON m.object_key=o.object_key WHERE m.id=${detached}::uuid`.execute(
+      db.db,
+    );
+    expect(orphan.rows).toHaveLength(1);
+    await expect(media.publicRead(detached)).rejects.toThrow('MEDIA_NOT_FOUND');
+    const pub = await media.publicRead(second);
+    expect(pub.contentType).toBe('image/png');
+    for await (const _chunk of pub.body) {
+      // drain the local-storage stream
+    }
+  });
 });
 
 describe('import rejection (§3B)', () => {
@@ -220,5 +257,97 @@ describe('import rejection (§3B)', () => {
     // The worker must not re-request approval for the terminal job.
     expect(await worker.runOne(jobId)).toBe(false);
     await expect(imports.get(admin, jobId)).resolves.toMatchObject({ status: 'FAILED' });
+  });
+
+  async function awaitingImport(): Promise<{
+    jobId: string;
+    approvalId: string;
+    worker: CatalogImportWorker;
+  }> {
+    const csv =
+      'sku,barcode,product_name,variant_name,category_id,hsn_code,gst_rate_bps,perishable,expiry_tracking,selling_paise,mrp_paise\n' +
+      `MILK-${uuidV7().slice(-12)},,Milk,Litre,${category},0401,500,false,false,9000,10000\n` +
+      `MILK-${uuidV7().slice(-12)},,Milk,Pint,${category},0401,500,false,false,5000,6000\n`;
+    const bytes = Buffer.from(csv);
+    const target = await media.target(admin, 'CATALOG_IMPORT', 'text/csv', bytes.length);
+    await storage.upload(target.mediaId, target.fields.authorization!.slice(7), bytes);
+    await media.register(admin, target.mediaId);
+    const { id: jobId } = await imports.create(admin, target.mediaId, store, false);
+    const worker = new CatalogImportWorker(
+      db.db,
+      new DatabaseIdentityAccess(db.db),
+      storage,
+      config,
+      imports,
+    );
+    let guard = 0;
+    for (;;) {
+      const job = (await imports.get(admin, jobId)) as {
+        status: string;
+        approvalId: string | null;
+      };
+      if (job.status === 'AWAITING_APPROVAL' && job.approvalId)
+        return { jobId, approvalId: job.approvalId, worker };
+      if (job.status === 'COMPLETED' || job.status === 'FAILED')
+        throw new Error(`unexpected terminal ${job.status}`);
+      await worker.runOne(jobId);
+      if (++guard > 50) throw new Error('import never reached AWAITING_APPROVAL');
+    }
+  }
+
+  it('worker honors a rejection that landed before the approval attach (race)', async () => {
+    const { jobId, approvalId, worker } = await awaitingImport();
+    // Simulate the race: the worker has not attached approval_id to the job
+    // yet when the admin rejects, so the reject transaction's job update
+    // misses; the worker then attaches the (already REJECTED) approval.
+    await sql`UPDATE catalog_import_jobs SET approval_id=NULL WHERE id=${jobId}::uuid`.execute(
+      db.db,
+    );
+    await compliance.review('approval', approvalId, checker, 'REJECTED', 'race rejection reason');
+    const mid = (await imports.get(admin, jobId)) as {
+      status: string;
+      rejectionReason: string | null;
+    };
+    expect(mid.status).toBe('AWAITING_APPROVAL');
+    await sql`UPDATE catalog_import_jobs SET approval_id=${approvalId}::uuid WHERE id=${jobId}::uuid`.execute(
+      db.db,
+    );
+    await worker.runOne(jobId);
+    const after = (await imports.get(admin, jobId)) as {
+      status: string;
+      rejectionReason: string | null;
+      errors: unknown;
+    };
+    expect(after.status).toBe('FAILED');
+    expect(after.rejectionReason).toBe('race rejection reason');
+    expect(after.errors).toBeDefined();
+    expect(await worker.runOne(jobId)).toBe(false);
+  });
+
+  it('worker applies an import whose approval executed before the attach (race)', async () => {
+    const { jobId, approvalId, worker } = await awaitingImport();
+    await sql`UPDATE catalog_import_jobs SET approval_id=NULL WHERE id=${jobId}::uuid`.execute(
+      db.db,
+    );
+    await sql`UPDATE maker_checker_requests SET status='EXECUTED',checker_id=${checker}::uuid,executed_at=clock_timestamp() WHERE id=${approvalId}::uuid`.execute(
+      db.db,
+    );
+    await sql`UPDATE catalog_import_jobs SET approval_id=${approvalId}::uuid WHERE id=${jobId}::uuid`.execute(
+      db.db,
+    );
+    let guard = 0;
+    for (;;) {
+      const job = (await imports.get(admin, jobId)) as { status: string };
+      if (job.status === 'COMPLETED') break;
+      if (job.status === 'FAILED') throw new Error('executed import failed');
+      await worker.runOne(jobId);
+      if (++guard > 50) throw new Error('executed import never completed');
+    }
+    const done = (await imports.get(admin, jobId)) as {
+      status: string;
+      rejectionReason: string | null;
+    };
+    expect(done.status).toBe('COMPLETED');
+    expect(done.rejectionReason).toBeNull();
   });
 });

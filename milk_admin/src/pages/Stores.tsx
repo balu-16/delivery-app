@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useForm, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -8,9 +9,9 @@ import {
   Users, UserPlus, UserMinus, Store as StoreIcon, Building2, Map as MapIcon, Route,
 } from 'lucide-react'
 import { useStagger } from '@/hooks/misc'
-import {
-  useStores, useStoreOperations, useZones, useCities, useLegalEntities, useWorkforce,
-} from '@/hooks/queries'
+import { useStoreOperations, useScope } from '@/hooks/queries'
+import * as apiStores from '@/api/stores'
+import * as apiPeople from '@/api/people'
 import { useStoreActions, zoneGeometryFromPoints } from '@/hooks/mutations'
 import { polygonToPoints, minutesToTime, timeToMinutes } from '@/api/mapping'
 import { useFeature } from '@/hooks/flags'
@@ -51,6 +52,25 @@ function centroid(points: [number, number][]): [number, number] {
   const lat = points.reduce((a, p) => a + p[0], 0) / Math.max(1, points.length)
   const lng = points.reduce((a, p) => a + p[1], 0) / Math.max(1, points.length)
   return [+lat.toFixed(5), +lng.toFixed(5)]
+}
+
+/** Follow workforce pages to exhaustion so the manager selector reaches later pages. */
+async function fetchAllManagers(): Promise<Array<{ userId: string; name: string }>> {
+  const managers: Array<{ userId: string; name: string }> = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  for (;;) {
+    const res = await apiPeople.listWorkforce({ limit: 100, cursor })
+    for (const w of res.items) {
+      if (w.roles.includes('STORE_MANAGER')) managers.push({ userId: w.userId, name: w.name })
+    }
+    const next = res.nextCursor
+    if (!next) break
+    if (seen.has(next)) throw new Error('Pagination cursor did not advance — manager list may be incomplete.')
+    seen.add(next)
+    cursor = next
+  }
+  return managers
 }
 
 /* ── Store add/edit dialog (RHF + zod) ─────────────────────── */
@@ -115,6 +135,11 @@ function StoreFormDialog({ open, onOpenChange, initial, cities, entities, server
             <Field label="Hourly capacity (orders/hr)" required error={errors.hourlyCapacity?.message}><Input type="number" {...register('hourlyCapacity')} /></Field>
             <Field label="Last order buffer (min)" required error={errors.lastOrderBufferMinutes?.message}><Input type="number" {...register('lastOrderBufferMinutes')} /></Field>
           </div>
+          {!initial && (
+            <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+              New stores start <span className="font-semibold text-foreground">offline</span>. After creating this store: verify the city bounds contain these coordinates, set weekly hours and the last-order buffer, map an active delivery PIN code (Settings → Delivery PINs), assign a manager, list and stock products, then open the store.
+            </p>
+          )}
           {serverError && <p className="rounded-lg bg-destructive-soft px-3 py-2 text-xs font-semibold text-destructive">{serverError}</p>}
           <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="secondary" size="md" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -238,7 +263,7 @@ function CityFormDialog({ open, onOpenChange, initial, serverError, onSubmit }: 
             <div className="h-[300px] w-full">
               <PolygonEditor center={centroid(points)} initialPoints={points} color="#0EA5E9" onSave={(p) => setPoints(p)} />
             </div>
-            <p className="border-t border-border/60 px-3 py-2 text-[11px] text-muted-foreground">Drag the vertex handles — the polygon is saved as the city bounds.</p>
+            <p className="border-t border-border/60 px-3 py-2 text-[11px] text-muted-foreground">Drag the vertex handles — the polygon is saved as the city bounds. Bounds center: {centroid(points)[0]}, {centroid(points)[1]} — store coordinates and zones must sit inside this polygon, and the server rejects bounds that would strand existing stores or zones.</p>
           </div>
           {serverError && <p className="rounded-lg bg-destructive-soft px-3 py-2 text-xs font-semibold text-destructive">{serverError}</p>}
           <div className="flex justify-end gap-2 pt-1">
@@ -353,6 +378,12 @@ function StoreDrawer({ store, cities, entities, managers, managersLoading, manag
           )}
           <Badge tone="blue">{store.hourlyCapacity} orders/hour</Badge>
         </div>
+        {store.status === 'offline' && (
+          <div className="flex items-start gap-3 rounded-xl border border-border bg-muted/40 px-4 py-3">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+            <p className="text-xs font-medium leading-relaxed text-muted-foreground">This store is offline and not accepting orders. Configure hours and holidays below, assign a manager, and map an active delivery PIN code (Settings → Delivery PINs), then resume the store to open it.</p>
+          </div>
+        )}
         {store.pauseReason && (
           <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-warning-soft px-4 py-3 dark:border-amber-500/30">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-warning" />
@@ -477,21 +508,24 @@ export function Stores() {
   const codOn = useFeature('cod')
   const [tab, setTab] = useState<MainTab>('stores')
 
-  const storesQ = useStores()
-  const zonesQ = useZones()
-  const citiesQ = useCities()
-  const entitiesQ = useLegalEntities()
-  const workforceQ = useWorkforce({ limit: 200 })
+  const scope = useScope()
+  // Exhaustive cursor-following (api/stores) so search and selectors reach
+  // every page on large datasets; same query keys as the shared hooks so
+  // store mutations invalidate these lists.
+  const storesQ = useQuery({ queryKey: ['stores', scope], queryFn: () => apiStores.listAllStores(), staleTime: 15_000 })
+  const zonesQ = useQuery({ queryKey: ['zones', scope], queryFn: () => apiStores.listAllZones(), staleTime: 15_000 })
+  const citiesQ = useQuery({ queryKey: ['cities', scope], queryFn: () => apiStores.listAllCities(), staleTime: 15_000 })
+  const entitiesQ = useQuery({ queryKey: ['legal-entities', scope], queryFn: () => apiStores.listAllLegalEntities(), staleTime: 15_000 })
+  const workforceQ = useQuery({ queryKey: ['workforce', scope, 'store-managers'], queryFn: fetchAllManagers, staleTime: 15_000 })
   const actions = useStoreActions()
   const [serverError, setServerError] = useState<string | null>(null)
+  const [pageError, setPageError] = useState<string | null>(null)
 
   const stores = storesQ.data ?? []
   const zones = zonesQ.data ?? []
   const cities = citiesQ.data ?? []
   const entities = entitiesQ.data ?? []
-  const managers = (workforceQ.data?.items ?? [])
-    .filter((w) => w.roles.includes('STORE_MANAGER'))
-    .map((w) => ({ userId: w.userId, name: w.name }))
+  const managers = workforceQ.data ?? []
 
   // stores tab UI state
   const [search, setSearch] = useState('')
@@ -513,6 +547,7 @@ export function Stores() {
   const [cityFormOpen, setCityFormOpen] = useState(false)
   const [editingCity, setEditingCity] = useState<City | null>(null)
   const [cityDeleteTarget, setCityDeleteTarget] = useState<City | null>(null)
+  const [citySearch, setCitySearch] = useState('')
 
   // entity UI state
   const [entityFormOpen, setEntityFormOpen] = useState(false)
@@ -532,6 +567,30 @@ export function Stores() {
   }), [stores, search, statusFilter, codFilter])
 
   const cityName = (id: string) => cities.find((c) => c.id === id)?.name ?? '—'
+  const storesInCity = (cityId: string) => stores.filter((s) => s.cityId === cityId)
+  // Zones whose store is not in the loaded store list must not silently vanish.
+  const orphanZones = zones.filter((z) => !stores.some((s) => s.id === z.storeId))
+
+  const renderZone = (z: Zone) => {
+    const store = stores.find((s) => s.id === z.storeId)
+    return (
+      <div key={z.id} className={cn('rounded-xl border px-3 py-2.5', boundaryZoneId === z.id ? 'border-brand-300 bg-primary-softer' : 'border-border/70')}>
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-[13px] font-bold">{z.name}</span>
+          {!z.active && <Badge tone="neutral">Inactive</Badge>}
+          <Badge tone={z.priority === 1 ? 'green' : z.priority === 2 ? 'amber' : 'blue'}>P{z.priority}</Badge>
+        </div>
+        <p className="mt-0.5 text-[11px] text-muted-foreground">{store?.name ?? 'Store not found'} · polygon boundary · {polygonToPoints(z.geometry).length} vertices</p>
+        <div className="mt-2 flex items-center gap-1.5">
+          <Button size="sm" variant="ghost" onClick={() => { setEditingZone(z); setZoneFormOpen(true) }}><Pencil className="h-3 w-3" /> Edit</Button>
+          <Button size="sm" variant="ghost" onClick={() => setBoundaryZoneId(boundaryZoneId === z.id ? null : z.id)}>
+            <Route className="h-3 w-3" /> {boundaryZoneId === z.id ? 'Close boundary' : 'View boundary'}
+          </Button>
+          <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setZoneDeleteTarget(z)}><Trash2 className="h-3 w-3" /> Delete</Button>
+        </div>
+      </div>
+    )
+  }
   const managerNames = (store: Store) => {
     const ids = managers.filter((m) => m.userId).length
     void ids
@@ -621,6 +680,13 @@ export function Stores() {
           />
         </motion.div>
 
+        {pageError && (
+          <div role="alert" className="flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive-soft px-4 py-3">
+            <p className="min-w-0 flex-1 text-xs font-semibold leading-relaxed text-destructive">{pageError}</p>
+            <Button size="sm" variant="ghost" onClick={() => setPageError(null)}>Dismiss</Button>
+          </div>
+        )}
+
         {/* ── STORES tab ── */}
         {tab === 'stores' && (
           <motion.section variants={container.item} className="space-y-3">
@@ -662,46 +728,53 @@ export function Stores() {
                   <div className="space-y-2 py-2" role="status" aria-label="Loading service zones">{[1, 2, 3].map((i) => <div key={i} className="skeleton h-16 rounded-xl" />)}</div>
                 ) : citiesQ.isError || zonesQ.isError ? (
                   <div role="alert" className="space-y-3 py-4 text-sm text-muted-foreground"><p>Could not load service zones.</p><Button size="sm" variant="secondary" onClick={() => { void citiesQ.refetch(); void zonesQ.refetch() }}>Try again</Button></div>
-                ) : zones.length === 0 ? (
-                  <EmptyState icon={Route} title="No service zones yet" body="Create the first zone to start dispatching." />
+                ) : cities.length === 0 && zones.length === 0 ? (
+                  <EmptyState icon={Route} title="No cities yet" body="Add a city, then create a store and zone in it to start dispatching." />
                 ) : (
                   <div className="space-y-4">
-                    {cities.map((city) => {
-                      const cityZones = zones.filter((z) => z.active && stores.find((s) => s.id === z.storeId)?.cityId === city.id)
+                    <SearchInput value={citySearch} onChange={setCitySearch} placeholder="Search cities, zones or stores…" />
+                    {cities.filter((city) => {
+                      const q = citySearch.trim().toLowerCase()
+                      if (!q) return true
+                      if (city.name.toLowerCase().includes(q)) return true
+                      return zones.some((z) => {
+                        if (stores.find((s) => s.id === z.storeId)?.cityId !== city.id) return false
+                        return z.name.toLowerCase().includes(q) || (stores.find((s) => s.id === z.storeId)?.name.toLowerCase().includes(q) ?? false)
+                      })
+                    }).map((city) => {
+                      const cityZones = zones.filter((z) => stores.find((s) => s.id === z.storeId)?.cityId === city.id)
+                      const linked = storesInCity(city.id)
                       return (
                         <div key={city.id}>
                           <div className="mb-1.5 flex items-center gap-2">
                             <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
                               <MapPin className="h-3 w-3 text-brand-600" /> {city.name}
                             </p>
+                            <span className="text-[11px] text-muted-foreground">{linked.length} store{linked.length === 1 ? '' : 's'}</span>
                             <Button size="sm" variant="ghost" onClick={() => { setEditingCity(city); setCityFormOpen(true) }}><Pencil className="h-3 w-3" /> Edit</Button>
                             <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setCityDeleteTarget(city)}><Trash2 className="h-3 w-3" /> Delete</Button>
                           </div>
+                          {linked.length > 0 && (
+                            <p className="mb-2 text-[11px] text-muted-foreground">Stores: {linked.map((s) => s.name).join(', ')}</p>
+                          )}
                           {cityZones.length === 0 && <p className="mb-2 text-[11px] text-muted-foreground">No zones in this city yet.</p>}
                           <div className="space-y-1.5">
-                            {cityZones.map((z) => {
-                              const store = stores.find((s) => s.id === z.storeId)
-                              return (
-                                <div key={z.id} className={cn('rounded-xl border px-3 py-2.5', boundaryZoneId === z.id ? 'border-brand-300 bg-primary-softer' : 'border-border/70')}>
-                                  <div className="flex items-center gap-2">
-                                    <span className="min-w-0 flex-1 truncate text-[13px] font-bold">{z.name}</span>
-                                    <Badge tone={z.priority === 1 ? 'green' : z.priority === 2 ? 'amber' : 'blue'}>P{z.priority}</Badge>
-                                  </div>
-                                  <p className="mt-0.5 text-[11px] text-muted-foreground">{store?.name ?? '—'} · polygon boundary · {polygonToPoints(z.geometry).length} vertices</p>
-                                  <div className="mt-2 flex items-center gap-1.5">
-                                    <Button size="sm" variant="ghost" onClick={() => { setEditingZone(z); setZoneFormOpen(true) }}><Pencil className="h-3 w-3" /> Edit</Button>
-                                    <Button size="sm" variant="ghost" onClick={() => setBoundaryZoneId(boundaryZoneId === z.id ? null : z.id)}>
-                                      <Route className="h-3 w-3" /> {boundaryZoneId === z.id ? 'Close boundary' : 'View boundary'}
-                                    </Button>
-                                    <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setZoneDeleteTarget(z)}><Trash2 className="h-3 w-3" /> Delete</Button>
-                                  </div>
-                                </div>
-                              )
-                            })}
+                            {cityZones.map(renderZone)}
                           </div>
                         </div>
                       )
                     })}
+                    {orphanZones.length > 0 && (
+                      <div>
+                        <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-muted-foreground">
+                          <MapPin className="h-3 w-3 text-brand-600" /> Unassigned zones
+                        </p>
+                        <p className="mb-2 text-[11px] text-muted-foreground">These zones belong to a store that is not in the loaded store list.</p>
+                        <div className="space-y-1.5">
+                          {orphanZones.map(renderZone)}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </Card>
@@ -783,11 +856,11 @@ export function Stores() {
           retryManagers={() => void workforceQ.refetch()}
           codOn={codOn}
           onClose={() => setDetailId(null)}
-          onSaveHours={(entries) => actions.saveHours(detailStore.id, entries).mutate(undefined, { onError: (e) => setServerError(e.message) })}
-          onSaveHoliday={(day, closed) => actions.saveHoliday(detailStore.id, day, closed).mutate(undefined, { onError: (e) => setServerError(e.message) })}
-          onDeleteHoliday={(day) => actions.deleteHoliday(detailStore.id, day).mutate(undefined, { onError: (e) => setServerError(e.message) })}
-          onToggleStaff={(userId, active) => actions.setStaff(detailStore.id, userId, active).mutate(undefined, { onError: (e) => setServerError(e.message) })}
-          onSetCod={(enabled) => actions.setStoreCod(detailStore.id, enabled, detailStore.version).mutate(undefined, { onError: (e) => setServerError(e.message) })}
+          onSaveHours={(entries) => actions.saveHours(detailStore.id, entries).mutate(undefined, { onError: (e) => setPageError(e.message) })}
+          onSaveHoliday={(day, closed) => actions.saveHoliday(detailStore.id, day, closed).mutate(undefined, { onError: (e) => setPageError(e.message) })}
+          onDeleteHoliday={(day) => actions.deleteHoliday(detailStore.id, day).mutate(undefined, { onError: (e) => setPageError(e.message) })}
+          onToggleStaff={(userId, active) => actions.setStaff(detailStore.id, userId, active).mutate(undefined, { onError: (e) => setPageError(e.message) })}
+          onSetCod={(enabled) => actions.setStoreCod(detailStore.id, enabled, detailStore.version).mutate(undefined, { onError: (e) => setPageError(e.message) })}
         />
       )}
 
@@ -823,7 +896,7 @@ export function Stores() {
           : 'Resuming puts the store back into the dispatch rotation immediately.'}
         confirmLabel={pauseTarget?.status === 'online' ? 'Pause store' : 'Resume store'}
         destructive={pauseTarget?.status === 'online'}
-        onConfirm={() => { if (pauseTarget) actions.setStoreStatus(pauseTarget.id, pauseTarget.status === 'online' ? 'PAUSED' : 'ONLINE').mutate(undefined, { onError: (e) => setServerError(e.message) }); setPauseTarget(null) }}
+        onConfirm={() => { if (pauseTarget) actions.setStoreStatus(pauseTarget.id, pauseTarget.status === 'online' ? 'PAUSED' : 'ONLINE').mutate(undefined, { onError: (e) => setPageError(e.message) }); setPauseTarget(null) }}
       />
       <ConfirmDialog
         open={!!deleteTarget}
@@ -832,7 +905,7 @@ export function Stores() {
         description="The store is removed server-side. Historical orders are kept."
         confirmLabel="Delete store"
         destructive
-        onConfirm={() => { if (deleteTarget) actions.deleteStore(deleteTarget.id, deleteTarget.name).mutate(undefined, { onError: (e) => setServerError(e.message) }); setDeleteTarget(null) }}
+        onConfirm={() => { if (deleteTarget) actions.deleteStore(deleteTarget.id, deleteTarget.name).mutate(undefined, { onError: (e) => setPageError(e.message) }); setDeleteTarget(null) }}
       />
 
       {/* ── Zone add/edit/delete ── */}
@@ -863,7 +936,7 @@ export function Stores() {
         description="Customers in this zone stop being dispatchable until a new zone covers them."
         confirmLabel="Delete zone"
         destructive
-        onConfirm={() => { if (zoneDeleteTarget) actions.deleteZone(zoneDeleteTarget.id, zoneDeleteTarget.version, zoneDeleteTarget.name).mutate(undefined, { onError: (e) => setServerError(e.message) }); setZoneDeleteTarget(null) }}
+        onConfirm={() => { if (zoneDeleteTarget) actions.deleteZone(zoneDeleteTarget.id, zoneDeleteTarget.version, zoneDeleteTarget.name).mutate(undefined, { onError: (e) => setPageError(e.message) }); setZoneDeleteTarget(null) }}
       />
 
       {/* ── City add/edit/delete ── */}
@@ -887,10 +960,20 @@ export function Stores() {
         open={!!cityDeleteTarget}
         onOpenChange={(v) => { if (!v) setCityDeleteTarget(null) }}
         title={`Delete city ${cityDeleteTarget?.name}?`}
-        description="Cities used by stores cannot be deleted — the server reports the dependency."
+        description={cityDeleteTarget && storesInCity(cityDeleteTarget.id).length > 0
+          ? `"${cityDeleteTarget.name}" is used by ${storesInCity(cityDeleteTarget.id).length} store${storesInCity(cityDeleteTarget.id).length === 1 ? '' : 's'} (${storesInCity(cityDeleteTarget.id).map((s) => s.name).join(', ')}). The server will reject this delete while stores use the city — delete or move those stores first.`
+          : 'Cities used by stores cannot be deleted — the server reports the dependency.'}
         confirmLabel="Delete city"
         destructive
-        onConfirm={() => { if (cityDeleteTarget) actions.deleteCity(cityDeleteTarget.id, cityDeleteTarget.name).mutate(undefined, { onError: (e) => setServerError(`Could not delete city: ${e.message}`) }); setCityDeleteTarget(null) }}
+        onConfirm={() => {
+          if (!cityDeleteTarget) return
+          const target = cityDeleteTarget
+          const linkedNames = storesInCity(target.id).map((s) => s.name)
+          actions.deleteCity(target.id, target.name).mutate(undefined, {
+            onError: (e) => setPageError(apiStores.describeCityDeleteError(e, target.name, linkedNames)),
+          })
+          setCityDeleteTarget(null)
+        }}
       />
 
       {/* ── Entity add/edit/delete ── */}
@@ -917,7 +1000,7 @@ export function Stores() {
         description="Only entities with no linked stores can be deleted."
         confirmLabel="Delete entity"
         destructive
-        onConfirm={() => { if (entityDeleteTarget) actions.deleteLegalEntity(entityDeleteTarget.id, entityDeleteTarget.name).mutate(undefined, { onError: (e) => setServerError(e.message) }); setEntityDeleteTarget(null) }}
+        onConfirm={() => { if (entityDeleteTarget) actions.deleteLegalEntity(entityDeleteTarget.id, entityDeleteTarget.name).mutate(undefined, { onError: (e) => setPageError(e.message) }); setEntityDeleteTarget(null) }}
       />
     </div>
   )

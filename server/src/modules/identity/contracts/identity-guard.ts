@@ -94,6 +94,31 @@ export class IdentityGuard implements CanActivate {
       throw new HttpException({ code: 'CONFLICTING_CREDENTIALS' }, 409);
     if (!match?.[1] && sessionCookie) {
       const authenticator = policy.audience === 'store' ? this.storeSessions : this.adminSessions;
+      const sessionRecords =
+        policy.audience === 'store' ? this.storeSessionRecords : this.adminSessionRecords;
+      const presentedCsrf =
+        policy.audience === 'store'
+          ? request.headers['x-store-csrf']
+          : (request.headers as Record<string, string | string[] | undefined>)['x-admin-csrf'];
+      const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes((request.method ?? 'GET').toUpperCase());
+      // Capture whether the presented token is valid for the *presented*
+      // session before authentication: authenticate() may rotate the session,
+      // which revokes the presented row, so a purely post-authentication check
+      // against the presented cookie could never pass for a legitimate token.
+      // The captured result is only enforced below, after the session and the
+      // portal role are established and before any mutation runs.
+      let csrfValidForPresentedSession = false;
+      if (isWrite) {
+        try {
+          csrfValidForPresentedSession = await verifyPortalCsrf(
+            sessionRecords,
+            sessionCookie,
+            presentedCsrf,
+          );
+        } catch {
+          csrfValidForPresentedSession = false;
+        }
+      }
       let authenticated;
       const sessionStarted = performance.now();
       try {
@@ -110,29 +135,6 @@ export class IdentityGuard implements CanActivate {
       const requiredRole = policy.audience === 'store' ? 'STORE_MANAGER' : 'SUPER_ADMIN';
       if (!authenticated.principal.roles.includes(requiredRole))
         throw new ForbiddenException({ code: 'FORBIDDEN' });
-      // Cookie writes are CSRF-checked after the matched session is established
-      // and before any mutation runs. Login/challenge/bootstrap stay on their
-      // own contracts (no guard), and bearer requests never reach this branch.
-      const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes((request.method ?? 'GET').toUpperCase());
-      if (isWrite && policy.audience === 'admin') {
-        if (
-          !(await verifyPortalCsrf(
-            this.adminSessionRecords,
-            sessionCookie,
-            (request.headers as Record<string, string | string[] | undefined>)['x-admin-csrf'],
-          ))
-        )
-          throw new ForbiddenException({ code: 'CSRF_TOKEN_INVALID' });
-      } else if (isWrite && policy.audience === 'store') {
-        if (
-          !(await verifyPortalCsrf(
-            this.storeSessionRecords,
-            sessionCookie,
-            request.headers['x-store-csrf'],
-          ))
-        )
-          throw new ForbiddenException({ code: 'CSRF_TOKEN_INVALID' });
-      }
       if (authenticated.rotation) {
         const response = context
           .switchToHttp()
@@ -147,10 +149,29 @@ export class IdentityGuard implements CanActivate {
           ),
         );
         // Hand back the rotated CSRF token so portal clients can adopt it.
+        // Emitted before the CSRF enforcement below so that, when this request
+        // is rejected for a stale token, the browser still adopts the new
+        // cookie and the client's session refresh can recover; the presented
+        // session was revoked by the rotation and could not be refreshed.
         response.header(
           policy.audience === 'store' ? 'x-store-csrf' : 'x-admin-csrf',
           authenticated.rotation.session.csrfToken,
         );
+      }
+      // Cookie writes are CSRF-checked after the matched session and portal
+      // role are established and before any mutation runs. Login/challenge/
+      // bootstrap stay on their own contracts (no guard), and bearer requests
+      // never reach this branch. A token valid for the presented session
+      // (captured above, before rotation revoked it) passes; otherwise a token
+      // valid for the effective (rotated) session also passes.
+      if (isWrite && !csrfValidForPresentedSession) {
+        const effectiveSessionId =
+          authenticated.sessionId ?? authenticated.rotation?.session.sessionId ?? sessionCookie;
+        const csrfValidForEffectiveSession =
+          effectiveSessionId !== sessionCookie &&
+          (await verifyPortalCsrf(sessionRecords, effectiveSessionId, presentedCsrf));
+        if (!csrfValidForEffectiveSession)
+          throw new ForbiddenException({ code: 'CSRF_TOKEN_INVALID' });
       }
       await this.limit(context, request, policy.audience);
       return true;

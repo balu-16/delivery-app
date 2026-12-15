@@ -1,4 +1,5 @@
 import { planForEvent } from '../../../src/modules/notifications/domain/matrix.js';
+import { permittedPlaceholders } from '../../../src/modules/notifications/domain/render.js';
 import {
   chunkBounded,
   decodeCursor,
@@ -192,6 +193,38 @@ describe('current producer contracts', () => {
     expect(planForEvent(event('ORDER_DELIVERED', { orderId: uuid(2) }))).toMatchObject({
       templateKey: 'order.delivered',
     });
+  });
+  it('supplies only matrix-permitted placeholders for representative events (§3E editor contract)', () => {
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['ORDER_CONFIRMED', { orderId: uuid(2), orderNumber: 'ORD-1', userId: uuid(3) }],
+      [
+        'picking.item_changed',
+        { orderId: uuid(2), userId: uuid(3), status: 'SHORT', detail: 'Milk short' },
+      ],
+      ['payments.refund.settled', { userId: uuid(3), orderId: uuid(2), amountPaise: '500' }],
+      ['rider.document.rejected', { userId: uuid(3), reason: 'Blurry' }],
+      [
+        'AGENT_REORDER_NUDGE',
+        { userId: uuid(3), variantId: uuid(4), productName: 'Whole Milk (500 ml)' },
+      ],
+      ['inventory.low_stock', { storeId: uuid(5), variantId: uuid(4), available: '2' }],
+    ];
+    for (const [eventType, payload] of cases) {
+      const plan = planForEvent(event(eventType, payload));
+      expect(plan).not.toBeNull();
+      const permitted = permittedPlaceholders(plan!.templateKey);
+      for (const key of Object.keys(plan!.data)) expect(permitted.has(key)).toBe(true);
+    }
+    // The seeded item.short copy renders its {{detail}} from the plan data.
+    const short = planForEvent(
+      event('picking.item_changed', {
+        orderId: uuid(2),
+        userId: uuid(3),
+        status: 'SHORT',
+        detail: 'Milk short',
+      }),
+    );
+    expect(short?.data['detail']).toBe('Milk short');
   });
 });
 

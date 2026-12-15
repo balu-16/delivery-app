@@ -296,6 +296,19 @@ export class PostgresCatalogAdmin extends CatalogWrite implements CatalogAdmin {
         );
         if (registered.rows.length !== mediaIds.length) throw new Error('MEDIA_NOT_FOUND');
       }
+      // Detached media retire through the reference-aware orphan cleanup:
+      // queue their objects now; cleanup re-checks references before removal
+      // and deletes the unlinked catalog_media row with the object.
+      const current = await sql<{
+        media_id: string;
+        object_key: string;
+      }>`SELECT im.media_id::text AS media_id,m.object_key FROM catalog_product_images im JOIN catalog_media m ON m.id=im.media_id WHERE im.product_id=${productId}::uuid`.execute(
+        tx,
+      );
+      for (const row of current.rows.filter((r) => !mediaIds.includes(r.media_id)))
+        await sql`INSERT INTO media_orphan_objects(object_key,remove_after) VALUES(${row.object_key},clock_timestamp()+interval '1 hour') ON CONFLICT(object_key) DO NOTHING`.execute(
+          tx,
+        );
       await sql`DELETE FROM catalog_product_images WHERE product_id=${productId}::uuid`.execute(tx);
       for (let i = 0; i < mediaIds.length; i++) {
         await sql`INSERT INTO catalog_product_images(product_id,media_id,position) VALUES(${productId}::uuid,${mediaIds[i]!}::uuid,${i})`.execute(

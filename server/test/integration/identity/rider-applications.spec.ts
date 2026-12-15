@@ -514,3 +514,205 @@ test('a config change mid-review cannot move the checklist until a rejection re-
     await config.update(admin, 'requiredRiderDocuments', REVIEW_DOC_TYPES);
   }
 });
+
+async function auditCount(actorId: string, action: string, subjectId: string): Promise<string> {
+  const rows = await sql<{ count: string }>`SELECT count(*)::text AS count FROM audit_log
+    WHERE actor_id=${actorId}::uuid AND action=${action} AND subject_id=${subjectId}`.execute(
+    db.db,
+  );
+  return rows.rows[0]!.count;
+}
+
+async function reviewEventCount(documentId: string): Promise<string> {
+  const rows = await sql<{ count: string }>`SELECT count(*)::text AS count FROM outbox_events
+    WHERE aggregate_id=${documentId}::uuid AND event_type LIKE 'rider.document.%'`.execute(db.db);
+  return rows.rows[0]!.count;
+}
+
+test('concurrent admin and manager decisions serialize: different documents both succeed, the same document conflicts exactly once', async () => {
+  const { admin, manager, store } = await seedReviewUsers();
+  const entry = await bootstrapUnderReview(uuidV7(), store);
+  const { rider, applications, onboarding } = entry;
+  const documents = (await applications.get(rider)).documents;
+  expect(documents).toHaveLength(REVIEW_DOC_TYPES.length);
+
+  // Admin and manager approve *different* documents at the same time: the
+  // shared profile lock serializes them and both decisions land.
+  const [adminResult, managerResult] = await Promise.allSettled([
+    onboarding.review(admin, documents[0]!.id, true, '', { role: 'SUPER_ADMIN' }),
+    onboarding.review(manager, documents[1]!.id, true, '', { role: 'STORE_MANAGER' }),
+  ]);
+  expect(adminResult.status).toBe('fulfilled');
+  expect(managerResult.status).toBe('fulfilled');
+  expect((await applications.get(rider)).status).toBe('UNDER_REVIEW');
+  expect(await auditCount(admin, 'RIDER_DOCUMENT_REVIEWED', documents[0]!.id)).toBe('1');
+  expect(await auditCount(manager, 'RIDER_DOCUMENT_REVIEWED', documents[1]!.id)).toBe('1');
+
+  // A simultaneous approve/reject on the *same* document conflicts: exactly
+  // one decision commits, the loser gets DOCUMENT_STATE_INVALID, and the
+  // persisted document, audit and outbox event all reflect the winner only.
+  const contested = documents[2]!;
+  const raced = await Promise.allSettled([
+    onboarding.review(admin, contested.id, true, '', { role: 'SUPER_ADMIN' }),
+    onboarding.review(manager, contested.id, false, 'Illegible scan', {
+      role: 'STORE_MANAGER',
+    }),
+  ]);
+  expect(raced.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+  const loser = raced.find((result) => result.status === 'rejected');
+  if (!loser || loser.status !== 'rejected')
+    throw new Error('expected exactly one conflicting decision');
+  expect((loser.reason as Error).message).toBe('DOCUMENT_STATE_INVALID');
+  const winnerApproved = raced[0]!.status === 'fulfilled';
+  const persisted = (await applications.get(rider)).documents.find(
+    (doc) => doc.id === contested.id,
+  );
+  expect(persisted?.status).toBe(winnerApproved ? 'APPROVED' : 'REJECTED');
+  expect(
+    Number(await auditCount(admin, 'RIDER_DOCUMENT_REVIEWED', contested.id)) +
+      Number(await auditCount(manager, 'RIDER_DOCUMENT_REVIEWED', contested.id)),
+  ).toBe(1);
+  expect(await reviewEventCount(contested.id)).toBe('1');
+
+  if (winnerApproved) {
+    // A stale retry of the decided document still conflicts, and the last
+    // outstanding approval finishes the application exactly once.
+    await expect(
+      onboarding.review(manager, contested.id, true, '', { role: 'STORE_MANAGER' }),
+    ).rejects.toThrow('DOCUMENT_STATE_INVALID');
+    await onboarding.review(manager, documents[3]!.id, true, '', { role: 'STORE_MANAGER' });
+    expect((await applications.get(rider)).status).toBe('APPROVED');
+  } else {
+    expect((await applications.get(rider)).status).toBe('REJECTED');
+    await expect(
+      onboarding.review(admin, documents[3]!.id, true, '', { role: 'SUPER_ADMIN' }),
+    ).rejects.toThrow('DOCUMENT_STATE_INVALID');
+  }
+});
+
+test('signed reads are audited only on success, and blocked or role-changed riders and reviewers cannot read or decide', async () => {
+  const { admin, manager, outsider, store } = await seedReviewUsers();
+  const entry = await bootstrapUnderReview(uuidV7(), store);
+  const { rider, onboarding } = entry;
+  const documents = (await entry.applications.get(rider)).documents;
+  const document = documents[0]!;
+
+  // Successful admin and manager reads return the signed URL and audit once each.
+  await expect(onboarding.reviewUrl(admin, document.id, { role: 'SUPER_ADMIN' })).resolves.toBe(
+    'https://signed.test/rider-doc/read',
+  );
+  await expect(onboarding.reviewUrl(manager, document.id, { role: 'STORE_MANAGER' })).resolves.toBe(
+    'https://signed.test/rider-doc/read',
+  );
+  expect(await auditCount(admin, 'RIDER_DOCUMENT_READ', document.id)).toBe('1');
+  expect(await auditCount(manager, 'RIDER_DOCUMENT_READ', document.id)).toBe('1');
+
+  // A denied read hands out no URL and writes no read audit.
+  await expect(
+    onboarding.reviewUrl(outsider, document.id, { role: 'STORE_MANAGER' }),
+  ).rejects.toThrow('FORBIDDEN');
+  expect(await auditCount(outsider, 'RIDER_DOCUMENT_READ', document.id)).toBe('0');
+
+  // Self-review is refused under either scope before any role lookup.
+  await expect(
+    onboarding.review(rider, document.id, true, '', { role: 'STORE_MANAGER' }),
+  ).rejects.toThrow('FORBIDDEN');
+  await expect(onboarding.reviewUrl(rider, document.id, { role: 'STORE_MANAGER' })).rejects.toThrow(
+    'DOCUMENT_NOT_FOUND',
+  );
+
+  const profileStatus = async () =>
+    (
+      await sql<{ status: string }>`SELECT status FROM rider_profiles
+        WHERE user_id=${rider}::uuid`.execute(db.db)
+    ).rows[0]!.status;
+  const documentStatus = async () =>
+    (
+      await sql<{ status: string }>`SELECT status FROM rider_documents
+        WHERE id=${document.id}::uuid`.execute(db.db)
+    ).rows[0]!.status;
+
+  // A blocked rider is no longer an active rider: neither scope can read or
+  // decide, no further read audits are written, and persisted state is untouched.
+  await sql`UPDATE users SET status='BLOCKED' WHERE id=${rider}::uuid`.execute(db.db);
+  await expect(onboarding.reviewUrl(admin, document.id, { role: 'SUPER_ADMIN' })).rejects.toThrow(
+    'FORBIDDEN',
+  );
+  await expect(
+    onboarding.reviewUrl(manager, document.id, { role: 'STORE_MANAGER' }),
+  ).rejects.toThrow('FORBIDDEN');
+  await expect(
+    onboarding.review(admin, document.id, true, '', { role: 'SUPER_ADMIN' }),
+  ).rejects.toThrow('FORBIDDEN');
+  await expect(
+    onboarding.review(manager, document.id, true, '', { role: 'STORE_MANAGER' }),
+  ).rejects.toThrow('FORBIDDEN');
+  expect(await auditCount(admin, 'RIDER_DOCUMENT_READ', document.id)).toBe('1');
+  expect(await auditCount(manager, 'RIDER_DOCUMENT_READ', document.id)).toBe('1');
+  expect(await auditCount(admin, 'RIDER_DOCUMENT_REVIEWED', document.id)).toBe('0');
+  expect(await profileStatus()).toBe('UNDER_REVIEW');
+  expect(await documentStatus()).toBe('PENDING');
+  await sql`UPDATE users SET status='ACTIVE' WHERE id=${rider}::uuid`.execute(db.db);
+
+  // Losing the RIDER role is treated the same as a blocked rider.
+  await sql`UPDATE user_roles SET role='SUPPORT_AGENT' WHERE user_id=${rider}::uuid`.execute(db.db);
+  await expect(
+    onboarding.review(admin, document.id, true, '', { role: 'SUPER_ADMIN' }),
+  ).rejects.toThrow('FORBIDDEN');
+  await expect(
+    onboarding.reviewUrl(manager, document.id, { role: 'STORE_MANAGER' }),
+  ).rejects.toThrow('FORBIDDEN');
+  expect(await documentStatus()).toBe('PENDING');
+  await sql`UPDATE user_roles SET role='RIDER' WHERE user_id=${rider}::uuid`.execute(db.db);
+
+  // A blocked reviewer loses their scope inside the transaction, for reads
+  // and decisions alike, even when the HTTP layer already admitted them.
+  await sql`UPDATE users SET status='BLOCKED' WHERE id=${admin}::uuid`.execute(db.db);
+  await expect(onboarding.reviewUrl(admin, document.id, { role: 'SUPER_ADMIN' })).rejects.toThrow(
+    'FORBIDDEN',
+  );
+  await expect(
+    onboarding.review(admin, document.id, true, '', { role: 'SUPER_ADMIN' }),
+  ).rejects.toThrow('FORBIDDEN');
+  await sql`UPDATE users SET status='ACTIVE' WHERE id=${admin}::uuid`.execute(db.db);
+  await sql`UPDATE users SET status='BLOCKED' WHERE id=${manager}::uuid`.execute(db.db);
+  await expect(
+    onboarding.review(manager, document.id, true, '', { role: 'STORE_MANAGER' }),
+  ).rejects.toThrow('FORBIDDEN');
+  await sql`UPDATE users SET status='ACTIVE' WHERE id=${manager}::uuid`.execute(db.db);
+
+  // Access restored: the admin decision lands once and is audited.
+  await onboarding.review(admin, document.id, true, '', { role: 'SUPER_ADMIN' });
+  expect(await auditCount(admin, 'RIDER_DOCUMENT_REVIEWED', document.id)).toBe('1');
+  expect(await documentStatus()).toBe('APPROVED');
+  expect(await profileStatus()).toBe('UNDER_REVIEW');
+});
+
+test('an incomplete snapshot review can be rejected into the resubmission flow', async () => {
+  const { admin, store } = await seedReviewUsers();
+  const { rider, applications, onboarding } = await bootstrapUnderReview(uuidV7(), store);
+  // Simulate a backfilled snapshot naming a type the rider never uploaded:
+  // the checklist can never be ready, so approval must conflict while
+  // rejection remains the audited path back to editable resubmission.
+  await sql`UPDATE rider_profiles
+    SET review_required_documents=${[...REVIEW_DOC_TYPES, 'extra_proof']}::text[]
+    WHERE user_id=${rider}::uuid`.execute(db.db);
+  const byType = async (type: string) =>
+    (await applications.get(rider)).documents.find((doc) => doc.type === type)!;
+  await expect(
+    onboarding.review(admin, (await byType('licence')).id, true, '', { role: 'SUPER_ADMIN' }),
+  ).rejects.toThrow('DOCUMENT_STATE_INVALID');
+  expect((await applications.get(rider)).status).toBe('UNDER_REVIEW');
+  await onboarding.review(admin, (await byType('bank_proof')).id, false, 'Illegible scan', {
+    role: 'SUPER_ADMIN',
+  });
+  expect((await applications.get(rider)).status).toBe('REJECTED');
+  // Resubmission under the live policy re-enters review with a fresh snapshot.
+  await onboarding.registerDocument(rider, 'bank_proof', uuidV7());
+  const resubmitted = await applications.get(rider);
+  expect(resubmitted.status).toBe('UNDER_REVIEW');
+  expect(resubmitted.requiredDocuments).toEqual(REVIEW_DOC_TYPES);
+  for (const doc of resubmitted.documents.filter((entry) => entry.status === 'PENDING'))
+    await onboarding.review(admin, doc.id, true, '', { role: 'SUPER_ADMIN' });
+  expect((await applications.get(rider)).status).toBe('APPROVED');
+});

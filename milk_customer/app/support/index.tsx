@@ -1,7 +1,7 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
@@ -48,6 +48,12 @@ export default function SupportListPage() {
   }, [contentLocale]);
 
   useEffect(() => { void fetchContent(); }, [fetchContent]); // eslint-disable-line
+  // App content (customize2 §3E): also re-read on foreground so a running
+  // client observes new edits; prior view / bundled copy kept on failure.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => { if (next === 'active') void fetchContent(); });
+    return () => { subscription.remove(); };
+  }, [fetchContent]);
   const helpItem = content?.find(item => item.slot === 'CUSTOMER_HELP');
 
   const fetch = useCallback(async () => {
@@ -62,7 +68,7 @@ export default function SupportListPage() {
   }, []);
 
   useFocusEffect(useCallback(() => { void fetch(); }, [fetch]));
-  const { refreshing, onRefresh } = useRefresh(() => { void fetchContent(); return fetch(); });
+  const { refreshing, onRefresh } = useRefresh(async () => { await fetchContent(); await fetch(); });
 
   const send = async () => {
     const body = text.trim();

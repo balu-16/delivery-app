@@ -34,6 +34,65 @@ let world: P5World,
   checkout: CheckoutOperations,
   orders: OrderOperations,
   code: string;
+/** Friend granted under a changed policy; reused by the issuance on/off test. */
+let policyFriend: VerifiedIdentity, policyFriendId: string;
+const REFERRAL_CONFIG_KEYS = [
+  'referralIssuanceEnabled',
+  'referralRewardPaise',
+  'referralCreditExpiryMonths',
+] as const;
+async function setReferralConfig(rows: ReadonlyArray<readonly [string, unknown]>): Promise<void> {
+  for (const [key, value] of rows)
+    await sql`INSERT INTO app_config(key,value) VALUES(${key},${JSON.stringify(value)}::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`.execute(
+      world.db.db,
+    );
+}
+async function clearReferralConfig(): Promise<void> {
+  await sql`DELETE FROM app_config WHERE key IN (${sql.join([...REFERRAL_CONFIG_KEYS])})`.execute(
+    world.db.db,
+  );
+}
+/** Grant facts for a friend: claim count, ledger amount, expiry vs IST calendar-month formula. */
+async function grantSummary(friendId: string, expiryMonths: number) {
+  const rows = await sql<{
+    n: string;
+    amount: string;
+    expiry_matches: boolean;
+    created_at: Date;
+    credit_expires_at: Date;
+  }>`SELECT count(*)::text AS n,COALESCE(sum(l.delta_paise),0)::text AS amount,
+    bool_and(abs(extract(epoch FROM (c.credit_expires_at-(((c.created_at AT TIME ZONE 'Asia/Kolkata')+make_interval(months => ${expiryMonths})) AT TIME ZONE 'Asia/Kolkata'))))<5) AS expiry_matches,
+    min(c.created_at) AS created_at, min(c.credit_expires_at) AS credit_expires_at
+    FROM referral_claims c JOIN wallet_ledger l ON l.ref_type='REFERRAL' AND l.ref_id='referral:'||c.id::text WHERE c.friend_id=${friendId}::uuid`.execute(
+    world.db.db,
+  );
+  return rows.rows[0]!;
+}
+/** Independent India-time calendar check: expiry wall clock = created wall clock + N months. */
+function istWallClockPlusMonths(value: Date, months: number): string {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(value)
+      .map((p) => [p.type, p.value]),
+  ) as Record<string, string>;
+  let year = Number(parts.year),
+    month = Number(parts.month) + months;
+  year += Math.floor((month - 1) / 12);
+  month = ((month - 1) % 12) + 1;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const day = Math.min(Number(parts.day), lastDay);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${year}-${pad(month)}-${pad(day)} ${parts.hour}:${parts.minute}:${parts.second}`;
+}
 const newIdentity = (): VerifiedIdentity => {
   const sub = uuidV7();
   return {
@@ -136,6 +195,100 @@ test('verified signup grants one expiring reward, even on a concurrent retry', a
   const existing = newIdentity();
   await identity.bootstrap(existing);
   await expect(identity.bootstrap(existing, code)).rejects.toThrow('REFERRAL_SIGNUP_ONLY');
+}, 300000);
+
+test('changed policy grants new terms while old grants keep theirs', async () => {
+  // Old grant from the first test: default 1000 paise, 1 calendar month (India time).
+  const oldRows = await sql<{ friend_id: string; amount: string; expiry_matches: boolean }>`SELECT
+    c.friend_id::text AS friend_id, l.delta_paise::text AS amount,
+    abs(extract(epoch FROM (c.credit_expires_at-(((c.created_at AT TIME ZONE 'Asia/Kolkata')+interval '1 month') AT TIME ZONE 'Asia/Kolkata'))))<5 AS expiry_matches
+    FROM referral_claims c JOIN wallet_ledger l ON l.ref_type='REFERRAL' AND l.ref_id='referral:'||c.id::text
+    WHERE c.referrer_id=${world.customer}::uuid ORDER BY c.created_at,c.id LIMIT 1`.execute(
+    world.db.db,
+  );
+  expect(oldRows.rows[0]!.amount).toBe('1000');
+  expect(oldRows.rows[0]!.expiry_matches).toBe(true);
+  const oldFriendId = oldRows.rows[0]!.friend_id;
+  try {
+    await setReferralConfig([
+      ['referralRewardPaise', '2500'],
+      ['referralCreditExpiryMonths', 3],
+    ]);
+    const summary = await referrals.view(world.customer);
+    expect(summary.rewardPaise).toBe('2500');
+    expect(summary.rewardExpiryMonths).toBe(3);
+    policyFriend = newIdentity();
+    const principal = await identity.bootstrap(policyFriend, code);
+    policyFriendId = principal.userId;
+    const grant = await grantSummary(policyFriendId, 3);
+    expect(grant.n).toBe('1');
+    expect(grant.amount).toBe('2500');
+    expect(grant.expiry_matches).toBe(true);
+    expect(istWallClockPlusMonths(new Date(grant.created_at), 3)).toBe(
+      istWallClockPlusMonths(new Date(grant.credit_expires_at), 0),
+    );
+    expect((await referrals.view(policyFriendId)).freeDeliveryAvailable).toBe(true);
+    // History still reports the old grant at its original amount and expiry.
+    const history = await referrals.history(world.customer, 'successful', undefined, 50);
+    const amounts = history.items.map((item) => item.rewardPaise).sort();
+    expect(amounts).toContain('1000');
+    expect(amounts).toContain('2500');
+    const oldItem = history.items.find(
+      (item) => item.id === oldRows.rows[0]!.friend_id || item.rewardPaise === '1000',
+    );
+    expect(oldItem?.rewardPaise).toBe('1000');
+    const oldGrant = await grantSummary(oldFriendId, 1);
+    expect(oldGrant.amount).toBe('1000');
+    expect(oldGrant.expiry_matches).toBe(true);
+    // One claim: a replay under the new policy does not grant again.
+    await identity.bootstrap(policyFriend, code);
+    expect((await grantSummary(policyFriendId, 3)).n).toBe('1');
+  } finally {
+    await clearReferralConfig();
+  }
+  const restored = await referrals.view(world.customer);
+  expect(restored.rewardPaise).toBe('1000');
+  expect(restored.rewardExpiryMonths).toBe(1);
+}, 300000);
+
+test('issuance off blocks new claims and invites; replay, earned benefits and signup retry survive', async () => {
+  await clearReferralConfig();
+  const blockedSignup = newIdentity();
+  try {
+    await setReferralConfig([['referralIssuanceEnabled', false]]);
+    const offView = await referrals.view(world.customer);
+    expect(offView.enabled).toBe(false);
+    expect(offView.code).toBeNull();
+    expect(offView.rewardPaise).toBe('1000');
+    expect(offView.rewardExpiryMonths).toBe(1);
+    await expect(identity.bootstrap(blockedSignup, code)).rejects.toThrow('REFERRALS_UNAVAILABLE');
+    await expect(
+      world.db.db
+        .transaction()
+        .execute((tx) => referrals.createInvite(world.customer, undefined, tx)),
+    ).rejects.toThrow('REFERRALS_UNAVAILABLE');
+    // Idempotent replay of the already-recorded claim stays available while off.
+    const replayed = await identity.bootstrap(policyFriend, code);
+    expect(replayed.userId).toBe(policyFriendId);
+    const prior = await grantSummary(policyFriendId, 3);
+    expect(prior.n).toBe('1');
+    expect(prior.amount).toBe('2500');
+    // The already-granted free-delivery entitlement keeps its original terms.
+    expect((await referrals.view(policyFriendId)).freeDeliveryAvailable).toBe(true);
+  } finally {
+    await clearReferralConfig();
+  }
+  const onView = await referrals.view(world.customer);
+  expect(onView.enabled).toBe(true);
+  expect(onView.code).toBe(code);
+  // Signup retry for the blocked identity now succeeds exactly once.
+  const retried = await identity.bootstrap(blockedSignup, code);
+  const grant = await grantSummary(retried.userId, 1);
+  expect(grant.n).toBe('1');
+  expect(grant.amount).toBe('1000');
+  expect(grant.expiry_matches).toBe(true);
+  await identity.bootstrap(blockedSignup, code);
+  expect((await grantSummary(retried.userId, 1)).n).toBe('1');
 }, 300000);
 
 test('regular checkout waives delivery once and cancellation restores the benefit', async () => {

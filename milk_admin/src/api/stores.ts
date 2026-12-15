@@ -1,4 +1,4 @@
-import { get, post, patch, put, del, buildQuery } from './http'
+import { ApiError, get, post, patch, put, del, buildQuery } from './http'
 import type {
   City, CursorPage, LegalEntity, Store, StoreOperations, StoreStatus, Zone,
 } from '@/types'
@@ -60,6 +60,53 @@ export const mapOperations = (r: OperationsRow): StoreOperations => ({
 async function page<T, R>(p: Promise<BackendPage<T>>, map: (row: T) => R): Promise<CursorPage<R>> {
   const res = await p
   return { items: (res.items ?? []).map(map), nextCursor: res.nextCursor ?? null }
+}
+
+/**
+ * Follow a cursor list to exhaustion so selectors/search reach every page on
+ * large datasets (no fixed round cap). A repeated cursor would loop forever,
+ * so it fails loudly instead of silently truncating.
+ */
+export async function fetchAllPages<T>(
+  fetchPage: (cursor?: string) => Promise<CursorPage<T>>,
+): Promise<T[]> {
+  const items: T[] = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  for (;;) {
+    const res = await fetchPage(cursor)
+    items.push(...res.items)
+    const next = res.nextCursor
+    if (!next) break
+    if (seen.has(next)) throw new Error('Pagination cursor did not advance — list may be incomplete.')
+    seen.add(next)
+    cursor = next
+  }
+  return items
+}
+
+export const listAllCities = (limit = 100) => fetchAllPages((cursor) => listCities(limit, cursor))
+export const listAllLegalEntities = (limit = 100) => fetchAllPages((cursor) => listLegalEntities(limit, cursor))
+export const listAllStores = (limit = 100) => fetchAllPages((cursor) => listStores(limit, cursor))
+export const listAllZones = (limit = 100) => fetchAllPages((cursor) => listZones(limit, cursor))
+
+/**
+ * Human reason for a blocked city delete. The server rejects deleting a city
+ * still referenced by stores with 409 RESOURCE_CONFLICT (FK violation, no
+ * dependency detail in the body); name the known linked stores (from the
+ * already-loaded store list) so the admin knows what to move/delete first.
+ */
+export function describeCityDeleteError(error: unknown, cityName: string, linkedStoreNames: string[]): string {
+  if (error instanceof ApiError && (error.code === 'RESOURCE_CONFLICT' || error.code === 'CONFLICT' || error.status === 409)) {
+    const deps = linkedStoreNames.length === 1
+      ? `1 store uses this city (${linkedStoreNames[0]}). Delete or move those stores first.`
+      : linkedStoreNames.length > 1
+        ? `${linkedStoreNames.length} stores use this city (${linkedStoreNames.join(', ')}). Delete or move those stores first.`
+        : 'stores still use this city. Delete or move those stores first.'
+    return `Cannot delete city "${cityName}": ${deps}`
+  }
+  const msg = error instanceof Error ? error.message : ''
+  return `Could not delete city "${cityName}"${msg ? `: ${msg}` : ''}`
 }
 
 // ── Legal entities ───────────────────────────────────────────────────────────

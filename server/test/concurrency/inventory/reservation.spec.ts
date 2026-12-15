@@ -532,9 +532,12 @@ test('withdraw-vs-place race: new commerce reservations require listing, placed 
     quantity: '5',
     reference: uuidV7(),
   });
-  const row = await sql<{ listed: boolean; on_hand: string }>`SELECT listed,on_hand::text FROM store_inventory WHERE store_id=${store}::uuid AND variant_id=${id}::uuid`.execute(db.db);
+  const row = await sql<{ listed: boolean; on_hand: string; reserved: string }>`SELECT listed,on_hand::text,reserved::text FROM store_inventory WHERE store_id=${store}::uuid AND variant_id=${id}::uuid`.execute(db.db);
   expect(row.rows[0]!.listed).toBe(false);
-  expect(Number(row.rows[0]!.on_hand)).toBe(14); // 10 - 1 committed + 5 receipted
+  // COMMIT only flips HELD->COMMITTED (PICK moves stock), so on_hand keeps
+  // the committed unit and reserved still holds it: 10 + 5 receipted = 15.
+  expect(Number(row.rows[0]!.on_hand)).toBe(15);
+  expect(Number(row.rows[0]!.reserved)).toBe(1);
   await sql`UPDATE store_inventory SET listed=true WHERE store_id=${store}::uuid AND variant_id=${id}::uuid`.execute(db.db);
 });
 // prettier-ignore
@@ -966,4 +969,301 @@ test('stock cursor pages preserve ordering and reject reuse with a different fil
   await expect(inventory.list(manager, store, '', 'not-a-cursor', 1)).rejects.toThrow(
     'INVALID_PAGE',
   );
+});
+
+test('stale expectedVersion at submit conflicts and records no claim or movement', async () => {
+  const { PostgresAdjustments } =
+    await import('../../../src/modules/inventory/infrastructure/adjustments.js');
+  const { MakerChecker } =
+    await import('../../../src/modules/compliance/infrastructure/maker-checker.js');
+  const id = await variant();
+  await inventory.receive(manager, {
+    storeId: store,
+    variantId: id,
+    batchCode: 'stale-submit',
+    quantity: '100',
+    reference: uuidV7(),
+  });
+  const batch = (
+    await sql<{
+      id: string;
+      version: string;
+    }>`SELECT b.id,i.version::text FROM inventory_batches b JOIN store_inventory i ON i.store_id=b.store_id AND i.variant_id=b.variant_id WHERE b.store_id=${store}::uuid AND b.variant_id=${id}::uuid`.execute(
+      db.db,
+    )
+  ).rows[0]!;
+  const counter = new PostgresAdjustments(
+    db.db,
+    new DatabaseIdentityAccess(db.db),
+    {
+      get: async () => 25,
+    } as never,
+    { create: (actions) => new MakerChecker(db.db, actions) },
+  );
+  const reference = uuidV7();
+  await expect(
+    counter.count(manager, {
+      storeId: store,
+      variantId: id,
+      batchId: batch.id,
+      counted: '90',
+      expectedVersion: String(Number(batch.version) + 5),
+      reason: 'stale read',
+      reference,
+    }),
+  ).rejects.toThrow('CONCURRENT_MODIFICATION');
+  const claims = await sql<{
+    n: string;
+  }>`SELECT count(*)::text AS n FROM inventory_count_claims WHERE reference=${reference}`.execute(
+    db.db,
+  );
+  expect(claims.rows[0]!.n).toBe('0');
+  const stock = await sql<{
+    on_hand: string;
+  }>`SELECT on_hand::text FROM store_inventory WHERE store_id=${store}::uuid AND variant_id=${id}::uuid`.execute(
+    db.db,
+  );
+  expect(stock.rows[0]!.on_hand).toBe('100');
+});
+
+test('concurrent admin approvals (double-click) execute exactly one movement', async () => {
+  const { PostgresAdjustments } =
+    await import('../../../src/modules/inventory/infrastructure/adjustments.js');
+  const { MakerChecker } =
+    await import('../../../src/modules/compliance/infrastructure/maker-checker.js');
+  const adminA = uuidV7(),
+    adminB = uuidV7(),
+    id = await variant();
+  await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name) VALUES(${adminA}::uuid,'WORKFORCE',${adminA},${adminA + '@example.invalid'},'Admin A'),(${adminB}::uuid,'WORKFORCE',${adminB},${adminB + '@example.invalid'},'Admin B')`.execute(
+    db.db,
+  );
+  await sql`INSERT INTO user_roles(user_id,role) VALUES(${adminA}::uuid,'SUPER_ADMIN'),(${adminB}::uuid,'SUPER_ADMIN')`.execute(
+    db.db,
+  );
+  await inventory.receive(manager, {
+    storeId: store,
+    variantId: id,
+    batchCode: 'double-approve',
+    quantity: '150',
+    reference: uuidV7(),
+  });
+  const batch = (
+    await sql<{
+      id: string;
+      version: string;
+    }>`SELECT b.id,i.version::text FROM inventory_batches b JOIN store_inventory i ON i.store_id=b.store_id AND i.variant_id=b.variant_id WHERE b.store_id=${store}::uuid AND b.variant_id=${id}::uuid`.execute(
+      db.db,
+    )
+  ).rows[0]!;
+  const counter = new PostgresAdjustments(
+    db.db,
+    new DatabaseIdentityAccess(db.db),
+    {
+      get: async () => 25,
+    } as never,
+    { create: (actions) => new MakerChecker(db.db, actions) },
+  );
+  const reference = uuidV7();
+  const pending = await counter.count(manager, {
+    storeId: store,
+    variantId: id,
+    batchId: batch.id,
+    counted: '20',
+    expectedVersion: batch.version,
+    reason: 'large count',
+    reference,
+  });
+  expect(pending.approvalId).toBeDefined();
+  const outcomes = await Promise.allSettled([
+    counter.approve(adminA, pending.approvalId!, 'double-click-a'),
+    counter.approve(adminB, pending.approvalId!, 'double-click-b'),
+  ]);
+  expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+  expect(outcomes.filter((o) => o.status === 'rejected')).toHaveLength(1);
+  // Replaying the winning approval stays safe (no second movement).
+  const winner = outcomes[0]!.status === 'fulfilled' ? adminA : adminB;
+  await counter.approve(
+    winner,
+    pending.approvalId!,
+    winner === adminA ? 'double-click-a' : 'double-click-b',
+  );
+  const stock = await sql<{
+    on_hand: string;
+  }>`SELECT on_hand::text FROM store_inventory WHERE store_id=${store}::uuid AND variant_id=${id}::uuid`.execute(
+    db.db,
+  );
+  expect(stock.rows[0]!.on_hand).toBe('20');
+  const movements = await sql<{
+    n: string;
+  }>`SELECT count(*)::text AS n FROM inventory_ledger WHERE reference=${`count:${store}:${manager}:${reference}`}`.execute(
+    db.db,
+  );
+  expect(movements.rows[0]!.n).toBe('1');
+  const decisions = await sql<{
+    n: string;
+  }>`SELECT count(*)::text AS n FROM maker_checker_requests WHERE id=${pending.approvalId}::uuid AND status='EXECUTED'`.execute(
+    db.db,
+  );
+  expect(decisions.rows[0]!.n).toBe('1');
+});
+
+test('stale version at execution conflicts without moving stock', async () => {
+  const { PostgresAdjustments } =
+    await import('../../../src/modules/inventory/infrastructure/adjustments.js');
+  const { MakerChecker } =
+    await import('../../../src/modules/compliance/infrastructure/maker-checker.js');
+  const admin = uuidV7(),
+    id = await variant();
+  await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name) VALUES(${admin}::uuid,'WORKFORCE',${admin},${admin + '@example.invalid'},'Admin Stale')`.execute(
+    db.db,
+  );
+  await sql`INSERT INTO user_roles(user_id,role) VALUES(${admin}::uuid,'SUPER_ADMIN')`.execute(
+    db.db,
+  );
+  await inventory.receive(manager, {
+    storeId: store,
+    variantId: id,
+    batchCode: 'stale-execute',
+    quantity: '100',
+    reference: uuidV7(),
+  });
+  const readBatch = async () =>
+    (
+      await sql<{
+        id: string;
+        version: string;
+      }>`SELECT b.id,i.version::text FROM inventory_batches b JOIN store_inventory i ON i.store_id=b.store_id AND i.variant_id=b.variant_id WHERE b.store_id=${store}::uuid AND b.variant_id=${id}::uuid`.execute(
+        db.db,
+      )
+    ).rows[0]!;
+  const counter = new PostgresAdjustments(
+    db.db,
+    new DatabaseIdentityAccess(db.db),
+    {
+      get: async () => 25,
+    } as never,
+    { create: (actions) => new MakerChecker(db.db, actions) },
+  );
+  const first = await readBatch();
+  const pending = await counter.count(manager, {
+    storeId: store,
+    variantId: id,
+    batchId: first.id,
+    counted: '10',
+    expectedVersion: first.version,
+    reason: 'large count',
+    reference: uuidV7(),
+  });
+  expect(pending.approvalId).toBeDefined();
+  // An immediately-applied count bumps the inventory version, staling the
+  // pending request's expectedVersion before the admin executes it.
+  const second = await readBatch();
+  await counter.count(manager, {
+    storeId: store,
+    variantId: id,
+    batchId: second.id,
+    counted: '95',
+    expectedVersion: second.version,
+    reason: 'small correction',
+    reference: uuidV7(),
+  });
+  await expect(counter.approve(admin, pending.approvalId!, 'stale-approve')).rejects.toThrow(
+    'CONCURRENT_MODIFICATION',
+  );
+  const stock = await sql<{
+    on_hand: string;
+  }>`SELECT on_hand::text FROM store_inventory WHERE store_id=${store}::uuid AND variant_id=${id}::uuid`.execute(
+    db.db,
+  );
+  expect(stock.rows[0]!.on_hand).toBe('95');
+});
+
+test('store pause provenance: admin takeover, automatic pauses, and version bumps', async () => {
+  const { PostgresStoreManagement } =
+    await import('../../../src/modules/stores/infrastructure/store-status.js');
+  const { PostgresStoreSignals } =
+    await import('../../../src/modules/stores/infrastructure/store-signals.js');
+  const admin = uuidV7();
+  await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name) VALUES(${admin}::uuid,'WORKFORCE',${admin},${admin + '@example.invalid'},'Pause Admin')`.execute(
+    db.db,
+  );
+  await sql`INSERT INTO user_roles(user_id,role) VALUES(${admin}::uuid,'SUPER_ADMIN')`.execute(
+    db.db,
+  );
+  const freshStore = async () => {
+    const id = uuidV7();
+    await sql`INSERT INTO stores(id,legal_entity_id,city_id,name,location,status,hourly_capacity) VALUES(${id}::uuid,${entity}::uuid,${city}::uuid,'pause-store',ST_SetSRID(ST_MakePoint(77.6,13),4326)::geography,'ONLINE',10)`.execute(
+      db.db,
+    );
+    await sql`INSERT INTO store_staff(user_id,store_id,role) VALUES(${manager}::uuid,${id}::uuid,'STORE_MANAGER')`.execute(
+      db.db,
+    );
+    return id;
+  };
+  const latestSource = async (storeId: string) =>
+    (
+      await sql<{
+        source: string | null;
+        status: string;
+      }>`SELECT source,status FROM store_status_history WHERE store_id=${storeId}::uuid ORDER BY version DESC LIMIT 1`.execute(
+        db.db,
+      )
+    ).rows[0];
+  const management = new PostgresStoreManagement(db.db, new DatabaseIdentityAccess(db.db));
+  const asManager = (storeId: string, status: 'ONLINE' | 'PAUSED', reason?: string) =>
+    management.setStatus({
+      storeId,
+      actorId: manager,
+      status,
+      ...(reason === undefined ? {} : { reason }),
+      admin: false,
+      correlationId: uuidV7(),
+    });
+  const asAdmin = (storeId: string, status: 'ONLINE' | 'PAUSED', reason?: string) =>
+    management.setStatus({
+      storeId,
+      actorId: admin,
+      status,
+      ...(reason === undefined ? {} : { reason }),
+      admin: true,
+      correlationId: uuidV7(),
+    });
+
+  // A capacity/version bump since the manager pause must not change who
+  // owns it: provenance comes from the latest history row, not store version.
+  const bumped = await freshStore();
+  await asManager(bumped, 'PAUSED', 'staff shortage');
+  expect(await latestSource(bumped)).toMatchObject({ source: 'MANAGER', status: 'PAUSED' });
+  await sql`UPDATE stores SET hourly_capacity=99,version=version+1 WHERE id=${bumped}::uuid`.execute(
+    db.db,
+  );
+  await asManager(bumped, 'ONLINE'); // manager may still resume their own pause
+
+  // An admin pause overwrites a manager pause (admin takes ownership): the
+  // manager can no longer resume, but the admin can.
+  const taken = await freshStore();
+  await asManager(taken, 'PAUSED', 'manager pause');
+  await asAdmin(taken, 'PAUSED', 'admin takeover');
+  expect(await latestSource(taken)).toMatchObject({ source: 'ADMIN', status: 'PAUSED' });
+  await expect(asManager(taken, 'ONLINE')).rejects.toThrow('STORE_RESUME_NOT_MANAGER_OWNED');
+  await asAdmin(taken, 'ONLINE');
+
+  // Automatic pause (pick backlog observe path) records SYSTEM provenance
+  // and denies manager resume; the admin can resume.
+  const signals = new PostgresStoreSignals(db.db, async () => ({ backlog: 2, minutes: 15 }));
+  const auto = await freshStore();
+  await signals.observe(auto, 3, true, uuidV7());
+  expect(await latestSource(auto)).toMatchObject({ source: 'SYSTEM', status: 'PAUSED' });
+  await expect(asManager(auto, 'ONLINE')).rejects.toThrow('STORE_RESUME_NOT_MANAGER_OWNED');
+  await asAdmin(auto, 'ONLINE');
+
+  // Automatic pause (due no-rider evaluation path) also records SYSTEM.
+  const due = await freshStore();
+  await signals.observe(due, 0, false, uuidV7());
+  await sql`UPDATE store_operational_signals SET no_riders_since=clock_timestamp()-interval '16 minutes' WHERE store_id=${due}::uuid`.execute(
+    db.db,
+  );
+  await signals.evaluateDue(uuidV7());
+  expect(await latestSource(due)).toMatchObject({ source: 'SYSTEM', status: 'PAUSED' });
+  await expect(asManager(due, 'ONLINE')).rejects.toThrow('STORE_RESUME_NOT_MANAGER_OWNED');
 });

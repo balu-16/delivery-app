@@ -1,0 +1,25 @@
+# M5 device flow 1/3: microphone permission request.
+# Preconditions (see ../README.md): dev build installed, test account logged
+# in WITH AI-assistant consent accepted (otherwise the agent screen shows the
+# consent sheet, not the composer/orb), RECORD_AUDIO revoked by the runner.
+# Selectors use the production accessibility labels from src/agent/strings.ts
+# (en): the voice button and MiloOrb both carry voiceWakeHint as their label.
+appId: com.dairydirect.app
+---
+- launchApp
+- openLink: "dairydirect:///agent"
+# Composer visible => consent accepted and thread loaded (orb + mic button shown).
+- extendedWaitUntil:
+    visible: "Ask about your order or products"
+    timeout: 20000
+# Tap mic/orb while idle => toggleVoice() => requestVoiceAccess() => OS dialog.
+- tapOn: "Say “Hey Milo” or tap the dot"
+# Android 13+ permission dialog (older Android: "Allow"). Locale must be en.
+- extendedWaitUntil:
+    visible: "While using the app"
+    timeout: 10000
+- tapOn: "While using the app"
+# Granted => startStandby(): orb shows the wake hint and passive listening starts.
+- extendedWaitUntil:
+    visible: "Say “Hey Milo” or tap the dot"
+    timeout: 15000

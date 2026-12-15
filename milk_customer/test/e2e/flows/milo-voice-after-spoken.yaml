@@ -1,0 +1,11 @@
+# M5 device flow 3/3: after a HUMAN speaks the query (android-voice.sh pauses
+# for this; Maestro/adb cannot inject mic audio into SpeechRecognizer).
+# Asserts the orb returned to Listening (turn completed hands-free). The
+# assistant's textual reply is verified from the runner's screenshot/logcat
+# evidence, not by Maestro, because reply wording depends on backend data.
+appId: com.dairydirect.app
+---
+- extendedWaitUntil:
+    visible: "Listening… speak now"
+    timeout: 60000
+- takeScreenshot: "m5-after-spoken-query"

@@ -123,7 +123,7 @@ export const setSynonym = (term: string, expansion: string | null) =>
   put<unknown>('/v1/admin/catalog/synonyms', { term, expansion })
 
 // ── Media targets (PRODUCT_IMAGE / CATALOG_IMPORT / CONTENT_IMAGE) ───────────
-export interface CatalogMediaTarget { mediaId: string; url: string; fields: Record<string, string> }
+export interface CatalogMediaTarget { mediaId: string; url: string; fields: Record<string, string>; expiresAt?: string }
 
 export const createCatalogMediaTarget = (purpose: 'PRODUCT_IMAGE' | 'CATALOG_IMPORT' | 'CONTENT_IMAGE', contentType: string, size: number) =>
   post<CatalogMediaTarget>('/v1/admin/catalog/media/targets', { purpose, contentType, size })
@@ -135,11 +135,44 @@ export const registerCatalogMedia = (mediaId: string, productId?: string) =>
  * Upload a file to a presigned target. Uses the target's returned `fields`
  * (form fields / headers from the storage adapter) when present; the PUT body
  * is the raw file. The server still verifies size, MIME and image signature.
+ *
+ * Uses XMLHttpRequest when available so callers can show real upload
+ * progress (0..1 fractions); falls back to fetch without progress. On a
+ * non-2xx response the thrown Error carries a numeric `status` (403/410 =
+ * the presigned target has expired and a new one should be requested).
  */
-export async function uploadToTarget(target: CatalogMediaTarget, file: File): Promise<void> {
+export type UploadProgress = (fraction: number) => void
+
+export function uploadToTarget(
+  target: CatalogMediaTarget,
+  file: File,
+  onProgress?: UploadProgress,
+): Promise<void> {
   const headers: Record<string, string> = { 'Content-Type': file.type || 'application/octet-stream', ...target.fields }
-  const res = await fetch(target.url, { method: 'PUT', headers, body: file })
-  if (!res.ok) throw new Error(`Upload failed (${res.status})`)
+  if (typeof XMLHttpRequest === 'undefined') {
+    return fetch(target.url, { method: 'PUT', headers, body: file }).then((res) => {
+      if (!res.ok) throw Object.assign(new Error(`Upload failed (${res.status})`), { status: res.status })
+      onProgress?.(1)
+    })
+  }
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', target.url)
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value)
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress?.(Math.min(1, event.loaded / event.total))
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(1)
+        resolve()
+      } else {
+        reject(Object.assign(new Error(`Upload failed (${xhr.status})`), { status: xhr.status }))
+      }
+    }
+    xhr.onerror = () => reject(Object.assign(new Error('Upload failed (network error)'), { status: 0 }))
+    xhr.send(file)
+  })
 }
 
 // ── Catalog imports (CSV) ────────────────────────────────────────────────────

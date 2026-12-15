@@ -19,21 +19,11 @@ import { DeliveryPincodes } from './DeliveryPincodes'
 import { OperationalSettings } from './OperationalSettings'
 import { SettingsHistory, SystemHealth } from './SystemStatus'
 import { updateFeatureFlag } from '@/api/settings'
+import { FLAG_SETTINGS } from '@/config/configRegistry'
 
 type MainTab = 'config' | 'flags' | 'pincodes' | 'history' | 'notifications' | 'ops'
 
-const FLAG_LABELS: Array<{ key: string; label: string; hint: string }> = [
-  { key: 'cod_enabled', label: 'Cash on delivery', hint: 'COD payment option across storefront flows' },
-  { key: 'online_payments_enabled', label: 'Online payments', hint: 'Cards and UPI at checkout, when the payment provider is configured.' },
-  { key: 'wallet_enabled', label: 'Wallet payments', hint: 'Allow customers to use their existing wallet balance. Top-ups are unavailable.' },
-  { key: 'customer_location_required', label: 'Require customer location for orders', hint: 'When off, delivery eligibility uses the address PIN code. When on, the customer must confirm a location before ordering.' },
-  { key: 'surge_enabled', label: 'Surge pricing', hint: 'Apply the configured surge fee to checkout and delivery estimates.' },
-  { key: 'agent_enabled', label: 'Customer assistant', hint: 'Allow the assistant when its server, worker and model are configured.' },
-  { key: 'auto_substitution', label: 'Automatic substitution', hint: 'Stores may replace an unavailable item with the closest match.' },
-  { key: 'reinstate_expired_orders', label: 'Reinstate expired orders', hint: 'Allow unpaid or expired orders to be re-queued for checkout.' },
-]
-
-function FlagSetting({setting, flags, revisions}: {setting: (typeof FLAG_LABELS)[number]; flags:Record<string,boolean>; revisions?: Record<string,string>}) {
+function FlagSetting({setting, flags, revisions}: {setting: (typeof FLAG_SETTINGS)[number]; flags:Record<string,boolean>; revisions?: Record<string,string>}) {
   const client = useQueryClient()
   const known = setting.key in flags
   const mutation = useMutation({mutationFn:(value:boolean)=>updateFeatureFlag(setting.key,value,revisions?.[setting.key]),onSuccess:async()=>{await client.invalidateQueries({queryKey:['config']})}})
@@ -119,7 +109,7 @@ export function Settings() {
               <Card className="p-8"><EmptyState icon={Flag} title="Config unavailable" body="The server config could not be loaded." /></Card>
             ) : (
               <Card className="divide-y divide-border/60">
-                {FLAG_LABELS.map((f) => <FlagSetting key={f.key} setting={f} flags={flags} revisions={flagRevisions} />)}
+                {FLAG_SETTINGS.map((f) => <FlagSetting key={f.key} setting={f} flags={flags} revisions={flagRevisions} />)}
               </Card>
             )}
             {serverError && <p className="text-xs font-semibold text-destructive">{serverError}</p>}

@@ -1,4 +1,5 @@
 import type { ConfigService } from '../../../config/config.service.js';
+import { metaAssistantConfigured } from './llm/llm.factory.js';
 import type { AdminConfig } from '../../app-config/contracts/config.js';
 import {
   AGENT_DISCLOSURE_VERSION,
@@ -22,10 +23,12 @@ export class AgentConfiguration {
     const provider = this.runtime.get('LLM_PROVIDER');
     if (
       this.runtime.get('AGENT_ENABLED') !== 'true' ||
-      !provider ||
       this.runtime.get('LANGSMITH_TRACING') === 'true'
     )
       return false;
+    if (metaAssistantConfigured(this.runtime)) return true;
+    if (!provider) return false;
+    if (provider === 'meta') return false;
     if (provider === 'fake') return this.runtime.get('NODE_ENV') !== 'production';
     if (!this.runtime.get('LLM_MODEL')) return false;
     if (provider === 'bedrock') return true;

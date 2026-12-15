@@ -143,8 +143,13 @@ export function planForEvent(event: MatrixEvent): NotificationPlan | null {
     case 'delivery.completed':
       return null; // ORDER_DELIVERED is the customer-facing transition.
     case 'picking.item_changed':
-      if (payload['status'] === 'SHORT') return orderPlan('item.short', payload);
-      if (payload['status'] === 'SUBSTITUTED') return orderPlan('item.substituted', payload);
+      // Seeded copy uses {{detail}}; pass the producer detail through when present.
+      if (payload['status'] === 'SHORT')
+        return orderPlan('item.short', payload, { detail: stringAt(payload, 'detail') ?? '' });
+      if (payload['status'] === 'SUBSTITUTED')
+        return orderPlan('item.substituted', payload, {
+          detail: stringAt(payload, 'detail') ?? '',
+        });
       return null;
     case 'delivery.failed':
       return orderPlan('order.delivery_failed', payload);

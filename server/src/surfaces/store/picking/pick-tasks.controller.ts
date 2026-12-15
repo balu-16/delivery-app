@@ -47,6 +47,7 @@ import { PICK_TASKS, type PickTasks } from '../../../modules/picking/contracts/t
 import { AuthPolicy, CurrentPrincipal } from '../../../modules/identity/contracts/http.js';
 import { IdentityGuard } from '../../../modules/identity/contracts/identity-guard.js';
 import type { Principal } from '../../../modules/identity/contracts/identity.js';
+import { StoreScopeGuard } from '../scope.js';
 
 const QTY = /^[1-9][0-9]{0,18}$/;
 
@@ -130,10 +131,16 @@ export class StorePickTasksController {
   @Post('pick-tasks/:id/heartbeat')
   @ApiOperation({ operationId: 'storePickHeartbeat' })
   async heartbeat(@CurrentPrincipal() p: Principal, @Param('id') id: string) {
+    // Scope derives from the task's own store: a stale assignee whose store
+    // assignment was revoked (or who was never assigned to that store) is denied.
+    await this.scope.assertPickTaskScope(p.userId, id);
     await this.picking.heartbeat(p.userId, id);
     return { state: 'ACTIVE' };
   }
-  constructor(@Inject(PICK_TASKS) private readonly picking: PickTasks) {}
+  constructor(
+    @Inject(PICK_TASKS) private readonly picking: PickTasks,
+    @Inject(StoreScopeGuard) private readonly scope: StoreScopeGuard,
+  ) {}
   @Get('pick-tasks')
   @ApiOperation({ operationId: 'storePickQueue' })
   @ApiOkResponse({ type: PickTaskPageView })

@@ -159,11 +159,12 @@ test('flag write guard checks the flag revision', async () => {
 test('snapshot returns decimal-string revisions with 0 for defaults', async () => {
   const { svc } = service(
     adminRoutes({
-      versionRows: [{ key: 'minOrderPaise', version: '5' }],
+      appConfigRows: [{ key: 'minOrderPaise', value: '1000', version: '5' }],
       flagRows: [{ key: 'wallet_enabled', enabled: true, version: '2' }],
     }),
   );
   const snapshot = await svc.snapshot();
+  expect(snapshot.config.minOrderPaise).toBe('1000');
   expect(snapshot.configRevisions.minOrderPaise).toBe('5');
   expect(snapshot.configRevisions.referralRewardPaise).toBe('0');
   expect(snapshot.flagRevisions.wallet_enabled).toBe('2');
@@ -202,4 +203,106 @@ test('non-super-admin batch write is forbidden', async () => {
 test('empty batch is invalid', async () => {
   const { svc } = service(adminRoutes({}));
   await expect(svc.updateBatch(ADMIN[0]!.id, [])).rejects.toThrow('INVALID_CONFIG_KEY');
+});
+
+/** Stateful fake DB: app_config inserts actually bump versions, so write
+ * sequences (including restore-as-new-write) chain like the real service. */
+function statefulService() {
+  const store = new Map<string, { value: unknown; version: string }>();
+  const { db, queries } = fakeDatabase((query) => {
+    const text = query.sql as string;
+    const params = (query.parameters ?? []) as unknown[];
+    if (text.includes('pg_advisory')) return { rows: [] };
+    if (text.includes('FROM users u JOIN user_roles')) return { rows: ADMIN };
+    if (text.includes('INSERT INTO app_config')) {
+      const key = params[0] as string;
+      const value = JSON.parse(params[1] as string) as unknown;
+      const version = String(BigInt(store.get(key)?.version ?? '0') + 1n);
+      store.set(key, { value, version });
+      return { rows: [{ version }] };
+    }
+    if (text.includes('SELECT key,value,version::text')) {
+      const all = [...store.entries()].map(([key, row]) => ({ key, ...row }));
+      return {
+        rows: text.includes('WHERE key IN')
+          ? all.filter((row) => (params as string[]).includes(row.key))
+          : all,
+      };
+    }
+    if (text.includes('SELECT key,version::text AS version FROM app_config')) {
+      return { rows: [...store.entries()].map(([key, row]) => ({ key, version: row.version })) };
+    }
+    if (text.includes('SELECT key,enabled,version::text AS version FROM feature_flags'))
+      return { rows: [] };
+    if (text.includes('FROM feature_flags')) return { rows: [] };
+    return { rows: [] };
+  });
+  return { svc: new ConfigService(db), queries, store };
+}
+
+function auditDetails(queries: Array<{ sql: unknown; parameters?: unknown }>): string[] {
+  return queries
+    .filter((q) => (q.sql as string).includes('INSERT INTO audit_log'))
+    .map((q) => String((q.parameters as unknown[]).at(-1)));
+}
+
+test('first write records the effective default as audit/history before, not null', async () => {
+  const { svc, queries } = statefulService();
+  const updated = await svc.updateBatch(ADMIN[0]!.id, [
+    { key: 'locationRetentionDays', value: 20, expectedVersion: '0' },
+  ]);
+  expect(updated).toEqual([{ key: 'locationRetentionDays', value: 20, version: '1' }]);
+  expect(auditDetails(queries)).toEqual([JSON.stringify({ before: 30, after: 20 })]);
+  const history = queries.filter((q) => (q.sql as string).includes('INSERT INTO config_history'));
+  expect(history).toHaveLength(1);
+  expect((history[0]!.parameters as unknown[])[3]).toBe(JSON.stringify(30));
+  expect((history[0]!.parameters as unknown[])[4]).toBe(JSON.stringify(20));
+});
+
+test('restore is a new validated write at a new revision chaining before/after', async () => {
+  const { svc, queries } = statefulService();
+  await svc.updateBatch(ADMIN[0]!.id, [
+    { key: 'locationRetentionDays', value: 20, expectedVersion: '0' },
+  ]);
+  await svc.updateBatch(ADMIN[0]!.id, [
+    { key: 'locationRetentionDays', value: 45, expectedVersion: '1' },
+  ]);
+  const restored = await svc.updateBatch(ADMIN[0]!.id, [
+    { key: 'locationRetentionDays', value: 20, expectedVersion: '2' },
+  ]);
+  expect(restored).toEqual([{ key: 'locationRetentionDays', value: 20, version: '3' }]);
+  expect(await svc.get('locationRetentionDays')).toBe(20);
+  expect(auditDetails(queries)).toEqual([
+    JSON.stringify({ before: 30, after: 20 }),
+    JSON.stringify({ before: 20, after: 45 }),
+    JSON.stringify({ before: 45, after: 20 }),
+  ]);
+  const snapshot = await svc.snapshot();
+  expect(snapshot.config.locationRetentionDays).toBe(20);
+  expect(snapshot.configRevisions.locationRetentionDays).toBe('3');
+  // A stale restore attempt conflicts instead of overwriting the restored value.
+  await expect(
+    svc.updateBatch(ADMIN[0]!.id, [
+      { key: 'locationRetentionDays', value: 99, expectedVersion: '2' },
+    ]),
+  ).rejects.toThrow('CONCURRENT_MODIFICATION');
+  expect(await svc.get('locationRetentionDays')).toBe(20);
+});
+
+test('snapshot reads values and revisions in one shared-lock transaction', async () => {
+  const { svc, queries } = statefulService();
+  await svc.updateBatch(ADMIN[0]!.id, [
+    { key: 'minOrderPaise', value: '2000', expectedVersion: '0' },
+  ]);
+  queries.length = 0;
+  const snapshot = await svc.snapshot();
+  const texts = queries.map((q) => q.sql as string);
+  const lockIndex = texts.findIndex((t) => t.includes('pg_advisory_xact_lock_shared(701001)'));
+  const readIndex = texts.findIndex((t) => t.includes('FROM app_config'));
+  expect(lockIndex).toBeGreaterThanOrEqual(0);
+  expect(readIndex).toBeGreaterThan(lockIndex);
+  expect(texts.filter((t) => t.includes('FROM app_config'))).toHaveLength(1);
+  expect(snapshot.config.minOrderPaise).toBe('2000');
+  expect(snapshot.configRevisions.minOrderPaise).toBe('1');
+  expect(snapshot.configRevisions.maxOrderPaise).toBe('0');
 });

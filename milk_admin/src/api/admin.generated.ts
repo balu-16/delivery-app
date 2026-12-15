@@ -3463,7 +3463,7 @@ export interface components {
         TemplateWriteDto: {
             subject: string;
             body: string;
-            expectedVersion?: number;
+            expectedVersion: number;
         };
         AdjustmentDto: {
             /** Format: uuid */

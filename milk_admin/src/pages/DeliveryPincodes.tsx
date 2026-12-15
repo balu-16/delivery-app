@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '@/api/http'
 import { addDeliveryPincodes, listDeliveryPincodes, updateDeliveryPincode, type PincodeCoverage } from '@/api/pincodes'
-import { useScope, useStores } from '@/hooks/queries'
+import * as apiStores from '@/api/stores'
+import { useConfig, useScope } from '@/hooks/queries'
 import { Button, Card, Input, Switch } from '@/components/ui/base'
 import { Field, Select } from '@/components/ui/form'
 import type { Store } from '@/types'
@@ -29,7 +30,7 @@ function PincodeRow({ row, stores, onSaved }: { row: PincodeCoverage; stores: St
   return <Card className="space-y-3 p-4">
     <div className="flex items-center justify-between gap-3"><div><p className="font-semibold">{row.pincode}</p><p className="text-xs text-muted-foreground">{row.storeStatus === 'ONLINE' ? 'Store online' : `Store ${row.storeStatus.toLowerCase()} · orders may be unavailable`}</p></div>
       <label className="flex items-center gap-2 text-sm">Enabled <Switch checked={active} disabled={save.isPending} onCheckedChange={(value) => { setSaved(false); setActive(value) }} /></label></div>
-    <div className="grid gap-3 sm:grid-cols-2"><Field label="Assigned store"><Select ariaLabel={`Assigned store for ${row.pincode}`} value={storeId} onValueChange={(value) => {setSaved(false); setStoreId(value)}} options={stores.map(s => ({value:s.id,label:s.name}))} /></Field>
+    <div className="grid gap-3 sm:grid-cols-2"><Field label="Assigned store"><Select ariaLabel={`Assigned store for ${row.pincode}`} value={storeId} onValueChange={(value) => {setSaved(false); setStoreId(value)}} options={stores.map(s => ({value:s.id,label:`${s.name} (${s.status})`}))} /></Field>
       <Field label="Area or locality (optional)"><Input aria-label={`Area or locality for ${row.pincode}`} value={locality} maxLength={120} onChange={(e) => {setSaved(false); setLocality(e.target.value)}} /></Field></div>
     <div className="flex items-center gap-3"><Button size="sm" disabled={!changed || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Save changes'}</Button>
       {saved && <span role="status" className="text-xs text-brand-700">Saved</span>}{error && <span role="alert" className="text-xs text-destructive">{error}</span>}</div>
@@ -39,7 +40,10 @@ function PincodeRow({ row, stores, onSaved }: { row: PincodeCoverage; stores: St
 export function DeliveryPincodes() {
   const scope = useScope()
   const client = useQueryClient()
-  const storesQ = useStores()
+  // Exhaustive cursor-following so the store selector reaches later pages.
+  const storesQ = useQuery({ queryKey: ['stores', scope], queryFn: () => apiStores.listAllStores(), staleTime: 15_000 })
+  const configQ = useConfig()
+  const locationRequired = configQ.data?.flags?.customer_location_required
   const coverage = useQuery({ queryKey: ['delivery-pincodes', scope], queryFn: listDeliveryPincodes })
   const [codes, setCodes] = useState('')
   const [storeId, setStoreId] = useState('')
@@ -60,9 +64,16 @@ export function DeliveryPincodes() {
     setError(''); setNotice(''); add.mutate(values)
   }
   return <section className="space-y-4">
-    <Card className="space-y-4 p-5"><div><h2 className="font-semibold">Delivery PIN codes</h2><p className="text-sm text-muted-foreground">Only enabled PIN codes can place new orders. Each PIN is assigned to one store; its hours and delivery capacity still apply.</p></div>
+    <Card className="space-y-4 p-5"><div><h2 className="font-semibold">Delivery PIN codes</h2><p className="text-sm text-muted-foreground">Only enabled PIN codes can place new orders. Each PIN is assigned to one store; its hours and delivery capacity still apply.</p>
+      <p role="status" className="mt-2 rounded-lg bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+        {locationRequired === true
+          ? 'Location-required mode is on (Settings → Feature flags): an enabled PIN mapping makes the PIN serviceable, but the customer must also confirm their location before checkout — a mapped PIN alone is not sufficient.'
+          : locationRequired === false
+            ? 'PIN-only mode (Settings → Feature flags): an enabled PIN mapping to an online store makes checkout serviceable from the address PIN alone — the customer does not need to confirm a location.'
+            : 'Serviceability follows the “Require customer location” flag (Settings → Feature flags): with it off, an enabled PIN mapping drives checkout on its own; with it on, the customer must also confirm their location.'}
+      </p></div>
       <div className="grid gap-3 md:grid-cols-3"><Field label="PIN codes" required><Input aria-label="PIN codes" placeholder="520001, 520002" value={codes} onChange={e => setCodes(e.target.value)} /></Field>
-        <Field label="Delivery store" required><Select ariaLabel="Delivery store" value={storeId} onValueChange={setStoreId} options={(storesQ.data ?? []).map(s => ({value:s.id,label:s.name}))} placeholder="Choose a store" /></Field>
+        <Field label="Delivery store" required><Select ariaLabel="Delivery store" value={storeId} onValueChange={setStoreId} options={(storesQ.data ?? []).map(s => ({value:s.id,label:`${s.name} (${s.status})`}))} placeholder="Choose a store" /></Field>
         <Field label="Area or locality (optional)"><Input aria-label="Area or locality" value={locality} onChange={e => setLocality(e.target.value)} maxLength={120} /></Field></div>
       <Button onClick={submit} disabled={add.isPending || storesQ.isLoading}>{add.isPending ? 'Adding…' : 'Add PIN codes'}</Button>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}{notice && <p role="status" className="text-sm text-brand-700">{notice}</p>}

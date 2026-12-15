@@ -1,15 +1,16 @@
-import { BackHandler, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { AppState, BackHandler, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { useEffect, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
-import { riderApi, type Ticket } from '../../src/api';
+import { riderApi, type AppContentItem, type Ticket } from '../../src/api';
 import { performAction } from '../../src/actions';
 import { Brand } from '../../src/components/Brand';
 import { CardListSkeleton } from '../../src/components/Skeleton';
 import { Button, Card, IconBox, PageTitle, Text } from '../../src/components/Ui';
 import { ensurePartnerIdentity } from '../../src/partner-session';
+import { useDemo } from '../../src/store';
 import { colors, fonts } from '../../src/theme';
 import { shortTime } from '../../src/screens/liveHelpers';
 
@@ -37,6 +38,35 @@ export default function SupportListRoute() {
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [moreLoading, setMoreLoading] = useState(false);
+  const [help, setHelp] = useState<AppContentItem[] | null>(null);
+  const language = useDemo((state) => state.language);
+
+  // RIDER_HELP app content (customize2 §3E): entry + language change +
+  // foreground + pull-to-refresh (via onRefresh). Prior view kept during a
+  // refresh; a failure keeps the bundled subtitle/composer copy. The api
+  // layer normalizes unsupported locales (e.g. kn) to en. Pending riders
+  // reach this same route for onboarding help and may read it.
+  async function fetchHelp() {
+    try {
+      setHelp(await riderApi.appContent(language));
+    } catch { /* keep prior view / bundled help copy */ }
+  }
+
+  useEffect(() => {
+    let active = true;
+    riderApi.appContent(language)
+      .then((items) => { if (active) setHelp(items); })
+      .catch(() => undefined);
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') return;
+      riderApi.appContent(language)
+        .then((items) => { if (active) setHelp(items); })
+        .catch(() => undefined);
+    });
+    return () => { active = false; sub.remove(); };
+  }, [language]);
+
+  const helpItem = help?.find((item) => item.slot === 'RIDER_HELP');
 
   async function load() {
     setState('loading');
@@ -87,7 +117,7 @@ export default function SupportListRoute() {
 
   async function onRefresh() {
     setRefreshing(true);
-    await load();
+    await Promise.allSettled([load(), fetchHelp()]);
     setRefreshing(false);
   }
 
@@ -140,6 +170,7 @@ export default function SupportListRoute() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.greenDark} />}
       >
         <PageTitle title="Help & support" subtitle="Send a message to the support team." />
+        {helpItem?.state === 'VISIBLE' ? <Card><Text style={styles.strong}>{helpItem.title ?? 'Help & support'}</Text>{helpItem.body ? <Text style={styles.muted}>{helpItem.body}</Text> : null}</Card> : null}
         {loading || state === 'loading' && tickets.length === 0 ? (
           <CardListSkeleton label="Loading support conversations" />
         ) : state === 'error' && tickets.length === 0 ? (

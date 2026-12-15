@@ -37,6 +37,7 @@ import {
   UrlResponseDto,
 } from '../../../modules/identity/contracts/swagger.js';
 import {
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsDefined,
@@ -46,7 +47,9 @@ import {
   IsString,
   Length,
   Matches,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import {
   ADMIN_CONFIG,
   FEATURE_FLAG_KEYS,
@@ -176,6 +179,9 @@ class ConfigBatchChangeDto {
 class ConfigBatchUpdateDto {
   @ApiProperty({ type: [ConfigBatchChangeDto] })
   @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => ConfigBatchChangeDto)
   changes!: ConfigBatchChangeDto[];
 }
 class FlagUpdateDto {
@@ -246,7 +252,12 @@ export class AdminIdentityController {
     @CurrentPrincipal() principal: Principal,
     @Body() body: ConfigBatchUpdateDto,
   ): Promise<{ updated: Array<{ key: string; value: unknown; version: string }> }> {
-    const keys = body.changes.map((change) => change.key);
+    const changes = body?.changes;
+    if (!Array.isArray(changes) || changes.length === 0)
+      throw new BadRequestException({ code: 'INVALID_CONFIG_KEY' });
+    if (changes.some((change) => !change || typeof change.key !== 'string' || !change.key))
+      throw new BadRequestException({ code: 'INVALID_CONFIG_KEY' });
+    const keys = changes.map((change) => change.key);
     if (new Set(keys).size !== keys.length)
       throw new BadRequestException({ code: 'DUPLICATE_CONFIG_KEY' });
     const updated = await identityCommand(() =>

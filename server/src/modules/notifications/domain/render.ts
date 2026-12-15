@@ -95,7 +95,11 @@ export function sampleDataFor(templateKey: string): Record<string, string> {
 
 /**
  * Validates placeholders in subject/body against the matrix-permitted keys.
- * Returns the unknown keys (empty when valid). Empty text always passes.
+ * Returns the unknown keys (empty when valid): well-formed but unpermitted
+ * keys by name, plus 'malformed' for `{{...}}` occurrences that are not
+ * well-formed placeholders (spaces, hyphens, digit-led, unclosed, stray
+ * `}}`) — those would otherwise leak literal template syntax to users.
+ * Empty text always passes.
  */
 export function validatePlaceholders(
   templateKey: string,
@@ -104,8 +108,14 @@ export function validatePlaceholders(
 ): { unknown: string[] } {
   const permitted = permittedPlaceholders(templateKey);
   const unknown = new Set<string>();
-  for (const key of [...extractPlaceholders(subject), ...extractPlaceholders(body)]) {
-    if (!permitted.has(key)) unknown.add(key);
+  for (const text of [subject, body]) {
+    for (const match of text.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
+      const inner = match[1] ?? '';
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(inner)) unknown.add('malformed');
+      else if (!permitted.has(inner)) unknown.add(inner);
+    }
+    const stripped = text.replace(/\{\{[\s\S]*?\}\}/g, '');
+    if (stripped.includes('{{') || stripped.includes('}}')) unknown.add('malformed');
   }
   return { unknown: [...unknown].sort() };
 }

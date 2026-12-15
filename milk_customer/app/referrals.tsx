@@ -231,7 +231,7 @@ export default function Referrals() {
               <AppText style={shared.body}>{date(item.createdAt)}</AppText>
               {item.status === 'successful' ? (
                 <>
-                  <AppText style={shared.label}>{item.rewardPaise ? formatPaise(item.rewardPaise) : formatPaise(view?.rewardPaise ?? '1000')} confirmed</AppText>
+                  <AppText style={shared.label}>{item.rewardPaise ? `${formatPaise(item.rewardPaise)} confirmed` : 'Confirmed'}</AppText>
                   {!!item.creditExpiresAt && <AppText style={shared.muted}>Credit expires {date(item.creditExpiresAt)}</AppText>}
                 </>
               ) : (

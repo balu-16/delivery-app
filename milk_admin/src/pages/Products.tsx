@@ -9,12 +9,12 @@ import {
 } from 'lucide-react'
 import { useStagger } from '@/hooks/misc'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useProducts, useVariants, useCategories, useBrands, useStores } from '@/hooks/queries'
+import { useProducts, useVariants, useCategories, useBrands, useStores, useConfig } from '@/hooks/queries'
 import { useProductActions } from '@/hooks/mutations'
 import {
   createCatalogMediaTarget, uploadToTarget, createCatalogImport, getCatalogImport, approveCatalogImport,
-  listProductImages, registerCatalogMedia, listAssortment, listSynonyms,
-  type CatalogImport, type ProductImages,
+  listProductImages, registerCatalogMedia, replaceProductImages, listAssortment, listSynonyms,
+  type CatalogImport, type CatalogMediaTarget, type ProductImages,
 } from '@/api/catalog'
 import { rupeesStringToPaise, paiseToRupeesString } from '@/api/money'
 import { toast } from '@/lib/toast'
@@ -37,6 +37,33 @@ const iconFor = (seed: string): (typeof ICON_POOL)[number] => {
   for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0
   return ICON_POOL[Math.abs(h) % ICON_POOL.length]!
 }
+
+/**
+ * Server problem bodies carry only a stable `code` (no prose detail), so map
+ * the catalog codes an admin can act on to the next-step reason. Falls back
+ * to the error message for anything else.
+ */
+function catalogErrorMessage(error: unknown, context?: string): string {
+  const code = (error as { code?: string } | null)?.code
+  const prefix = context ? `${context}: ` : ''
+  switch (code) {
+    case 'CATALOG_IN_USE':
+      return `${prefix}this entry is used by a published product — unpublish those products first, then delete it.`
+    case 'PRODUCT_NOT_PUBLISHABLE':
+      if (context?.startsWith('Could not delete variant')) {
+        return `${prefix}deleting it would leave the product not meeting the publish requirements (a published product needs a live variant) — add another variant or unpublish the product first, then delete it.`
+      }
+      return `${prefix}the product does not meet the publish requirements yet (live variant, registered photo, live category, HSN code, an allowed GST rate, and expiry tracking for perishables). Open the product and follow the publish checklist's next step.`
+    case 'CONCURRENT_MODIFICATION':
+      return `${prefix}it changed elsewhere just now — the view has been refreshed; review and try again.`
+    case 'MEDIA_NOT_FOUND':
+      return `${prefix}the uploaded photo target was not found or has expired — retry to request a new target.`
+    default:
+      return error instanceof Error ? `${prefix}${error.message}` : `${prefix}the server rejected the change.`
+  }
+}
+const isMediaNotFound = (error: unknown) => (error as { code?: string } | null)?.code === 'MEDIA_NOT_FOUND'
+const uploadStatus = (error: unknown) => (error as { status?: number } | null)?.status
 
 /* ── Variant edit dialog ───────────────────────────────────── */
 const variantSchema = z.object({
@@ -174,13 +201,15 @@ function ProductFormDialog({ open, onOpenChange, initial, categories, brands, se
 
 /* ── Product detail drawer: variants + store pricing ───────── */
 /** Publish checklist mirroring server assertPublishable + first missing step. */
-function publishChecklist(product: Product, variants: Variant[], imageCount: number): Array<{ label: string; ok: boolean }> {
+function publishChecklist(product: Product, variants: Variant[], imageCount: number, allowedGstBps?: number[]): Array<{ label: string; ok: boolean }> {
   return [
     { label: 'At least one live variant', ok: variants.length > 0 },
     { label: 'At least one registered product photo', ok: imageCount > 0 },
     { label: 'Live category', ok: !!product.categoryId },
     { label: 'HSN code set', ok: !!(product.hsnCode ?? '').trim() },
-    { label: 'GST rate set (allowed rate)', ok: product.gstRateBps != null },
+    // When the server config is loaded, check against its allowed rates;
+    // otherwise only "a rate is set" can be stated client-side.
+    { label: 'GST rate set (allowed rate)', ok: product.gstRateBps != null && (!allowedGstBps || allowedGstBps.includes(product.gstRateBps)) },
     { label: 'Expiry tracking for perishables', ok: !product.perishable || product.expiryTracking },
   ]
 }
@@ -190,59 +219,160 @@ function nextStepFor(checks: Array<{ label: string; ok: boolean }>): string {
   if (missing.label.includes('variant')) return 'Next: add a variant for this product.'
   if (missing.label.includes('photo')) return 'Next: upload a product photo below.'
   if (missing.label.includes('category')) return 'Next: assign a live category.'
+  if (missing.label.includes('GST')) return 'Next: set an allowed GST rate on this product (Edit product).'
+  if (missing.label.includes('HSN')) return 'Next: set the HSN code on this product (Edit product).'
+  if (missing.label.includes('Expiry')) return 'Next: turn on expiry tracking for this perishable product (Edit product).'
   return 'Next: set the HSN code, GST rate and expiry tracking on the product.'
 }
 
 /* ── Product photos (target → upload → register, read back) ── */
-function ProductPhotos({ productId, serverError, onSaved }: {
+interface PhotoDraft { target: CatalogMediaTarget; uploaded: boolean }
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+function photoContentType(file: File): string | null {
+  if (PHOTO_TYPES.includes(file.type)) return file.type
+  if (file.type) return null
+  const name = file.name.toLowerCase()
+  if (name.endsWith('.png')) return 'image/png'
+  if (name.endsWith('.webp')) return 'image/webp'
+  if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg'
+  return null
+}
+
+function ProductPhotos({ productId, published, onSaved }: {
   productId: string
-  serverError: string | null
+  published: boolean
   onSaved: (message: string) => void
 }) {
   const qc = useQueryClient()
   const imagesQ = useQuery({ queryKey: ['product-images', productId], queryFn: () => listProductImages(productId) })
   const [file, setFile] = useState<File | null>(null)
-  const [draftId, setDraftId] = useState<string | null>(null)
+  const [draft, setDraft] = useState<PhotoDraft | null>(null)
   const [phase, setPhase] = useState<'idle' | 'uploading' | 'registering' | 'done' | 'error'>('idle')
+  const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [preview, setPreview] = useState('')
+  const [collectionBusy, setCollectionBusy] = useState<string | null>(null)
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview) }, [preview])
   const images: ProductImages | undefined = imagesQ.data
+  const busy = phase === 'uploading' || phase === 'registering'
   const refresh = () => { void qc.invalidateQueries({ queryKey: ['product-images', productId] }) }
 
-  const upload = async () => {
-    if (!file) return
-    setPhase('registering'); setError('')
+  const finish = (message: string) => {
+    setDraft(null); setProgress(null); setFile(null); setPreview(''); setError('')
+    setPhase('done'); refresh(); onSaved(message); toast.success(message)
+  }
+  /** True when the draft media is already attached (lost-response reconcile). */
+  const reconcile = async (mediaId: string): Promise<boolean> => {
     try {
-      const target = await createCatalogMediaTarget('PRODUCT_IMAGE', file.type || 'image/jpeg', file.size)
-      setDraftId(target.mediaId)
-      setPhase('uploading')
-      await uploadToTarget(target, file)
-      setPhase('registering')
+      const listed = await listProductImages(productId)
+      return listed.items.some((i) => i.mediaId === mediaId)
+    } catch { return false }
+  }
+  const newTarget = async (f: File, contentType: string): Promise<PhotoDraft> => {
+    const target = await createCatalogMediaTarget('PRODUCT_IMAGE', contentType, f.size)
+    const d = { target, uploaded: false }
+    setDraft(d)
+    return d
+  }
+  const putToTarget = async (d: PhotoDraft, f: File) => {
+    setPhase('uploading'); setProgress(0)
+    await uploadToTarget(d.target, f, (fraction) => setProgress(Math.round(fraction * 100)))
+    const done = { ...d, uploaded: true }
+    setDraft(done)
+    return done
+  }
+
+  const upload = async () => {
+    if (!file || busy) return
+    const contentType = photoContentType(file)
+    if (!contentType) {
+      setError('Only JPEG, PNG or WebP photos can be uploaded.'); setPhase('error'); return
+    }
+    setError('')
+    try {
+      let current = draft
+      // Retry after a lost/failed registration response: reconcile against
+      // the attached media BEFORE creating another upload, then register
+      // the same draft again. Only an expired/consumed draft
+      // (MEDIA_NOT_FOUND) falls through to a fresh target.
+      if (current?.uploaded) {
+        if (await reconcile(current.target.mediaId)) {
+          finish('Photo registered (reconciled after a lost response)')
+          return
+        }
+        setPhase('registering')
+        try {
+          await registerCatalogMedia(current.target.mediaId, productId)
+          finish('Photo uploaded')
+          return
+        } catch (e) {
+          if (!isMediaNotFound(e)) throw e
+          current = null; setDraft(null)
+        }
+      }
+      if (!current) current = await newTarget(file, contentType)
+      if (!current.uploaded) {
+        // A target the server stamped with a past expiry (kept across a
+        // retry while the admin was away) is replaced before any bytes are
+        // sent; targets without a stamp rely on the 403/410 path below.
+        const expiresAt = current.target.expiresAt ? Date.parse(current.target.expiresAt) : NaN
+        if (Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+          current = await newTarget(file, contentType)
+        }
+        try {
+          current = await putToTarget(current, file)
+        } catch (e) {
+          const status = uploadStatus(e)
+          if (status !== 403 && status !== 410) throw e
+          // The presigned target expired before the PUT landed: request a
+          // new target and upload to it (once, to avoid a retry loop).
+          current = await putToTarget(await newTarget(file, contentType), file)
+        }
+      }
+      setPhase('registering'); setProgress(null)
       try {
-        await registerCatalogMedia(target.mediaId, productId)
+        await registerCatalogMedia(current.target.mediaId, productId)
       } catch (e) {
-        // Lost-response reconcile: the upload may have registered anyway.
-        const listed = await listProductImages(productId)
-        if (listed.items.some((i) => i.mediaId === target.mediaId)) {
-          refresh(); setPhase('done'); onSaved('Photo registered (reconciled)')
+        if (await reconcile(current.target.mediaId)) {
+          finish('Photo registered (reconciled after a lost response)')
           return
         }
         throw e
       }
-      setDraftId(null); refresh(); setPhase('done'); onSaved('Photo uploaded')
+      finish('Photo uploaded')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Upload failed'); setPhase('error')
+      setError(catalogErrorMessage(e, 'Photo upload failed')); setPhase('error')
     }
   }
-  const saveOrder = async () => {
+
+  const writeCollection = async (mediaIds: string[], busyKey: string) => {
     if (!images) return
+    setCollectionBusy(busyKey); setError('')
     try {
-      const { replaceProductImages } = await import('@/api/catalog')
-      await replaceProductImages(productId, images.items.map((i) => i.mediaId), images.revision)
+      await replaceProductImages(productId, mediaIds, images.revision)
       refresh()
-    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save photo order') }
+      toast.success('Product photos saved')
+    } catch (e) {
+      setError(catalogErrorMessage(e, 'Could not save photos'))
+      refresh()
+    } finally { setCollectionBusy(null) }
   }
+
+  const onPickFile = (picked: File | null) => {
+    // A different file invalidates any draft created for the previous one.
+    setDraft(null); setProgress(null); setError(''); setPhase('idle')
+    if (!picked) { setFile(null); setPreview(''); return }
+    if (!photoContentType(picked)) {
+      setFile(null); setPreview('')
+      setError('Only JPEG, PNG or WebP photos can be uploaded.'); setPhase('error')
+      return
+    }
+    setFile(picked); setPreview(URL.createObjectURL(picked))
+  }
+
+  const uploadLabel = phase === 'uploading' ? 'Uploading…' : phase === 'registering' ? 'Registering…'
+    : draft?.uploaded ? 'Retry registration' : draft ? 'Retry upload' : 'Upload photo'
+
   return (
     <section>
       <h4 className="mb-2 text-[13px] font-bold uppercase tracking-wide text-muted-foreground">Product photos</h4>
@@ -252,20 +382,42 @@ function ProductPhotos({ productId, serverError, onSaved }: {
             <img src={im.url} alt="" className="h-12 w-12 rounded-lg object-cover" />
             <span className="font-mono text-[11px]">{im.mediaId.slice(0, 8)}… · position {im.position}</span>
             {im.position === 0 && <Badge tone="green">Primary</Badge>}
+            <span className="ml-auto flex items-center gap-1">
+              {im.position > 0 && (
+                <Button size="sm" variant="ghost" disabled={collectionBusy !== null}
+                  onClick={() => void writeCollection([im.mediaId, ...images!.items.filter((i) => i.mediaId !== im.mediaId).map((i) => i.mediaId)], im.mediaId)}>
+                  Make primary
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" className="text-destructive"
+                disabled={collectionBusy !== null || (published && (images?.items.length ?? 0) <= 1)}
+                title={published && (images?.items.length ?? 0) <= 1 ? 'A published product must keep at least one photo' : 'Remove this photo'}
+                onClick={() => void writeCollection(images!.items.filter((i) => i.mediaId !== im.mediaId).map((i) => i.mediaId), im.mediaId)}>
+                Remove
+              </Button>
+            </span>
           </div>
         ))}
         {imagesQ.isLoading ? <p className="text-xs text-muted-foreground">Loading photos…</p> : (images?.items.length ?? 0) === 0 && <p className="text-xs text-muted-foreground">No photos yet — publishing needs at least one.</p>}
-        {serverError && <p className="text-[11px] font-semibold text-destructive">{serverError}</p>}
-        <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => { const f = e.target.files?.[0] ?? null; setFile(f); setPreview(f ? URL.createObjectURL(f) : ''); setPhase('idle') }} className="w-full rounded-xl border border-input bg-card px-3 py-2 text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-primary-soft file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-brand-700" />
-        {preview && <img src={preview} alt="Preview" className="h-24 w-24 rounded-xl object-cover" />}
+        {published && (images?.items.length ?? 0) === 1 && <p className="text-[11px] text-muted-foreground">Published products must keep at least one photo — upload a replacement before removing this one.</p>}
+        <input type="file" aria-label="Product photo file" accept="image/jpeg,image/png,image/webp" onChange={(e) => onPickFile(e.target.files?.[0] ?? null)} className="w-full rounded-xl border border-input bg-card px-3 py-2 text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-primary-soft file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-brand-700" />
+        {preview && <img src={preview} alt="Selected photo preview" className="h-24 w-24 rounded-xl object-cover" />}
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="primary" disabled={!file || phase === 'uploading' || phase === 'registering'} onClick={() => void upload()}>
-            {phase === 'uploading' ? 'Uploading…' : phase === 'registering' ? 'Registering…' : 'Upload photo'}
+          <Button size="sm" variant="primary" disabled={!file || busy} onClick={() => void upload()}>
+            {uploadLabel}
           </Button>
-          {images && images.items.length > 1 && <Button size="sm" variant="outline" onClick={() => void saveOrder()}>Save order</Button>}
         </div>
+        {phase === 'uploading' && (
+          <div>
+            <div role="progressbar" aria-label="Photo upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress ?? 0} className="h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div className="h-full bg-primary transition-all" style={{ width: `${progress ?? 0}%` }} />
+            </div>
+            <p className="mt-1 text-[11px] font-semibold text-muted-foreground">Uploading… {progress ?? 0}%</p>
+          </div>
+        )}
+        {phase === 'registering' && <p className="text-[11px] font-semibold text-muted-foreground">Registering photo…</p>}
         {phase === 'done' && <p className="text-[11px] font-semibold text-success">Registered photo is shown after readback.</p>}
-        {phase === 'error' && <p className="rounded-lg bg-destructive-soft px-3 py-2 text-xs font-semibold text-destructive">Upload failed: {error}{draftId ? ` (draft ${draftId.slice(0, 8)}… kept — retry registers the same draft)` : ' — request a new target'}</p>}
+        {error && phase !== 'uploading' && phase !== 'registering' && <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-xs font-semibold text-destructive">{error}{draft ? ` (draft ${draft.target.mediaId.slice(0, 8)}… kept — retry reconciles and registers the same draft; a new target is requested only if it expired)` : ''}</p>}
         <p className="text-[11px] text-muted-foreground">First photo is primary. JPEG, PNG and WebP only; the server verifies size, MIME and image signature.</p>
       </div>
     </section>
@@ -307,11 +459,18 @@ function ProductDrawer({ product, variants, stores, variantsLoading, variantsErr
   })
   const listedByStore = new Map((assortmentQ.data?.items ?? []).map((r) => [r.storeId, r.listed]))
   const imagesQ = useQuery({ queryKey: ['product-images', product.id], queryFn: () => listProductImages(product.id) })
-  const checks = publishChecklist(product, variants, imagesQ.data?.items.length ?? 0)
+  const configQ = useConfig()
+  const allowedGstRaw = configQ.data?.config.catalogAllowedGstBps
+  const allowedGstBps = Array.isArray(allowedGstRaw) ? allowedGstRaw.filter((n): n is number => typeof n === 'number') : undefined
+  const checks = publishChecklist(product, variants, imagesQ.data?.items.length ?? 0, allowedGstBps)
+  const [pendingDeleteVariant, setPendingDeleteVariant] = useState<Variant | null>(null)
 
   return (
     <Drawer open onOpenChange={(v) => { if (!v) onClose() }} width="lg" title={product.name} subtitle={`${product.perishable ? 'Perishable' : 'Shelf-stable'} · GST ${((product.gstRateBps ?? 0) / 100).toFixed(1)}%`}>
       <div className="space-y-5">
+        {serverError && !editVariant && !addingVariant && (
+          <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-xs font-semibold text-destructive">{serverError}</p>
+        )}
         {/* details */}
         <div className="rounded-xl border border-border/70 bg-muted/30 p-4">
           <p className="text-[13px] text-foreground/85">{product.description || 'No description yet.'}</p>
@@ -336,7 +495,7 @@ function ProductDrawer({ product, variants, stores, variantsLoading, variantsErr
           <p className="mt-2 text-[12px] font-bold text-brand-700 dark:text-brand-300">{nextStepFor(checks)}</p>
         </section>
 
-        <ProductPhotos productId={product.id} serverError={serverError} onSaved={() => {}} />
+        <ProductPhotos productId={product.id} published={product.published} onSaved={() => {}} />
 
         {/* variant list */}
         <section>
@@ -352,7 +511,7 @@ function ProductDrawer({ product, variants, stores, variantsLoading, variantsErr
                   <p className="truncate font-mono text-[11px] text-muted-foreground">SKU {v.sku}{v.barcode ? ` · barcode ${v.barcode}` : ''}</p>
                 </div>
                 <Button size="sm" variant="ghost" onClick={() => setEditVariant(v)}><Pencil className="h-3.5 w-3.5" /> Edit</Button>
-                <Button size="sm" variant="ghost" className="text-destructive" onClick={() => onDeleteVariant(v)}><Trash2 className="h-3.5 w-3.5" /> Delete</Button>
+                <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setPendingDeleteVariant(v)}><Trash2 className="h-3.5 w-3.5" /> Delete</Button>
               </div>
             ))}
           </div>
@@ -427,22 +586,37 @@ function ProductDrawer({ product, variants, stores, variantsLoading, variantsErr
           setEditVariant(null); setAddingVariant(false)
         }}
       />
+      <ConfirmDialog
+        open={!!pendingDeleteVariant}
+        onOpenChange={(v) => { if (!v) setPendingDeleteVariant(null) }}
+        title={pendingDeleteVariant ? `Delete variant ${pendingDeleteVariant.name}?` : ''}
+        description="The variant is removed from the catalog. If the server still needs it — for example a published product would lose its last live variant — the delete is refused and the reason is shown here."
+        confirmLabel="Delete variant"
+        destructive
+        onConfirm={() => {
+          if (pendingDeleteVariant) onDeleteVariant(pendingDeleteVariant)
+          setPendingDeleteVariant(null)
+        }}
+      />
     </Drawer>
   )
 }
 
 /* ── Category / brand manager ────────────────────────────── */
-function NamedManagerDialog({ open, onOpenChange, title, rows, onAdd, onEdit, onDelete }: {
+function NamedManagerDialog({ open, onOpenChange, title, rows, serverError, onAdd, onEdit, onDelete }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   title: string
   rows: Array<{ id: string; name: string }>
+  serverError: string | null
   onAdd: (name: string) => void
   onEdit: (id: string, name: string) => void
   onDelete: (row: { id: string; name: string }) => void
 }) {
   const [name, setName] = useState('')
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null)
+  const singular = title.endsWith('ies') ? `${title.slice(0, -3)}y` : title.replace(/s$/, '')
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title={title} description="Deleting is blocked server-side while published products use the entry.">
@@ -450,22 +624,35 @@ function NamedManagerDialog({ open, onOpenChange, title, rows, onAdd, onEdit, on
           {rows.map((r) => (
             <div key={r.id} className="flex items-center gap-2 rounded-xl border border-border/70 px-3 py-2">
               <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{r.name}</span>
-              <Button size="sm" variant="ghost" onClick={() => { setEditing(r); setName(r.name) }}>Rename</Button>
-              <Button size="sm" variant="ghost" className="text-destructive" onClick={() => onDelete(r)}>Delete</Button>
+              <Button size="sm" variant="ghost" aria-label={`Rename ${r.name}`} onClick={() => { setEditing(r); setName(r.name) }}>Rename</Button>
+              <Button size="sm" variant="ghost" className="text-destructive" aria-label={`Delete ${r.name}`} onClick={() => setPendingDelete(r)}>Delete</Button>
             </div>
           ))}
           {rows.length === 0 && <p className="text-xs text-muted-foreground">None yet.</p>}
         </div>
+        {serverError && <p role="alert" className="mt-2 rounded-lg bg-destructive-soft px-3 py-2 text-xs font-semibold text-destructive">{serverError}</p>}
         <div className="mt-3 flex items-end gap-2">
-          <div className="min-w-0 flex-1"><Field label={editing ? 'New name' : 'New name'}><Input value={name} onChange={(e) => setName(e.target.value)} /></Field></div>
+          <div className="min-w-0 flex-1"><Field label={editing ? 'New name' : `New ${singular.toLowerCase()} name`}><Input aria-label={editing ? 'New name' : `New ${singular.toLowerCase()} name`} value={name} onChange={(e) => setName(e.target.value)} /></Field></div>
           <Button size="md" variant="primary" disabled={!name.trim()} onClick={() => {
             const n = name.trim()
             if (editing) onEdit(editing.id, n)
             else onAdd(n)
             setName(''); setEditing(null)
-          }}>{editing ? 'Save' : `Add ${title.toLowerCase()}`}</Button>
+          }}>{editing ? 'Save' : `Add ${singular.toLowerCase()}`}</Button>
           {editing && <Button size="md" variant="secondary" onClick={() => { setEditing(null); setName('') }}>Cancel</Button>}
         </div>
+        <ConfirmDialog
+          open={!!pendingDelete}
+          onOpenChange={(v) => { if (!v) setPendingDelete(null) }}
+          title={pendingDelete ? `Delete ${singular.toLowerCase()} ${pendingDelete.name}?` : ''}
+          description="If a published product still uses this entry the server refuses the delete and shows the reason here."
+          confirmLabel={`Delete ${singular.toLowerCase()}`}
+          destructive
+          onConfirm={() => {
+            if (pendingDelete) onDelete(pendingDelete)
+            setPendingDelete(null)
+          }}
+        />
       </DialogContent>
     </Dialog>
   )
@@ -481,27 +668,39 @@ function SynonymsDialog({ open, onOpenChange, onSave, serverError }: {
   const q = useQuery({ queryKey: ['synonyms'], queryFn: () => listSynonyms(100), enabled: open })
   const [term, setTerm] = useState('')
   const [expansion, setExpansion] = useState('')
+  const [editingTerm, setEditingTerm] = useState<string | null>(null)
+  const startEdit = (t: string, e: string | null) => { setEditingTerm(t); setTerm(t); setExpansion(e ?? '') }
+  const cancelEdit = () => { setEditingTerm(null); setTerm(''); setExpansion('') }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title="Search synonyms" description="Map a search term to its expansion (blank expansion deletes the synonym).">
+      <DialogContent title="Search synonyms" description="Map a search term to its expansion. Edit a row to change its expansion; delete removes the mapping.">
         <div className="space-y-2">
           {(q.data?.items ?? []).map((s) => (
             <div key={s.term} className="flex items-center gap-2 rounded-xl border border-border/70 px-3 py-2 text-[13px]">
               <span className="font-mono font-bold">{s.term}</span>
               <span className="text-muted-foreground">→</span>
               <span className="min-w-0 flex-1 truncate">{s.expansion}</span>
-              <Button size="sm" variant="ghost" className="text-destructive" onClick={() => onSave(s.term, null)}>Delete</Button>
+              <Button size="sm" variant="ghost" aria-label={`Edit synonym ${s.term}`} onClick={() => startEdit(s.term, s.expansion)}>Edit</Button>
+              <Button size="sm" variant="ghost" className="text-destructive" aria-label={`Delete synonym ${s.term}`} onClick={() => onSave(s.term, null)}>Delete</Button>
             </div>
           ))}
           {q.isLoading && <p className="text-xs text-muted-foreground">Loading…</p>}
+          {q.isError && (
+            <div role="alert" className="space-y-2 text-sm text-muted-foreground">
+              <p>Could not load synonyms.</p>
+              <Button size="sm" variant="secondary" onClick={() => void q.refetch()}>Try again</Button>
+            </div>
+          )}
+          {!q.isLoading && !q.isError && (q.data?.items.length ?? 0) === 0 && <p className="text-xs text-muted-foreground">No synonyms yet.</p>}
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
-          <Field label="Term"><Input value={term} onChange={(e) => setTerm(e.target.value)} /></Field>
-          <Field label="Expansion"><Input value={expansion} onChange={(e) => setExpansion(e.target.value)} /></Field>
+          <Field label="Term" hint={editingTerm ? 'Term is fixed while editing — delete and re-add to rename' : undefined}><Input aria-label="Synonym term" disabled={!!editingTerm} value={term} onChange={(e) => setTerm(e.target.value)} /></Field>
+          <Field label="Expansion"><Input aria-label="Synonym expansion" value={expansion} onChange={(e) => setExpansion(e.target.value)} /></Field>
         </div>
-        {serverError && <p className="mt-2 rounded-lg bg-destructive-soft px-3 py-2 text-xs font-semibold text-destructive">{serverError}</p>}
+        {serverError && <p role="alert" className="mt-2 rounded-lg bg-destructive-soft px-3 py-2 text-xs font-semibold text-destructive">{serverError}</p>}
         <div className="mt-3 flex justify-end gap-2">
-          <Button variant="primary" size="md" disabled={!term.trim() || !expansion.trim()} onClick={() => { onSave(term.trim(), expansion.trim()); setTerm(''); setExpansion('') }}>Save synonym</Button>
+          {editingTerm && <Button variant="secondary" size="md" onClick={cancelEdit}>Cancel edit</Button>}
+          <Button variant="primary" size="md" disabled={!term.trim() || !expansion.trim()} onClick={() => { onSave(term.trim(), expansion.trim()); cancelEdit() }}>{editingTerm ? 'Update synonym' : 'Save synonym'}</Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -617,6 +816,7 @@ const PAGE_SIZE = 12
 export function Products() {
   const container = useStagger()
   const actions = useProductActions()
+  const qc = useQueryClient()
   const [serverError, setServerError] = useState<string | null>(null)
 
   const [search, setSearch] = useState('')
@@ -693,18 +893,24 @@ export function Products() {
         breadcrumb={['Products']}
       />
 
+      {/* Durable server-error banner; suppressed while a dialog/drawer that
+          renders the same error inline is open, so it never shows twice. */}
+      {serverError && !formOpen && !catMgrOpen && !brandMgrOpen && !synOpen && !detailProduct && (
+        <p role="alert" className="rounded-xl bg-destructive-soft px-4 py-3 text-[13px] font-semibold text-destructive">{serverError}</p>
+      )}
+
       <motion.div variants={container.container} initial="hidden" animate="show" className="space-y-4">
         <motion.section variants={container.item} className="flex flex-wrap items-center gap-2.5">
           <SearchInput value={search} onChange={setSearch} placeholder="Search by name or SKU…" className="min-w-[220px] flex-1" />
-          <Button variant="primary" size="md" onClick={() => { setEditingProduct(null); setFormOpen(true) }}>
+          <Button variant="primary" size="md" onClick={() => { setServerError(null); setEditingProduct(null); setFormOpen(true) }}>
             <Plus className="h-4 w-4" /> Add Product
           </Button>
           <Button variant="secondary" size="md" onClick={() => setCsvOpen(true)}>
             <FileUp className="h-4 w-4" /> CSV import
           </Button>
-          <Button variant="secondary" size="md" onClick={() => setCatMgrOpen(true)}>Categories</Button>
-          <Button variant="secondary" size="md" onClick={() => setBrandMgrOpen(true)}>Brands</Button>
-          <Button variant="secondary" size="md" onClick={() => setSynOpen(true)}>Synonyms</Button>
+          <Button variant="secondary" size="md" onClick={() => { setServerError(null); setCatMgrOpen(true) }}>Categories</Button>
+          <Button variant="secondary" size="md" onClick={() => { setServerError(null); setBrandMgrOpen(true) }}>Brands</Button>
+          <Button variant="secondary" size="md" onClick={() => { setServerError(null); setSynOpen(true) }}>Synonyms</Button>
         </motion.section>
 
         <motion.section variants={container.item} className="space-y-3">
@@ -715,7 +921,7 @@ export function Products() {
               loading={productsQ.isLoading || productsQ.isPlaceholderData}
               error={productsQ.isError && !productsQ.data}
               onRetry={() => void productsQ.refetch()}
-              onRowClick={(p) => setDetail(p)}
+              onRowClick={(p) => { setServerError(null); setDetail(p) }}
               empty={<EmptyState icon={Package} title="No products match" body="Try a different search or clear the filter." />}
               columns={[
                 {
@@ -759,8 +965,8 @@ export function Products() {
                           <Button size="iconSm" variant="ghost" aria-label={`Actions for ${p.name}`}><MoreVertical className="h-4 w-4" /></Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent>
-                          <DropdownItem onSelect={() => { setEditingProduct(p); setFormOpen(true) }}><Pencil className="h-3.5 w-3.5" /> Edit product</DropdownItem>
-                          <DropdownItem onSelect={() => setDetail(p)}><Package className="h-3.5 w-3.5" /> Manage variants & pricing</DropdownItem>
+                          <DropdownItem onSelect={() => { setServerError(null); setEditingProduct(p); setFormOpen(true) }}><Pencil className="h-3.5 w-3.5" /> Edit product</DropdownItem>
+                          <DropdownItem onSelect={() => { setServerError(null); setDetail(p) }}><Package className="h-3.5 w-3.5" /> Manage variants & pricing</DropdownItem>
                           <DropdownSeparator />
                           {p.published ? (
                             <DropdownItem onSelect={() => setPublishTarget(p)}><EyeOff className="h-3.5 w-3.5" /> Unpublish</DropdownItem>
@@ -807,19 +1013,19 @@ export function Products() {
           onClose={() => setDetail(null)}
           serverError={serverError}
           onUpdateVariant={(v, values) => actions.updateVariant(v.id, { name: values.name, productId: detailProduct.id, sku: values.sku, barcode: values.barcode || undefined, baseUnit: values.baseUnit }, `${detailProduct.name} – ${values.name}`).mutate(undefined, {
-            onError: (e) => setServerError(e.message),
+            onError: (e) => setServerError(catalogErrorMessage(e, `Could not save variant ${values.sku}`)),
             onSuccess: () => setServerError(null),
           })}
           onAddVariant={(values) => actions.addVariant({ name: values.name, productId: detailProduct.id, sku: values.sku, barcode: values.barcode || undefined, baseUnit: values.baseUnit }).mutate(undefined, {
-            onError: (e) => setServerError(e.message),
+            onError: (e) => setServerError(catalogErrorMessage(e, `Could not add variant ${values.sku}`)),
             onSuccess: () => setServerError(null),
           })}
           onDeleteVariant={(v) => actions.deleteVariant(v.id, v.sku).mutate(undefined, {
-            onError: (e) => setServerError(`Could not delete variant: ${e.message}`),
+            onError: (e) => setServerError(catalogErrorMessage(e, `Could not delete variant ${v.sku}`)),
             onSuccess: () => setServerError(null),
           })}
           onSetPrice={(variantId, storeId, sellingPaise, mrpPaise) => actions.setPrice(storeId, variantId, sellingPaise, mrpPaise).mutate(undefined, {
-            onError: (e) => setServerError(e.message),
+            onError: (e) => setServerError(catalogErrorMessage(e, 'Could not save the shared price')),
             onSuccess: (res) => {
               setServerError(null)
               if (res?.approvalId) toast.info('Price change sent for approval — track it in Approvals')
@@ -827,7 +1033,7 @@ export function Products() {
             },
           })}
           onSetAssortment={(variantId, storeId, active) => actions.setAssortmentActive(storeId, variantId, active).mutate(undefined, {
-            onError: (e) => setServerError(e.message),
+            onError: (e) => setServerError(catalogErrorMessage(e, 'Could not update the store listing')),
             onSuccess: () => setServerError(null),
           })}
         />
@@ -854,13 +1060,18 @@ export function Products() {
           }
           if (editingProduct) {
             actions.updateProduct(editingProduct.id, payload, editingProduct.name).mutate(undefined, {
-              onError: (e) => setServerError(e.message),
+              onError: (e) => setServerError(catalogErrorMessage(e, `Could not save ${payload.name}`)),
               onSuccess: () => { setServerError(null); setFormOpen(false) },
             })
           } else {
             actions.addProduct(payload).mutate(undefined, {
-              onError: (e) => setServerError(e.message),
-              onSuccess: () => { setServerError(null); setFormOpen(false) },
+              onError: (e) => setServerError(catalogErrorMessage(e, `Could not create ${payload.name}`)),
+              // Resume the same product in the drawer: the publish checklist
+              // there is the next-step guidance (variant → photo → price).
+              onSuccess: (res) => {
+                setServerError(null); setFormOpen(false)
+                setDetail({ ...payload, id: res.id, published: false })
+              },
             })
           }
         }}
@@ -873,11 +1084,16 @@ export function Products() {
         title={publishTarget?.published ? `Unpublish ${publishTarget?.name}?` : `Publish ${publishTarget?.name}?`}
         description={publishTarget?.published
           ? 'The product disappears from the storefront immediately.'
-          : 'The product goes live on the storefront in all stores that carry it.'}
+          : publishTarget && !variants.some((v) => v.productId === publishTarget.id)
+            ? 'This product has no variant yet — publishing will be refused until one is added. You can still try; the reason will be shown, or cancel and open “Manage variants & pricing” to follow the publish checklist.'
+            : 'The product goes live on the storefront in all stores that carry it. It needs a live variant, a registered photo, a live category, an HSN code, an allowed GST rate and expiry tracking for perishables — open “Manage variants & pricing” to see the checklist.'}
         confirmLabel={publishTarget?.published ? 'Unpublish' : 'Publish'}
         destructive={publishTarget?.published}
         onConfirm={() => {
-          if (publishTarget) actions.publishProduct(publishTarget.id, publishTarget.name, !publishTarget.published).mutate(undefined, { onError: (e) => setServerError(e.message) })
+          if (publishTarget) actions.publishProduct(publishTarget.id, publishTarget.name, !publishTarget.published).mutate(undefined, {
+            onError: (e) => setServerError(catalogErrorMessage(e, publishTarget.published ? `Could not unpublish ${publishTarget.name}` : `Could not publish ${publishTarget.name}`)),
+            onSuccess: () => setServerError(null),
+          })
           setPublishTarget(null)
         }}
       />
@@ -890,27 +1106,32 @@ export function Products() {
         description="The product and all its variants are removed from the catalog. Past orders keep their line items."
         confirmLabel="Delete product"
         destructive
-        onConfirm={() => { if (deleteTarget) actions.deleteProduct(deleteTarget.id, deleteTarget.name).mutate(undefined, { onError: (e) => setServerError(e.message) }); setDeleteTarget(null) }}
+        onConfirm={() => { if (deleteTarget) actions.deleteProduct(deleteTarget.id, deleteTarget.name).mutate(undefined, { onError: (e) => setServerError(catalogErrorMessage(e, `Could not delete ${deleteTarget.name}`)), onSuccess: () => setServerError(null) }); setDeleteTarget(null) }}
       />
 
       {/* CSV import (server-side) */}
       <CatalogImportDialog open={csvOpen} onOpenChange={setCsvOpen} stores={stores.map((s) => ({ id: s.id, name: s.name }))} />
 
       <NamedManagerDialog
-        open={catMgrOpen} onOpenChange={setCatMgrOpen} title="Categories" rows={categories}
-        onAdd={(name) => actions.addCategory(name).mutate(undefined, { onError: (e) => setServerError(e.message), onSuccess: () => setServerError(null) })}
-        onEdit={(id, name) => actions.updateCategory(id, name).mutate(undefined, { onError: (e) => setServerError(e.message), onSuccess: () => setServerError(null) })}
-        onDelete={(r) => actions.deleteCategory(r.id, r.name).mutate(undefined, { onError: (e) => setServerError(`Could not delete category: ${e.message}`), onSuccess: () => setServerError(null) })}
+        open={catMgrOpen} onOpenChange={setCatMgrOpen} title="Categories" rows={categories} serverError={serverError}
+        onAdd={(name) => actions.addCategory(name).mutate(undefined, { onError: (e) => setServerError(catalogErrorMessage(e, `Could not add category ${name}`)), onSuccess: () => setServerError(null) })}
+        onEdit={(id, name) => actions.updateCategory(id, name).mutate(undefined, { onError: (e) => setServerError(catalogErrorMessage(e, `Could not rename category to ${name}`)), onSuccess: () => setServerError(null) })}
+        onDelete={(r) => actions.deleteCategory(r.id, r.name).mutate(undefined, { onError: (e) => setServerError(catalogErrorMessage(e, `Could not delete category ${r.name}`)), onSuccess: () => setServerError(null) })}
       />
       <NamedManagerDialog
-        open={brandMgrOpen} onOpenChange={setBrandMgrOpen} title="Brands" rows={brands}
-        onAdd={(name) => actions.addBrand(name).mutate(undefined, { onError: (e) => setServerError(e.message), onSuccess: () => setServerError(null) })}
-        onEdit={(id, name) => actions.updateBrand(id, name).mutate(undefined, { onError: (e) => setServerError(e.message), onSuccess: () => setServerError(null) })}
-        onDelete={(r) => actions.deleteBrand(r.id, r.name).mutate(undefined, { onError: (e) => setServerError(`Could not delete brand: ${e.message}`), onSuccess: () => setServerError(null) })}
+        open={brandMgrOpen} onOpenChange={setBrandMgrOpen} title="Brands" rows={brands} serverError={serverError}
+        onAdd={(name) => actions.addBrand(name).mutate(undefined, { onError: (e) => setServerError(catalogErrorMessage(e, `Could not add brand ${name}`)), onSuccess: () => setServerError(null) })}
+        onEdit={(id, name) => actions.updateBrand(id, name).mutate(undefined, { onError: (e) => setServerError(catalogErrorMessage(e, `Could not rename brand to ${name}`)), onSuccess: () => setServerError(null) })}
+        onDelete={(r) => actions.deleteBrand(r.id, r.name).mutate(undefined, { onError: (e) => setServerError(catalogErrorMessage(e, `Could not delete brand ${r.name}`)), onSuccess: () => setServerError(null) })}
       />
       <SynonymsDialog
         open={synOpen} onOpenChange={setSynOpen} serverError={serverError}
-        onSave={(term, expansion) => actions.setSynonym(term, expansion).mutate(undefined, { onError: (e) => setServerError(e.message), onSuccess: () => setServerError(null) })}
+        onSave={(term, expansion) => actions.setSynonym(term, expansion).mutate(undefined, {
+          onError: (e) => setServerError(catalogErrorMessage(e, 'Could not save the synonym')),
+          // The shared mutation invalidator does not cover ['synonyms'];
+          // refresh this dialog's list so saves/deletes show immediately.
+          onSuccess: () => { setServerError(null); void qc.invalidateQueries({ queryKey: ['synonyms'] }) },
+        })}
       />
     </div>
   )

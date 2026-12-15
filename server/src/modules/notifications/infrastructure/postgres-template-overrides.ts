@@ -50,6 +50,7 @@ export class PostgresTemplateOverrides implements TemplateOverrides {
     const toEntry = (
       row: (typeof defaults.rows)[number],
       source: 'default' | 'override',
+      seeded: { subject: string; body: string } | null,
     ): TemplateEntry => {
       const sample = sampleDataFor(row.template_key);
       return {
@@ -58,8 +59,14 @@ export class PostgresTemplateOverrides implements TemplateOverrides {
         channel: row.channel as TemplateEntry['channel'],
         subject: row.subject,
         body: row.body,
-        version: row.version,
+        // Revision semantics match write(): 0 = no override yet (seeded
+        // default showing), so the first publish sends expectedVersion 0.
+        // Returning the default row's own version here would make that
+        // first publish always conflict.
+        version: source === 'override' ? row.version : 0,
         source,
+        seededSubject: seeded?.subject ?? null,
+        seededBody: seeded?.body ?? null,
         placeholders: [...permittedPlaceholders(row.template_key)].sort(),
         preview: {
           subject: renderTemplate(row.subject, sample),
@@ -68,10 +75,16 @@ export class PostgresTemplateOverrides implements TemplateOverrides {
       };
     };
     const byKey = new Map<string, TemplateEntry>();
-    for (const row of defaults.rows)
-      byKey.set(`${row.template_key}|${row.locale}|${row.channel}`, toEntry(row, 'default'));
-    for (const row of overrides.rows)
-      byKey.set(`${row.template_key}|${row.locale}|${row.channel}`, toEntry(row, 'override'));
+    const seededByKey = new Map<string, { subject: string; body: string }>();
+    for (const row of defaults.rows) {
+      const key = `${row.template_key}|${row.locale}|${row.channel}`;
+      seededByKey.set(key, { subject: row.subject, body: row.body });
+      byKey.set(key, toEntry(row, 'default', { subject: row.subject, body: row.body }));
+    }
+    for (const row of overrides.rows) {
+      const key = `${row.template_key}|${row.locale}|${row.channel}`;
+      byKey.set(key, toEntry(row, 'override', seededByKey.get(key) ?? null));
+    }
     return [...byKey.values()].sort(
       (a, b) =>
         a.templateKey.localeCompare(b.templateKey) ||
@@ -106,6 +119,12 @@ export class PostgresTemplateOverrides implements TemplateOverrides {
           tx,
         );
       if (!allowed.rows.length) throw new Error('FORBIDDEN');
+      // Serialize writers for this exact (key, locale, channel) so two
+      // concurrent saves cannot both pass the revision check and mint the
+      // same version (or lose a history row).
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${`notification_template:${templateKey}:${locale}:${channel}`}))`.execute(
+        tx,
+      );
       const existing = await sql<{
         subject: string;
         body: string;
@@ -143,6 +162,12 @@ export class PostgresTemplateOverrides implements TemplateOverrides {
         body: string;
         version: number;
       };
+      const seededRow = await sql<{
+        subject: string;
+        body: string;
+      }>`SELECT subject,body FROM notification_templates WHERE template_key=${templateKey} AND locale=${locale} AND channel=${channel}`.execute(
+        tx,
+      );
       const sample = sampleDataFor(templateKey);
       return {
         templateKey: row.template_key,
@@ -152,6 +177,8 @@ export class PostgresTemplateOverrides implements TemplateOverrides {
         body: row.body,
         version: row.version,
         source: 'override' as const,
+        seededSubject: seededRow.rows[0]?.subject ?? null,
+        seededBody: seededRow.rows[0]?.body ?? null,
         placeholders: [...permittedPlaceholders(templateKey)].sort(),
         preview: {
           subject: renderTemplate(row.subject, sample),

@@ -1,0 +1,23 @@
+# M5 device flow 2/3: wake the orb, greeting, listening.
+# Preconditions: mic permission already granted (flow 1 or `pm grant`), test
+# account with consent accepted. Tapping the orb in standby calls wake(),
+# which speaks the Milo greeting (strings.ts miloGreeting) and then listens.
+# Maestro cannot inject microphone audio; the spoken-query step is driven by
+# android-voice.sh pausing for a human (or host-mic audio on an emulator).
+appId: com.dairydirect.app
+---
+- launchApp
+- openLink: "dairydirect:///agent"
+- extendedWaitUntil:
+    visible: "Say “Hey Milo” or tap the dot"
+    timeout: 20000
+- tapOn: "Say “Hey Milo” or tap the dot"
+# Greeting may be slow (server TTS, then device fallback): accept either the
+# speaking label or the listening label arriving within the timeout window by
+# first waiting for speaking, then for listening.
+- extendedWaitUntil:
+    visible: "Milo is speaking… tap the orb to interrupt"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: "Listening… speak now"
+    timeout: 30000

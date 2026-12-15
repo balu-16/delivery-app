@@ -7,6 +7,7 @@ import type { AgentConfig, AgentEvent, AgentLocale, AgentMessage, AgentRun, Agen
 
 const root = '/v1/customer/agent';
 const path = (threadId: string) => `${root}/threads/${encodeURIComponent(threadId)}`;
+export { agentTurnBlocker, type AgentTurnBlocker } from './turn-guard';
 async function request<T>(suffix: string, method: 'GET' | 'POST' | 'DELETE' = 'GET', body?: unknown): Promise<T> {
   return customerRequest<T>(`${root}${suffix}`, { token: await accessToken(), method, ...(body === undefined ? {} : { body }) });
 }
@@ -28,6 +29,20 @@ export const agentClient = {
   resume: (threadId: string, draftId: string, decision: 'approve' | 'reject', locale: AgentLocale, signal: AbortSignal, onEvent: (event: AgentEvent) => void, clientActionId: string) =>
     stream(`${path(threadId)}/resume`, { draftId, decision, locale, clientActionId }, signal, onEvent),
   currentRun: (threadId: string) => request<AgentRun | null>(`/threads/${encodeURIComponent(threadId)}/runs/current`),
+  speech: async (text: string, locale: AgentLocale, signal?: AbortSignal): Promise<ArrayBuffer> => {
+    const token = await accessToken();
+    const response = await fetch(`${apiBaseUrl()}${root}/speech`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+      body: JSON.stringify({ text, locale }),
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) {
+      const problem = await response.json().catch(() => null) as { code?: unknown } | null;
+      throw new ApiError(response.status, typeof problem?.code === 'string' ? problem.code : 'TTS_UNAVAILABLE');
+    }
+    return response.arrayBuffer();
+  },
   followRun: (threadId: string, runId: string, signal: AbortSignal, onEvent: (event: AgentEvent) => void, after?: string) =>
     stream(`${path(threadId)}/runs/${encodeURIComponent(runId)}/events${after ? `?after=${encodeURIComponent(after)}` : ''}`, undefined, signal, onEvent),
 };

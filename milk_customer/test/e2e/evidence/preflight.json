@@ -1,0 +1,193 @@
+{
+  "harness": "M5 Milo Android voice E2E preflight",
+  "generatedAt": "2026-12-15T18:23:50.290Z",
+  "appRoot": "/home/azureuser/delivery-app/.worktrees/t_c5232cdb/milk_customer",
+  "verdict": "BLOCKED_ENV",
+  "connectedDevices": [],
+  "checks": [
+    {
+      "area": "env",
+      "name": "adb on PATH",
+      "status": "FAIL",
+      "detail": "adb not found; install Android platform-tools"
+    },
+    {
+      "area": "env",
+      "name": "Java (SDK/Gradle toolchain)",
+      "status": "FAIL",
+      "detail": "java not found; needed for local APK build/emulator"
+    },
+    {
+      "area": "env",
+      "name": "ANDROID_HOME set",
+      "status": "FAIL",
+      "detail": "unset"
+    },
+    {
+      "area": "env",
+      "name": "/dev/kvm present (x86 emulator acceleration)",
+      "status": "FAIL",
+      "detail": "no /dev/kvm: x86_64 emulator cannot run accelerated on this host"
+    },
+    {
+      "area": "env",
+      "name": "Maestro CLI on PATH",
+      "status": "FAIL",
+      "detail": "maestro not found; see flows/README runbook"
+    },
+    {
+      "area": "env",
+      "name": "Node.js",
+      "status": "PASS",
+      "detail": "v26.12.1"
+    },
+    {
+      "area": "contract",
+      "name": "src/agent/voice.ts present",
+      "status": "PASS",
+      "detail": "present"
+    },
+    {
+      "area": "contract",
+      "name": "voice.ts exports VoiceConversationController",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "voice.ts exports detectWake",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "voice.ts exports speechLocaleFor",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "voice.ts exports splitSpeakable",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "voice.ts exports DEFAULT_WAKE_WORDS",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "src/agent/voice-native.ts present",
+      "status": "PASS",
+      "detail": "present"
+    },
+    {
+      "area": "contract",
+      "name": "voice-native.ts exports createNativeVoicePorts",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "voice-native.ts exports voiceSupported",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "voice-native.ts exports voiceAccessGranted",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "voice-native.ts exports requestVoiceAccess",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "strings.ts has voiceWakeHint",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "strings.ts has voiceListening",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "strings.ts has voiceSpeaking",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "strings.ts has voicePermissionDenied",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "strings.ts has voiceUnsupported",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "strings.ts has miloGreeting",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "components/connected/MiloOrb.tsx present",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "app/agent.tsx wires MiloOrb",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "app/agent.tsx gates voice on permission (toggleVoice)",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "app.json registers expo-speech-recognition plugin (mic permission strings)",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "package.json depends on expo-speech-recognition",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "package.json depends on expo-audio",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "area": "contract",
+      "name": "package.json depends on expo-speech",
+      "status": "PASS",
+      "detail": ""
+    }
+  ],
+  "limits": [
+    "Preflight passing does NOT prove on-device speech recognition: emulator images often lack a working SpeechRecognizer, and real mic audio cannot be injected by adb/Maestro.",
+    "No real-device result is claimed by this script; device evidence comes from android-voice.sh runs (see README)."
+  ]
+}

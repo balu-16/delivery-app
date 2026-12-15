@@ -1,0 +1,22 @@
+# M5 optional device flow: permission DENIED path.
+# Run alone via android-voice.sh --deny-flow. Expects the production error
+# string (strings.ts voicePermissionDenied) to surface in the agent screen
+# instead of standby starting. A second denial may not show the OS dialog at
+# all (Android "don't ask again"); the flow tolerates a missing dialog by
+# going straight to the error assertion.
+appId: com.dairydirect.app
+---
+- launchApp
+- openLink: "dairydirect:///agent"
+- extendedWaitUntil:
+    visible: "Ask about your order or products"
+    timeout: 20000
+- tapOn: "Say “Hey Milo” or tap the dot"
+- runFlow:
+    when:
+      visible: "Don't allow"
+    commands:
+      - tapOn: "Don't allow"
+- extendedWaitUntil:
+    visible: "Microphone permission is needed for voice chat."
+    timeout: 15000

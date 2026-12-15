@@ -521,6 +521,68 @@ it('enforces super-admin configuration authority and audits typed settings and f
   expect(audits.rows.some((row) => row.action === 'FLAG_CHANGED')).toBe(true);
 });
 
+it('applies config batch PATCH atomically with revisions and 409 on a stale version', async () => {
+  const readSnapshot = async () => {
+    const response = await expectStatus('GET', '/v1/admin/config', 200, undefined, superAdmin);
+    return JSON.parse(response.body) as {
+      config: Record<string, unknown>;
+      configRevisions: Record<string, string>;
+      flagRevisions: Record<string, string>;
+    };
+  };
+  const before = await readSnapshot();
+  const key = 'locationRetentionDays';
+  const revision = before.configRevisions[key]!;
+  const nextValue = Number(before.config[key]) + 1;
+  const patch = {
+    changes: [{ key, value: nextValue, expectedVersion: revision }],
+  };
+  const applied = await expectStatus('PATCH', '/v1/admin/config', 200, patch, superAdmin);
+  expect(JSON.parse(applied.body)).toEqual({
+    updated: [{ key, value: nextValue, version: String(BigInt(revision) + 1n) }],
+  });
+  // Replaying the same expectedVersion now conflicts and writes nothing.
+  const conflict = await call('PATCH', '/v1/admin/config', patch, superAdmin);
+  expect(conflict.statusCode).toBe(409);
+  expect(conflict.body).toContain('CONCURRENT_MODIFICATION');
+  expect((await readSnapshot()).config[key]).toBe(nextValue);
+  // A combined-invalid batch is rejected whole (min above max after merge).
+  const snapshotNow = await readSnapshot();
+  await expectStatus(
+    'PATCH',
+    '/v1/admin/config',
+    400,
+    { changes: [{ key: 'minOrderPaise', value: '999999999999' }] },
+    superAdmin,
+  );
+  await expectStatus(
+    'PATCH',
+    '/v1/admin/config',
+    400,
+    {
+      changes: [
+        { key, value: nextValue + 1 },
+        { key, value: nextValue + 2 },
+      ],
+    },
+    superAdmin,
+  );
+  await expectStatus(
+    'PATCH',
+    '/v1/admin/config',
+    400,
+    { changes: [{ key, value: nextValue + 1, expectedVersion: 'not-a-number' }] },
+    superAdmin,
+  );
+  await expectStatus('PATCH', '/v1/admin/config', 400, {}, superAdmin);
+  await expectStatus('PATCH', '/v1/admin/config', 403, patch, support);
+  const after = await readSnapshot();
+  expect(after.config[key]).toBe(nextValue);
+  expect(after.config.minOrderPaise).toBe(before.config.minOrderPaise);
+  expect(after.configRevisions[key]).toBe(String(BigInt(revision) + 1n));
+  expect(snapshotNow.configRevisions[key]).toBe(String(BigInt(revision) + 1n));
+});
+
 it('restricts global administrative read models and validates bounded query inputs', async () => {
   const reads = [
     { url: '/v1/admin/inventory/report', query: `storeId=${world.store}` },

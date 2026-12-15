@@ -100,6 +100,9 @@ function refreshSession(): Promise<string> {
       })
       const body = (await parseBody(res)) as { csrfToken?: string; code?: string } | null
       if (!res.ok || !body?.csrfToken) {
+        // An expired/replaced session found during refresh goes through the
+        // same sign-in flow as an ordinary 401 (see handleAuthFailure).
+        handleAuthFailure(res.status, body as ProblemBody | null)
         throw new ApiError(res.status, body as ProblemBody | null, null, 'Session refresh failed')
       }
       setCsrfToken(body.csrfToken)

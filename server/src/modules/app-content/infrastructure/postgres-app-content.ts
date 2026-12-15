@@ -170,7 +170,15 @@ export class PostgresAppContent implements AppContentService {
     locale: string | null | undefined,
     now?: Date,
   ): Promise<AudienceAppContentItem[]> {
-    const at = now ?? new Date();
+    // Publication windows are evaluated on server (database) time in UTC
+    // (§3E), never on the device clock; an injected `now` is for tests.
+    let at = now ?? null;
+    if (!at) {
+      const clock = await sql<{ now: string }>`SELECT clock_timestamp()::text AS now`.execute(
+        this.db,
+      );
+      at = new Date(clock.rows[0]?.now ?? new Date().toISOString());
+    }
     const wanted = locale === 'hi' || locale === 'te' || locale === 'en' ? locale : 'en';
     const slots = slotsFor(audience);
     const rows =

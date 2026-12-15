@@ -161,11 +161,15 @@ type CampaignMode = 'ALL' | 'USERS' | 'PLATFORM'
 type CampaignApp = 'CUSTOMER' | 'RIDER' | 'STORE' | 'ADMIN'
 
 function memberOf(user: AdminUser, apps: CampaignApp[]): boolean {
-  if (user.pool === 'CUSTOMER') return apps.includes('CUSTOMER')
-  if (user.roles.includes('RIDER')) return apps.includes('RIDER')
-  if (user.roles.includes('STORE_MANAGER')) return apps.includes('STORE')
-  if (user.roles.includes('SUPER_ADMIN')) return apps.includes('ADMIN')
-  return apps.length > 0
+  // An account can belong to several apps at once (e.g. pool CUSTOMER with a
+  // RIDER role); it matches when ANY of its app memberships is targeted. The
+  // server still filters by the device's registered app at send time.
+  const owned: CampaignApp[] = []
+  if (user.pool === 'CUSTOMER') owned.push('CUSTOMER')
+  if (user.roles.includes('RIDER')) owned.push('RIDER')
+  if (user.roles.includes('STORE_MANAGER')) owned.push('STORE')
+  if (user.roles.includes('SUPER_ADMIN')) owned.push('ADMIN')
+  return owned.some((app) => apps.includes(app))
 }
 
 function campaignErrorText(error: unknown): string {
@@ -177,7 +181,7 @@ function campaignErrorText(error: unknown): string {
 function CampaignDialog({ open, onOpenChange, onCreate, onTestSend }: {
   open: boolean
   onOpenChange: (v: boolean) => void
-  onCreate: (input: { title: string; body: string; kind: 'PROMOTIONAL' | 'OPERATIONAL'; target: CampaignTargetInput; clickAction?: string; imageMediaId?: string }, attemptKey: string) => void
+  onCreate: (input: { title: string; body: string; kind: 'PROMOTIONAL' | 'OPERATIONAL'; target: CampaignTargetInput; clickAction?: string; imageMediaId?: string }, attemptKey: string, note: (msg: string | null) => void) => void
   onTestSend: (input: { title: string; body: string; kind: 'PROMOTIONAL' | 'OPERATIONAL'; target: CampaignTargetInput; clickAction?: string; imageMediaId?: string }, attemptKey: string, note: (msg: string) => void) => void
 }) {
   const [title, setTitle] = useState('')
@@ -196,7 +200,9 @@ function CampaignDialog({ open, onOpenChange, onCreate, onTestSend }: {
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [confirmWhole, setConfirmWhole] = useState(false)
   const [testNote, setTestNote] = useState<string | null>(null)
+  const [sendError, setSendError] = useState<string | null>(null)
   const [attemptKey, setAttemptKey] = useState<string | null>(null)
+  const [testAttemptKey, setTestAttemptKey] = useState<string | null>(null)
   const usersQ = useUsers({ search: search || undefined, limit: 20 })
 
   const target: CampaignTargetInput = mode === 'USERS'
@@ -204,8 +210,13 @@ function CampaignDialog({ open, onOpenChange, onCreate, onTestSend }: {
     : mode === 'PLATFORM'
       ? { mode, apps, platform }
       : { mode, apps }
-  const digest = JSON.stringify({ target, kind, title: title.trim(), body: body.trim() })
+  // The digest covers every input that changes the send intent: audience
+  // (mode/apps/userIds/platform), kind, copy and attachments. Any change
+  // stales the preview AND rotates both idempotency keys, so a retry only
+  // reuses a key verbatim while the prepared attempt is unchanged.
+  const digest = JSON.stringify({ target, kind, title: title.trim(), body: body.trim(), clickAction, imageMediaId, imageUrl })
   const fresh = preview !== null && preview.digest === digest
+  const noRecipients = preview !== null && preview.devices === 0
   const mismatched = selected.filter((user) => !memberOf(user, apps))
   const invalid = title.trim().length < 1
     || body.trim().length < 1
@@ -219,12 +230,13 @@ function CampaignDialog({ open, onOpenChange, onCreate, onTestSend }: {
       setTitle(''); setBody(''); setKind('PROMOTIONAL'); setMode('ALL'); setApps(['CUSTOMER'])
       setPlatform('ANDROID'); setSelected([]); setSearch(''); setClickAction(''); setImageMediaId(null)
       setImageUrl(''); setPreview(null); setPreviewError(null); setConfirmWhole(false)
-      setTestNote(null); setAttemptKey(null)
+      setTestNote(null); setSendError(null); setAttemptKey(null); setTestAttemptKey(null)
     }
   }, [open])
 
-  // Preview is stale the moment the audience, platform or kind changes.
-  useEffect(() => { setPreview(null) }, [digest])
+  // Preview is stale the moment the audience, platform, kind or copy changes;
+  // the prepared attempt keys rotate with it (see digest above).
+  useEffect(() => { setPreview(null); setSendError(null); setAttemptKey(null); setTestAttemptKey(null) }, [digest])
 
   const runPreview = async () => {
     setPreviewing(true); setPreviewError(null)
@@ -354,6 +366,7 @@ function CampaignDialog({ open, onOpenChange, onCreate, onTestSend }: {
                   : `${preview.devices.toLocaleString('en-IN')} devices · ${preview.users.toLocaleString('en-IN')} users match`}
               </p>
               {previewError && <p className="text-xs font-semibold text-destructive">{previewError}</p>}
+              {sendError && <p className="text-xs font-semibold text-destructive">{sendError}</p>}
               {testNote && <p className="text-xs text-muted-foreground">{testNote}</p>}
             </div>
             <Button size="sm" variant="outline" disabled={invalid || previewing} onClick={() => void runPreview()}>
@@ -364,9 +377,9 @@ function CampaignDialog({ open, onOpenChange, onCreate, onTestSend }: {
             <div className="flex items-center justify-between rounded-xl border border-border bg-muted/40 px-4 py-3">
               <div>
                 <Label className="mb-0">Test recipient</Label>
-                <p className="text-xs text-muted-foreground">Sends only to the first selected user via the same selected-user path.</p>
+                <p className="text-xs text-muted-foreground">After a fresh preview, sends only to the first selected user via the same selected-user path.</p>
               </div>
-              <Button size="sm" variant="outline" disabled={invalid || selected.length === 0} onClick={() => onTestSend({ ...payload(), target: { mode: 'USERS', apps, userIds: [selected[0]!.userId] } }, campaignAttemptKey(), setTestNote)}>
+              <Button size="sm" variant="outline" disabled={invalid || !fresh || noRecipients || selected.length === 0} onClick={() => { const key = testAttemptKey ?? campaignAttemptKey(); setTestAttemptKey(key); onTestSend({ ...payload(), target: { mode: 'USERS', apps, userIds: [selected[0]!.userId] } }, key, setTestNote) }}>
                 Test send
               </Button>
             </div>
@@ -379,7 +392,7 @@ function CampaignDialog({ open, onOpenChange, onCreate, onTestSend }: {
           )}
           <div className="flex justify-end gap-2 pt-1">
             <Button variant="secondary" size="md" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button variant="primary" size="md" disabled={invalid || !fresh || (wholeApp && !confirmWhole)} onClick={() => { const key = attemptKey ?? campaignAttemptKey(); setAttemptKey(key); onCreate(payload(), key) }}>
+            <Button variant="primary" size="md" disabled={invalid || !fresh || noRecipients || (wholeApp && !confirmWhole)} onClick={() => { const key = attemptKey ?? campaignAttemptKey(); setAttemptKey(key); onCreate(payload(), key, setSendError) }}>
               <Megaphone className="h-4 w-4" /> {fresh ? 'Create campaign' : 'Run preview to enable'}
             </Button>
           </div>
@@ -393,20 +406,23 @@ function CampaignDialog({ open, onOpenChange, onCreate, onTestSend }: {
 function CampaignDrawer({ campaign, onClose }: { campaign: PushCampaign; onClose: () => void }) {
   const detail = useCampaignDetail(campaign.id)
   const counts = detail.data?.counts
+  // Prefer the freshly fetched detail (real title/kind/body/target and the
+  // recipients total derived from its per-status results) over the list row.
+  const shown = detail.data ?? campaign
   return (
-    <Drawer open onOpenChange={(v) => { if (!v) onClose() }} width="md" title={campaign.title} subtitle={`${campaign.kind} · created ${fmtDateTime(campaign.createdAt)}`}>
+    <Drawer open onOpenChange={(v) => { if (!v) onClose() }} width="md" title={shown.title} subtitle={`${shown.kind} · created ${fmtDateTime(shown.createdAt)}`}>
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge tone="blue">{campaign.kind}</Badge>
-          <Badge tone="neutral">{campaign.target.mode}</Badge>
-          {campaign.target.apps.map((a) => <Badge key={a} tone="violet">{a.toLowerCase()}</Badge>)}
+          <Badge tone="blue">{shown.kind}</Badge>
+          <Badge tone="neutral">{shown.target.mode}</Badge>
+          {shown.target.apps.map((a) => <Badge key={a} tone="violet">{a.toLowerCase()}</Badge>)}
         </div>
         <div className="rounded-xl border border-border/70 bg-muted/30 p-4">
-          <p className="text-[13px] text-foreground/85">{campaign.body}</p>
+          <p className="text-[13px] text-foreground/85">{shown.body}</p>
         </div>
         <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 rounded-xl border border-border/70 p-4 text-[13px]">
-          <div className="flex gap-2"><dt className="font-semibold text-muted-foreground">Recipients:</dt><dd className="font-bold tabular">{campaign.recipients ?? '—'}</dd></div>
-          <div className="flex gap-2"><dt className="font-semibold text-muted-foreground">Created:</dt><dd className="font-medium">{fmtDateTime(campaign.createdAt)}</dd></div>
+          <div className="flex gap-2"><dt className="font-semibold text-muted-foreground">Recipients:</dt><dd className="font-bold tabular">{shown.recipients ?? '—'}</dd></div>
+          <div className="flex gap-2"><dt className="font-semibold text-muted-foreground">Created:</dt><dd className="font-medium">{fmtDateTime(shown.createdAt)}</dd></div>
         </dl>
         {detail.isLoading && <p className="text-xs text-muted-foreground">Loading delivery detail…</p>}
         {detail.isError && (
@@ -659,10 +675,10 @@ export function Offers() {
       <CampaignDialog
         open={campaignOpen}
         onOpenChange={setCampaignOpen}
-        onCreate={(input, attemptKey) => actions.addCampaign(input, attemptKey).mutate(undefined, {
-          onError: (e) => setServerError(campaignErrorText(e)),
+        onCreate={(input, attemptKey, note) => { note(null); actions.addCampaign(input, attemptKey).mutate(undefined, {
+          onError: (e) => note(campaignErrorText(e)),
           onSuccess: () => { setServerError(null); setCampaignOpen(false) },
-        })}
+        }) }}
         onTestSend={(input, attemptKey, note) => actions.addCampaign(input, attemptKey).mutate(undefined, {
           onError: (e) => note(campaignErrorText(e)),
           onSuccess: () => note('Test campaign sent to the test recipient.'),
