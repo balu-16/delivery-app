@@ -135,13 +135,18 @@ export class OrderTrackingView {
   @ApiProperty({
     nullable: true,
     type: 'object',
+    required: ['lat', 'lng'],
     properties: { lat: { type: 'number' }, lng: { type: 'number' } },
   })
   destination!: { lat: number; lng: number } | null;
   @ApiProperty({
     nullable: true,
     type: 'array',
-    items: { type: 'object', properties: { lat: { type: 'number' }, lng: { type: 'number' } } },
+    items: {
+      type: 'object',
+      required: ['lat', 'lng'],
+      properties: { lat: { type: 'number' }, lng: { type: 'number' } },
+    },
   })
   route!: { lat: number; lng: number }[] | null;
   @ApiProperty({ type: EtaRangeView, nullable: true }) eta!: EtaRangeView | null;

@@ -6,7 +6,8 @@ node_modules/
 dist/
 coverage/
 artifacts/
-openapi/
+# server/openapi/*.json are tracked API contracts: customer codegen and
+# the CI drift checks depend on the committed documents (WB3).
 .local/
 *.log
 
