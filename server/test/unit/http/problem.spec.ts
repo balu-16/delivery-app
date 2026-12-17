@@ -1,6 +1,6 @@
 import { HttpException } from '@nestjs/common';
 import { firstValueFrom, throwError } from 'rxjs';
-import { DOMAIN_ERROR_STATUS } from '../../../src/common/http/problem-codes.js';
+import { DOMAIN_ERROR_STATUS, PROBLEM_CODES } from '../../../src/common/http/problem-codes.js';
 import { createProblem } from '../../../src/common/http/problem.filter.js';
 import { DomainErrorInterceptor } from '../../../src/surfaces/domain-errors.js';
 
@@ -25,6 +25,20 @@ test('every translated domain error retains its safe code in the HTTP problem', 
     expect(
       createProblem(status, 'trace', (response.getResponse() as { code: string }).code).code,
     ).toBe(code);
+  }
+});
+
+test('WA1: every single-status declared code has a domain status entry', () => {
+  const declared = new Map<string, Set<number>>();
+  for (const [status, codes] of Object.entries(PROBLEM_CODES)) {
+    for (const code of codes) {
+      if (!declared.has(code)) declared.set(code, new Set());
+      declared.get(code)!.add(Number(status));
+    }
+  }
+  for (const [code, statuses] of declared) {
+    if (statuses.size !== 1) continue;
+    expect(DOMAIN_ERROR_STATUS[code]).toBe([...statuses][0]);
   }
 });
 
