@@ -132,6 +132,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/customer/agent/transcribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["customerAgentTranscribe"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/customer/agent/threads/current": {
         parameters: {
             query?: never;
@@ -1622,6 +1638,12 @@ export interface components {
             disclosureVersion: string;
             supportedLocales: ("en" | "hi" | "te")[];
         };
+        TranscribeDto: {
+            audioBase64: string;
+        };
+        TranscribeViewDto: {
+            text: string;
+        };
         LocaleQuery: {
             /** @enum {string} */
             locale?: "en" | "hi" | "te";
@@ -2136,8 +2158,14 @@ export interface components {
             taskStatus: string;
             attemptNo: number;
             riderLocation: components["schemas"]["RiderLocationSnapshotView"] | null;
-            destination: components["schemas"]["PointView"] | null;
-            route: components["schemas"]["PointView"][] | null;
+            destination?: {
+                lat: number;
+                lng: number;
+            } | null;
+            route: {
+                lat: number;
+                lng: number;
+            }[] | null;
             eta: components["schemas"]["EtaRangeView"] | null;
         };
         DeliveryCodeView: {
@@ -2290,7 +2318,7 @@ export interface components {
             /** @enum {integer} */
             status: 400;
             /** @enum {string} */
-            code: "BAD_REQUEST" | "BATCH_REQUIRED" | "BATCH_TOO_LARGE" | "COUPON_INVALID" | "DELIVERY_CODE_INVALID" | "DELIVERY_PROOF_REQUIRED" | "IDEMPOTENCY_KEY_REQUIRED" | "IMPORT_TOO_MANY_ROWS" | "INVALID_ADDRESS" | "INVALID_APPLICATION_FILTER" | "INVALID_APPROVAL" | "INVALID_ATTEMPT" | "INVALID_BATCH" | "INVALID_BATCH_SIZE" | "INVALID_BOOTSTRAP_IDENTITY" | "INVALID_CATALOG" | "INVALID_CHALLENGE" | "INVALID_CONFIG_KEY" | "INVALID_CONFIG_VALUE" | "INVALID_CONSENT_VERSION" | "INVALID_CONTACT_PHONE" | "INVALID_COORDINATES" | "INVALID_COUPON_CODE" | "INVALID_CSV" | "INVALID_CURSOR" | "INVALID_CUTOFF" | "INVALID_DATE" | "INVALID_DATE_RANGE" | "INVALID_DECISION" | "INVALID_DEDUPE_INPUT" | "INVALID_DELIVERY_DATE" | "INVALID_DOCUMENT" | "INVALID_EMAIL" | "INVALID_FLAG" | "INVALID_FREQUENCY" | "INVALID_GST" | "INVALID_HOURS" | "INVALID_IDEMPOTENCY_KEY" | "INVALID_INPUT" | "INVALID_INSTANT" | "INVALID_MEDIA" | "INVALID_MONEY" | "INVALID_PAGE" | "INVALID_PAUSE" | "INVALID_PAUSE_REASON" | "INVALID_PINCODE" | "INVALID_PRICE" | "INVALID_PRICE_TIME" | "INVALID_PROFILE" | "INVALID_QUANTITY" | "INVALID_QUEUE_CONCERN" | "INVALID_QUIET_WINDOW" | "INVALID_QUOTE_REQUEST" | "INVALID_REASON" | "INVALID_REFERRAL_CODE" | "INVALID_REPLAY" | "INVALID_REPORT_FILTER" | "INVALID_REPORT_KIND" | "INVALID_REPORT_REQUEST" | "INVALID_RESET" | "INVALID_RIDER_PROFILE" | "INVALID_SEARCH" | "INVALID_SEARCH_QUERY" | "INVALID_SHORT_REASON" | "INVALID_SLOT" | "INVALID_SLOT_TIMING" | "INVALID_TARGET_TIME" | "INVALID_TIMESTAMP" | "INVALID_VERSION" | "INVALID_WORKFORCE_INPUT" | "INVALID_ZONE" | "INVALID_ZONE_GEOMETRY" | "MATRIX_BUDGET_EXCEEDED" | "MAX_ORDER_EXCEEDED" | "MIN_ORDER_NOT_MET" | "PAYMENT_SIGNATURE_INVALID" | "RATING_TARGET_INVALID" | "REFERRAL_SIGNUP_ONLY" | "REVIEW_REASON_REQUIRED" | "ROLE_NOT_MANAGED" | "ZONE_OUTSIDE_BOUNDS_OR_AREA";
+            code: "BAD_REQUEST" | "BATCH_REQUIRED" | "BATCH_TOO_LARGE" | "COUPON_INVALID" | "DELIVERY_CODE_INVALID" | "DELIVERY_PROOF_REQUIRED" | "IDEMPOTENCY_KEY_REQUIRED" | "IMPORT_TOO_MANY_ROWS" | "INVALID_ADDRESS" | "INVALID_APPLICATION_FILTER" | "INVALID_APPROVAL" | "INVALID_ATTEMPT" | "INVALID_BATCH" | "INVALID_BATCH_SIZE" | "INVALID_BOOTSTRAP_IDENTITY" | "INVALID_CATALOG" | "INVALID_CHALLENGE" | "INVALID_CONFIG_KEY" | "INVALID_CONFIG_VALUE" | "INVALID_CONSENT_VERSION" | "INVALID_CONTACT_PHONE" | "INVALID_COORDINATES" | "INVALID_COUPON_CODE" | "INVALID_CSV" | "INVALID_CURSOR" | "INVALID_CUTOFF" | "INVALID_DATE" | "INVALID_DATE_RANGE" | "INVALID_DECISION" | "INVALID_DEDUPE_INPUT" | "INVALID_DELIVERY_DATE" | "INVALID_DOCUMENT" | "INVALID_EMAIL" | "INVALID_FLAG" | "INVALID_FREQUENCY" | "INVALID_GST" | "INVALID_HOURS" | "INVALID_IDEMPOTENCY_KEY" | "INVALID_INPUT" | "INVALID_INSTANT" | "INVALID_MEDIA" | "INVALID_MONEY" | "INVALID_PAGE" | "INVALID_PAUSE" | "INVALID_PAUSE_REASON" | "INVALID_PINCODE" | "INVALID_PRICE" | "INVALID_PRICE_TIME" | "INVALID_PROFILE" | "INVALID_QUANTITY" | "INVALID_QUEUE_CONCERN" | "INVALID_QUIET_WINDOW" | "INVALID_QUOTE_REQUEST" | "INVALID_REASON" | "INVALID_REFERRAL_CODE" | "INVALID_REPLAY" | "INVALID_REPORT_FILTER" | "INVALID_REPORT_KIND" | "INVALID_REPORT_REQUEST" | "INVALID_RESET" | "INVALID_RIDER_PROFILE" | "INVALID_SEARCH" | "INVALID_SEARCH_QUERY" | "INVALID_SHORT_REASON" | "INVALID_SLOT" | "INVALID_SLOT_TIMING" | "INVALID_TARGET_TIME" | "INVALID_TIMESTAMP" | "INVALID_VERSION" | "INVALID_WORKFORCE_INPUT" | "INVALID_ZONE" | "INVALID_ZONE_GEOMETRY" | "MATRIX_BUDGET_EXCEEDED" | "MAX_ORDER_EXCEEDED" | "MIN_ORDER_NOT_MET" | "PAYMENT_SIGNATURE_INVALID" | "RATING_TARGET_INVALID" | "REFERRAL_SIGNUP_ONLY" | "REVIEW_REASON_REQUIRED" | "ROLE_NOT_MANAGED" | "STT_INVALID_AUDIO" | "ZONE_OUTSIDE_BOUNDS_OR_AREA";
             detail: string;
             traceId: string;
         };
@@ -2312,7 +2340,7 @@ export interface components {
             /** @enum {integer} */
             status: 403;
             /** @enum {string} */
-            code: "ACCOUNT_DISABLED" | "CONFLICTING_CREDENTIALS" | "CONSENT_REQUIRED" | "CSRF_TOKEN_INVALID" | "EMAIL_NOT_VERIFIED" | "FORBIDDEN" | "INVENTORY_APPROVAL_ADMIN_ONLY" | "PROFILE_NOT_INITIALIZED" | "RIDER_NOT_APPROVED" | "ROLE_CONFLICT" | "STORE_PAUSE_NOT_ALLOWED" | "STORE_RESUME_NOT_MANAGER_OWNED";
+            code: "ACCOUNT_DISABLED" | "CONSENT_REQUIRED" | "CSRF_TOKEN_INVALID" | "EMAIL_NOT_VERIFIED" | "FORBIDDEN" | "INVENTORY_APPROVAL_ADMIN_ONLY" | "PROFILE_NOT_INITIALIZED" | "RIDER_NOT_APPROVED" | "ROLE_CONFLICT" | "STORE_PAUSE_NOT_ALLOWED" | "STORE_RESUME_NOT_MANAGER_OWNED";
             detail: string;
             traceId: string;
         };
@@ -2389,7 +2417,7 @@ export interface components {
             /** @enum {integer} */
             status: 502;
             /** @enum {string} */
-            code: "BAD_GATEWAY" | "ExternalServiceRejected";
+            code: "BAD_GATEWAY" | "ExternalServiceRejected" | "STT_UPSTREAM_FAILED";
             detail: string;
             traceId: string;
         };
@@ -2400,7 +2428,7 @@ export interface components {
             /** @enum {integer} */
             status: 503;
             /** @enum {string} */
-            code: "AGENT_NOT_CONFIGURED" | "AGENT_WORKER_UNAVAILABLE" | "DISPATCH_DEPENDENCY_UNAVAILABLE" | "ExternalServiceTimeout" | "ExternalServiceUnavailable" | "FEATURE_DISABLED" | "FULFILLMENT_DEPENDENCY_UNAVAILABLE" | "GATEWAY_OUTCOME_UNKNOWN" | "QUEUE_UNAVAILABLE" | "REFERRALS_UNAVAILABLE" | "SERVICE_UNAVAILABLE";
+            code: "AGENT_NOT_CONFIGURED" | "AGENT_WORKER_UNAVAILABLE" | "DISPATCH_DEPENDENCY_UNAVAILABLE" | "ExternalServiceTimeout" | "ExternalServiceUnavailable" | "FEATURE_DISABLED" | "FULFILLMENT_DEPENDENCY_UNAVAILABLE" | "GATEWAY_OUTCOME_UNKNOWN" | "QUEUE_UNAVAILABLE" | "REFERRALS_UNAVAILABLE" | "SERVICE_UNAVAILABLE" | "STT_NOT_CONFIGURED";
             detail: string;
             traceId: string;
         };
@@ -3842,6 +3870,137 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentConfigDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem401"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem413"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem415"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem429"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem502"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem504"];
+                };
+            };
+        };
+    };
+    customerAgentTranscribe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranscribeDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscribeViewDto"];
                 };
             };
             /** @description Bad Request */
