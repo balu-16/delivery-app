@@ -59,7 +59,7 @@ export function cartChoiceVariants(card: AgentCard): CartChoiceVariant[] {
   const push = (raw: unknown) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
     const item = raw as Record<string, unknown>;
-    if (text(item.availability).toUpperCase() === 'OUT_OF_STOCK') return;
+    if (['OUT_OF_STOCK', 'UNAVAILABLE'].includes(text(item.availability).toUpperCase())) return;
     const id = variantId(item);
     const label = variantLabel(item);
     if (!id || !label) return;

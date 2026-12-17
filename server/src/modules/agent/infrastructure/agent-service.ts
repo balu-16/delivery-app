@@ -81,6 +81,10 @@ export class CustomerAgentService implements AgentOperations {
       reason === undefined ? undefined : sanitizeAgentText(reason, 500),
     );
   }
+  async transcribe(userId: string, audioBase64: string): Promise<{ text: string }> {
+    await this.authorize(userId);
+    return this.runtime.transcribe(userId, audioBase64);
+  }
   async run(
     input: {
       userId: string;

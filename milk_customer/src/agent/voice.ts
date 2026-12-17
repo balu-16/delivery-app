@@ -21,10 +21,76 @@ export interface VoiceControllerDeps {
   maxNoSpeechRestarts?: number;
   greeting?: string | (() => string);
   wakeWords?: string[];
+  /** VX7: rotating spoken fillers while the agent thinks (no dead silence). */
+  thinkingFillers?: string[] | (() => string[]);
 }
 
-export const DEFAULT_WAKE_WORDS = ['milo', 'మిలో', 'मिलो'];
+export const DEFAULT_WAKE_WORDS = ['milo', 'mallow', 'milow', 'mylo', 'mellow', 'meelo', 'millo', 'melow', 'మిలో', 'మైలో', 'मिलो', 'माइलो'];
+/** VX8-3: bias strings fed to the recognizer (Android EXTRA_BIASING_STRINGS /
+ *  iOS contextualStrings) so "Milo" is preferred in every app locale. */
+export const WAKE_BIAS_STRINGS = ['Hey Milo', 'Milo', 'Hey Mylo', 'Mylo', 'Hey Mallow', 'Mallow', 'मिलो', 'हे मिलो', 'మిలో', 'హే మిలో'];
 const DEFAULT_MAX_NO_SPEECH_RESTARTS = 5;
+/** VX8-3: RMS/volume instrumentation bounds (volumechange value range). */
+export const LEVEL_MIN = -2;
+export const LEVEL_MAX = 10;
+
+const VOWELS = new Set([...'aeiouy']);
+function collapseDoubles(token: string): string {
+  return [...token].filter((ch, i, arr) => ch !== arr[i - 1]).join('');
+}
+export function editDistance(a: string, b: string): number {
+  const left = [...a];
+  const right = [...b];
+  let prev = Array.from({ length: right.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= left.length; i += 1) {
+    const cur = [i];
+    for (let j = 1; j <= right.length; j += 1) {
+      cur[j] = Math.min(
+        prev[j]! + 1,
+        cur[j - 1]! + 1,
+        prev[j - 1]! + (left[i - 1] === right[j - 1] ? 0 : 1),
+      );
+    }
+    prev = cur;
+  }
+  return prev[right.length]!;
+}
+/**
+ * VX8-3 fuzzy wake token: recognizer mishearings of "Milo" are near-misses —
+ * a doubled letter (millo), a vowel swap (melo/molo), a dropped/added vowel
+ * or w/h (milow/mylo, already aliased). One edit is accepted only when the
+ * edit touches a vowel or w/h (or the token is non-Latin script, where a
+ * single vowel-sign edit is the typical mishearing) — so a consonant swap
+ * like "milk" (the app's commonest word) or "pile" can never false-wake.
+ */
+export function isFuzzyWakeToken(token: string, wakeToken: string): boolean {
+  if (token === wakeToken) return true;
+  const t = collapseDoubles(token);
+  const w = collapseDoubles(wakeToken);
+  if (t === w) return true;
+  if ([...w].length < 4) return false;
+  if (editDistance(t, w) !== 1) return false;
+  const latin = /^[0-9a-z]+$/i.test(t) && /^[0-9a-z]+$/i.test(w);
+  if (!latin) return true;
+  // Find the single edit: substitution (both vowels, or w/h involved) or
+  // insertion/deletion of a vowel/w/h character.
+  const tl = [...t];
+  const wl = [...w];
+  if (tl.length === wl.length) {
+    const at = tl.findIndex((ch, i) => ch !== wl[i]);
+    if (at === -1) return false;
+    const a = tl[at];
+    const b = wl[at];
+    // VX8 audit: substitutions must be vowel<->vowel only. Allowing w/h
+    // substitutions made "hello" fuzzy-match "meelo" — waking on hello.
+    return VOWELS.has(a) && VOWELS.has(b);
+  }
+  const [shorter, longer] = tl.length < wl.length ? [tl, wl] : [wl, tl];
+  let i = 0;
+  while (i < shorter.length && shorter[i] === longer[i]) i += 1;
+  const extra = longer[i];
+  return extra !== undefined && (VOWELS.has(extra) || extra === 'w' || extra === 'h');
+}
 
 export function speechLocaleFor(locale: AgentLocale): string {
   if (locale === 'hi') return 'hi-IN';
@@ -32,16 +98,47 @@ export function speechLocaleFor(locale: AgentLocale): string {
   return 'en-IN';
 }
 
+/** VX7-C: make model text speakable — strip markdown/table/list markup,
+ *  emoji and symbols, and phrase currency as words ("45 rupees").
+ *  Applied to completed sentences only (never raw stream deltas). */
+export function sanitizeSpeakable(text: string): string {
+  let out = text;
+  out = out.replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, '');
+  out = out.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+  out = out.replace(/(\*\*|__)(.*?)\1/g, '$2').replace(/[*_`#]/g, '');
+  out = out.replace(/^\s*(?:[-*•]|\d+[.)])\s+/gm, '');
+  out = out.replace(/\s*\|\s*/g, ', ');  out = out.replace(/×/g, ' x ');
+  out = out.replace(/(?:₹|Rs\.?)\s*(\d[\d,]*)(?:\.(\d{1,2}))?/gi, (_m, whole: string, frac?: string) => {
+    const rupees = whole.replace(/,/g, '');
+    const paise = frac ? Number(frac.padEnd(2, '0')) : 0;
+    return paise > 0 ? `${rupees} rupees ${paise} paise` : `${rupees} rupees`;
+  });
+  out = out.replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF]/gu, '');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 export function splitSpeakable(text: string, remainder = ''): { sentences: string[]; remainder: string } {
   const full = remainder + text;
   const sentences: string[] = [];
-  let consumed = 0;
-  for (const match of full.matchAll(/[^.!?।\n]+[.!?।]/g)) {
-    const sentence = match[0].trim();
+  let start = 0;
+  for (let i = 0; i < full.length; i += 1) {
+    const ch = full[i];
+    // VX7-C: a newline ends a speakable unit even without punctuation
+    // (multi-line lists previously became one unpunctuated tail blob).
+    if (ch === '\n') {
+      const sentence = sanitizeSpeakable(full.slice(start, i));
+      if (sentence) sentences.push(sentence);
+      start = i + 1;
+      continue;
+    }
+    if (ch !== '.' && ch !== '!' && ch !== '?' && ch !== '।') continue;
+    // VX7-C: never split a decimal like 45.50.
+    if (ch === '.' && /\d/.test(full[i - 1] ?? '') && /\d/.test(full[i + 1] ?? '')) continue;
+    const sentence = sanitizeSpeakable(full.slice(start, i + 1));
     if (sentence) sentences.push(sentence);
-    consumed = (match.index ?? 0) + match[0].length;
+    start = i + 1;
   }
-  return { sentences, remainder: full.slice(consumed) };
+  return { sentences, remainder: full.slice(start) };
 }
 
 function normalizeTokens(text: string): string[] {
@@ -54,23 +151,49 @@ function normalizeTokens(text: string): string[] {
 
 export function detectWake(text: string, wakeWords: string[] = DEFAULT_WAKE_WORDS): { wake: boolean; remainder: string } {
   const tokens = normalizeTokens(text);
-  let bestIndex = -1;
-  let bestLength = 0;
-  for (const word of wakeWords) {
-    const wordTokens = normalizeTokens(word);
-    if (!wordTokens.length) continue;
-    for (let i = 0; i + wordTokens.length <= tokens.length; i += 1) {
-      if (wordTokens.every((token, offset) => tokens[i + offset] === token)) {
-        if (bestIndex === -1 || i < bestIndex || (i === bestIndex && wordTokens.length > bestLength)) {
-          bestIndex = i;
-          bestLength = wordTokens.length;
+  // VX8-3: exact pass first (aliases included) so a real "Milo" anywhere
+  // wins its true position; fuzzy pass second for recognizer near-misses,
+  // bounded to early/short utterances so mid-sentence lookalikes in
+  // continuous standby chatter cannot false-wake. The fuzzy pass also
+  // tries joined adjacent pairs ("my low" -> "mylo", "hey milo" split
+  // as "hey my lo" -> "mylo" at the pair).
+  for (const fuzzy of [false, true]) {
+    let bestIndex = -1;
+    let bestLength = 0;
+    const consider = (index: number, length: number) => {
+      if (bestIndex === -1 || index < bestIndex || (index === bestIndex && length > bestLength)) {
+        bestIndex = index;
+        bestLength = length;
+      }
+    };
+    for (const word of wakeWords) {
+      const wordTokens = normalizeTokens(word);
+      if (!wordTokens.length) continue;
+      for (let i = 0; i + wordTokens.length <= tokens.length; i += 1) {
+        if (fuzzy && i > 3 && tokens.length > 4) continue;
+        const hit = wordTokens.every((token, offset) => fuzzy
+          ? isFuzzyWakeToken(tokens[i + offset], token)
+          : tokens[i + offset] === token);
+        if (hit) consider(i, wordTokens.length);
+      }
+      if (fuzzy && wordTokens.length === 1) {
+        // Joined pairs ("my low" -> "mylow" ~ "mylo") match fuzzily but
+        // only in very short utterances, or right after a leading
+        // hey/he/ok in a short command — ordinary phrases like
+        // "my low fat milk" or "the my low fat milk" must not wake.
+        for (let i = 0; i + 1 < tokens.length; i += 1) {
+          if (!isFuzzyWakeToken(tokens[i] + tokens[i + 1], wordTokens[0])) continue;
+          const heyLike =
+            i === 1 && tokens.length <= 5 && ['hey', 'he', 'ok'].includes(tokens[0]!);
+          if (tokens.length <= 3 || heyLike) consider(i, 2);
         }
-        break;
       }
     }
+    if (bestIndex !== -1) {
+      return { wake: true, remainder: tokens.slice(bestIndex + bestLength).join(' ') };
+    }
   }
-  if (bestIndex === -1) return { wake: false, remainder: tokens.join(' ') };
-  return { wake: true, remainder: tokens.slice(bestIndex + bestLength).join(' ') };
+  return { wake: false, remainder: tokens.join(' ') };
 }
 
 export const DEFAULT_MILO_GREETING = 'Hey {name}, how are you? What can I do for you today?';
@@ -125,7 +248,7 @@ export function orbVisualFor(state: VoiceState): OrbVisual {
     case 'error':
       return { risen: true, dimmed: true, orbitDurationMs: null, pulseDurationMs: null, breatheDurationMs: null, breatheScale: 1 };
     case 'standby':
-      return { risen: false, dimmed: false, orbitDurationMs: null, pulseDurationMs: null, breatheDurationMs: 2200, breatheScale: 1.06 };
+      return { risen: false, dimmed: true, orbitDurationMs: null, pulseDurationMs: null, breatheDurationMs: null, breatheScale: 1 };
     default:
       return { risen: false, dimmed: true, orbitDurationMs: null, pulseDurationMs: null, breatheDurationMs: null, breatheScale: 1 };
   }
@@ -160,6 +283,34 @@ export class VoiceConversationController {
   private turnCompleteFlag = false;
   private greetingPendingText: string | null = null;
   private noSpeechRestarts = 0;
+  private greetingTimer: ReturnType<typeof setTimeout> | null = null;
+  private speakTimer: ReturnType<typeof setTimeout> | null = null;
+  private errorTimer: ReturnType<typeof setTimeout> | null = null;
+  private errorRestarts = 0;
+  /** VX8-3 audit fix: timestamps of recent fast restarts (5s window) so an
+   *  instantly-failing recognizer cannot spin the 0ms path forever — past
+   *  the cap the normal backoff takes over. Deliberately NOT reset on
+   *  start-ack: ack-then-instant-error cycles must still accumulate. */
+  private fastRestartStreak: number[] = [];
+  private lastInterim = '';
+  // VX7: standby wake reliability — start-ack tracking, single-flight
+  // restart coalescing (Kotlin emits error+end pairs per session death),
+  // interim salvage, and a standby watchdog against silently-skipped starts.
+  private sessionLive = false;
+  private restartPending = false;
+  private interimWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private standbyWatchdog: ReturnType<typeof setInterval> | null = null;
+  private lastInterimAlternatives: string[] = [];
+  private thinkingFillerTimer: ReturnType<typeof setTimeout> | null = null;
+  private thinkingFillerIndex = 0;
+  private readonly diagnosticsLog: string[] = [];
+  private readonly diagnosticsStartedAt = Date.now();
+  // VX8-3: input-level (RMS/volumechange) instrumentation for on-device
+  // "mic hears nothing" diagnosis — last/peak level + sample count.
+  private lastLevel: number | null = null;
+  private peakLevel: number | null = null;
+  private levelSamples = 0;
+  private returnToListeningAfterSpeak = false;
 
   constructor(private readonly deps: VoiceControllerDeps) {
     this.lang = speechLocaleFor(deps.locale);
@@ -180,17 +331,165 @@ export class VoiceConversationController {
   startStandby(): void {
     if (this.activeFlag) return;
     this.activeFlag = true;
+    this.noSpeechRestarts = 0;
+    this.errorRestarts = 0;
+    this.lastInterim = '';
+    this.lastInterimAlternatives = [];
     this.setState('standby');
+    this.startRecognizerNow();
+    this.startStandbyWatchdog();
+  }
+
+  /** VX7: native start acknowledgement — the session is really live.
+   *  Resets the transient-error budget (activity proves health). */
+  handleRecognizerStarted(): void {
+    this.sessionLive = true;
+    this.restartPending = false;
+    this.errorRestarts = 0;
+    if (this.errorTimer) { clearTimeout(this.errorTimer); this.errorTimer = null; }
+    this.diag('ack');
+  }
+
+  /** VX7: compact on-device voice event log for support screenshots.
+   *  VX8-3: suffix carries the RMS level summary (last/peak) so a silent
+   *  mic is distinguishable from a dead recognizer in one screenshot. */
+  getDiagnostics(): string {
+    const base = this.diagnosticsLog.slice(-8).join(' · ');
+    const rms = this.levelSamples > 0 && this.lastLevel !== null && this.peakLevel !== null
+      ? `rms:${this.lastLevel.toFixed(1)} pk:${this.peakLevel.toFixed(1)} n:${this.levelSamples}`
+      : 'rms:--';
+    return base ? `${base} · ${rms}` : rms;
+  }
+
+  /** VX8-3: raw level stats for overlays/tests (nulls before any sample). */
+  getLevelStats(): { last: number | null; peak: number | null; samples: number } {
+    return { last: this.lastLevel, peak: this.peakLevel, samples: this.levelSamples };
+  }
+
+  /** VX8-3: volumechange sample from the native port (nominal range
+   *  LEVEL_MIN..LEVEL_MAX; below 0 is inaudible). Throttled diag logging
+   *  (first sample + every 25th ≈ every 2.5s at 100ms cadence). */
+  handleVolumeLevel(value: number): void {
+    if (!this.activeFlag || !Number.isFinite(value)) return;
+    const clamped = Math.max(LEVEL_MIN, Math.min(LEVEL_MAX, value));
+    this.lastLevel = clamped;
+    this.peakLevel = this.peakLevel === null ? clamped : Math.max(this.peakLevel, clamped);
+    this.levelSamples += 1;
+    if (this.levelSamples === 1 || this.levelSamples % 25 === 0) this.diag(`rms:${clamped.toFixed(1)}`);
+  }
+
+  private diag(event: string): void {
+    const secs = Math.max(0, Math.round((Date.now() - this.diagnosticsStartedAt) / 1000));
+    this.diagnosticsLog.push(`${secs}s ${event}`);
+    if (this.diagnosticsLog.length > 24) this.diagnosticsLog.splice(0, this.diagnosticsLog.length - 24);
+  }
+
+  private startRecognizerNow(): void {
+    if (!this.activeFlag) return;
+    this.sessionLive = false;
+    // VX8-3: peak is per-session so the overlay shows this session's level.
+    this.peakLevel = null;
+    this.diag('start');
     this.deps.recognizer.start(this.lang);
+  }
+
+  private startStandbyWatchdog(): void {
+    if (this.standbyWatchdog) clearInterval(this.standbyWatchdog);
+    this.standbyWatchdog = setInterval(() => {
+      // VX7/VX8-3: a silently-skipped native start (generation-superseded
+      // post) leaves standby believing the mic is live. Reconcile every
+      // 1500ms (was 4s — too slow to notice a dead wake listener).
+      if (this.activeFlag && this.currentState === 'standby' && !this.sessionLive && !this.restartPending) {
+        this.diag('watchdog-restart');
+        this.startRecognizerNow();
+      }
+    }, 1500);
+    // VX7: unref where supported (node/jest) so an abandoned controller
+    // never keeps the host process alive; RN timer ids have no unref.
+    (this.standbyWatchdog as unknown as { unref?: () => void }).unref?.();
+  }
+
+  private clearInterimWakeTimer(): void {
+    if (this.interimWakeTimer) { clearTimeout(this.interimWakeTimer); this.interimWakeTimer = null; }
+  }
+
+  private resolveThinkingFillers(): string[] {
+    const fillers = this.deps.thinkingFillers;
+    if (!fillers) return [];
+    const list = typeof fillers === 'function' ? fillers() : fillers;
+    return list.filter(item => item?.trim());
+  }
+
+  private armThinkingFiller(): void {
+    this.clearThinkingFiller();
+    if (!this.resolveThinkingFillers().length) return;
+    this.thinkingFillerTimer = setTimeout(() => {
+      this.thinkingFillerTimer = null;
+      if (!this.activeFlag || this.currentState !== 'thinking' || this.speakingCurrent || this.queue.length) return;
+      const list = this.resolveThinkingFillers();
+      if (!list.length) return;
+      const phrase = list[this.thinkingFillerIndex++ % list.length];
+      this.diag('filler');
+      this.queue.push(sanitizeSpeakable(phrase));
+      this.pump();
+    }, 1200);
+  }
+
+  private clearThinkingFiller(): void {
+    if (this.thinkingFillerTimer) { clearTimeout(this.thinkingFillerTimer); this.thinkingFillerTimer = null; }
+  }
+
+  private armInterimWakeTimer(): void {
+    this.clearInterimWakeTimer();
+    this.interimWakeTimer = setTimeout(() => {
+      this.interimWakeTimer = null;
+      if (!this.activeFlag || this.currentState !== 'standby') return;
+      // VX7: stable interim wake phrase (no newer interim for 900ms) —
+      // wake when the device never finalizes short utterances.
+      if (this.tryWakeFromCandidates([this.lastInterim, ...this.lastInterimAlternatives], 'interim-stable')) {
+        return;
+      }
+    }, 900);
+  }
+
+  private tryWakeFromCandidates(candidates: string[], via: string): boolean {
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      const { wake, remainder } = detectWake(candidate, this.wakeWords);
+      if (wake) {
+        this.clearInterimWakeTimer();
+        this.diag(`wake:${via}`);
+        this.beginGreeting(remainder);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * VX4/VX5: begin a conversation in place from idle/standby — greeting is
+   * spoken but never blocks: pending text dispatches (or listening starts)
+   * on greeting completion OR a 2.5s watchdog, whichever comes first.
+   */
+  beginConversation(pendingText = ''): void {
+    if (this.currentState !== 'idle' && this.currentState !== 'standby') return;
+    this.activeFlag = true;
+    this.beginGreeting(pendingText);
   }
 
   wake(): void {
     if (this.currentState !== 'standby') return;
-    this.beginGreeting('');
+    this.beginConversation('');
   }
 
   stop(): void {
     this.speakToken += 1;
+    this.clearVoiceTimers();
+    this.returnToListeningAfterSpeak = false;
+    this.errorRestarts = 0;
+    this.lastInterim = '';
+    this.lastInterimAlternatives = [];
+    this.sessionLive = false;
     this.activeFlag = false;
     this.queue = [];
     this.buffer = '';
@@ -202,20 +501,45 @@ export class VoiceConversationController {
     this.setState('idle');
   }
 
-  handleResult(text: string, isFinal: boolean): void {
+  handleResult(text: string, isFinal: boolean, alternatives?: string[]): void {
     if (!this.activeFlag) return;
+    this.sessionLive = true;
     if (this.currentState === 'standby') {
-      const { wake, remainder } = detectWake(text, this.wakeWords);
-      if (wake) this.beginGreeting(remainder);
+      // VX7: interims are KEPT (short wake phrases often arrive interim-only
+      // on real devices) and wake is checked across ALL recognition
+      // alternatives — results[0] frequently ranks "mallow" above "Milo".
+      this.errorRestarts = 0;
+      if (!isFinal) {
+        this.lastInterim = text;
+        this.lastInterimAlternatives = alternatives ?? [];
+        // VX8-3: wake on EVERY interim (all alternatives) — devices often
+        // never finalize short wake phrases, and waiting for a stable
+        // interim or a final missed wakes outright. The stable-interim
+        // timer stays as a salvage path for alternatives-only hits.
+        if (this.tryWakeFromCandidates([text, ...(alternatives ?? [])], 'interim')) return;
+        this.armInterimWakeTimer();
+        return;
+      }
+      this.clearInterimWakeTimer();
+      if (this.tryWakeFromCandidates([text, ...(alternatives ?? [])], 'final')) return;
+      this.lastInterim = '';
+      this.lastInterimAlternatives = [];
       return;
     }
     if (this.currentState !== 'listening') return;
     if (!isFinal) {
+      this.lastInterim = text;
+      this.errorRestarts = 0;
       this.deps.onState?.('listening', text);
       return;
     }
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      // Empty final: the session may have ended without an end event —
+      // restart instead of breathing "listening" with a dead mic.
+      this.startRecognizerNow();
+      return;
+    }
     this.dispatchUserText(trimmed);
   }
 
@@ -224,17 +548,26 @@ export class VoiceConversationController {
     if (this.currentState !== 'thinking' && this.currentState !== 'speaking') return;
     const { sentences, remainder } = splitSpeakable(text, this.buffer);
     this.buffer = remainder;
-    this.queue.push(...sentences);
+    if (sentences.length) {
+      this.clearThinkingFiller();
+      this.queue.push(...sentences);
+    } else if (this.currentState === 'thinking' && !this.speakingCurrent && !this.queue.length) {
+      // Partial delta queued nothing speakable: keep the silence covered
+      // by re-arming the filler instead of disarming it permanently.
+      this.armThinkingFiller();
+    }
     this.pump();
   }
 
   handleAgentTurnComplete(): void {
     if (!this.activeFlag) return;
     if (this.currentState !== 'thinking' && this.currentState !== 'speaking' && this.currentState !== 'waking') return;
+    this.clearThinkingFiller();
     this.turnCompleteFlag = true;
     const tail = this.buffer.trim();
     this.buffer = '';
-    if (tail && this.currentState !== 'waking') this.queue.push(tail);
+    const spokenTail = sanitizeSpeakable(tail);
+    if (spokenTail && this.currentState !== 'waking') this.queue.push(spokenTail);
     if (!this.speakingCurrent && this.queue.length) this.pump();
     else if (!this.speakingCurrent && !this.queue.length) this.enterListening();
   }
@@ -248,28 +581,104 @@ export class VoiceConversationController {
     this.greetingPendingText = null;
     this.speakingCurrent = false;
     this.speakToken += 1;
+    this.clearVoiceTimers();
+    this.returnToListeningAfterSpeak = false;
     this.deps.speaker.stop();
     this.enterListening();
   }
 
   handleRecognizerEnd(): void {
     if (!this.activeFlag) return;
+    this.sessionLive = false;
+    this.diag('end');
     if (this.currentState === 'standby') {
-      this.deps.recognizer.start(this.lang);
+      // VX7: salvage a wake phrase that only ever arrived as interim
+      // (short utterances often end via nomatch/no-speech with no final).
+      if (this.tryWakeFromCandidates([this.lastInterim, ...this.lastInterimAlternatives], 'salvage')) return;
+      this.lastInterim = '';
+      this.lastInterimAlternatives = [];
+      // Single-flight: an error backoff restart is already scheduled —
+      // the Kotlin error+end pair must not double-start (destroying the
+      // pending session) or defeat the backoff.
+      if (this.restartPending) return;
+      this.startRecognizerNow();
       return;
     }
     if (this.currentState !== 'listening') return;
+    // VX4: session ended with un-finalized interim speech — dispatch it
+    // instead of discarding what the user just said.
+    const interim = this.lastInterim.trim();
+    this.lastInterim = '';
+    this.lastInterimAlternatives = [];
+    if (interim) { this.dispatchUserText(interim); return; }
+    if (this.restartPending) return;
     this.noSpeechRestarts += 1;
     if (this.noSpeechRestarts > this.maxNoSpeechRestarts) {
       this.activeFlag = false;
+      this.clearVoiceTimers();
       this.setState('error');
       return;
     }
-    this.deps.recognizer.start(this.lang);
+    this.startRecognizerNow();
   }
 
-  handleRecognizerError(): void {
+  handleRecognizerError(code?: string): void {
     if (!this.activeFlag) return;
+    // VX4: transient recognizer errors (busy/network/audio service blips)
+    // restart with backoff instead of killing the session forever. Only
+    // permission/language terminal codes — and legacy bare calls with no
+    // code — go to the error state.
+    const terminal = ['not-allowed', 'permission-denied', 'service-not-allowed', 'language-not-supported', 'language-unavailable'].includes(code ?? '');
+    this.sessionLive = false;
+    this.diag(`err:${code ?? 'bare'}`);
+    if (terminal && code) this.diag(`gate:${code}`);
+    // VX8-3: no-speech class errors are the recognizer asking to be
+    // restarted, not failures — restart on the next tick (single-flight
+    // via restartPending) instead of the exponential backoff below, which
+    // left standby/listening deaf for 600ms–5s after every quiet pause.
+    const fastRestart = ['no-speech', 'speech-timeout', 'nomatch'].includes(code ?? '');
+    const nowMs = Date.now();
+    this.fastRestartStreak = this.fastRestartStreak.filter((t) => nowMs - t < 5000);
+    if (fastRestart && !terminal
+      && this.fastRestartStreak.length <= 10
+      && (this.currentState === 'standby' || this.currentState === 'listening')
+      && !this.restartPending) {
+      this.fastRestartStreak.push(nowMs);
+      this.diag(`fast-restart:${code}`);
+      this.restartPending = true;
+      if (this.errorTimer) clearTimeout(this.errorTimer);
+      this.errorTimer = setTimeout(() => {
+        this.errorTimer = null;
+        this.restartPending = false;
+        if (this.activeFlag && (this.currentState === 'standby' || this.currentState === 'listening')) {
+          this.startRecognizerNow();
+        }
+      }, 0);
+      return;
+    }
+    if (fastRestart && this.restartPending) return;
+    if (code !== undefined && !terminal
+      && (this.currentState === 'standby' || this.currentState === 'listening')) {
+      // VX7: transient errors NEVER terminalize standby/listening. Schedule
+      // ONE coalesced backoff restart (the following end event is ignored
+      // via restartPending); after 5 failures the delay stretches to 15s
+      // and the counter resets — quiet standby must survive indefinitely.
+      // Start-ack (handleRecognizerStarted) resets the budget on health.
+      const attempt = this.errorRestarts;
+      const delay = attempt >= 5 ? 15000 : Math.min(600 * 2 ** attempt, 5000);
+      this.errorRestarts = attempt >= 5 ? 0 : attempt + 1;
+      if (this.errorTimer) clearTimeout(this.errorTimer);
+      this.restartPending = true;
+      this.errorTimer = setTimeout(() => {
+        this.errorTimer = null;
+        this.restartPending = false;
+        if (this.activeFlag && (this.currentState === 'standby' || this.currentState === 'listening')) {
+          this.startRecognizerNow();
+        }
+      }, delay);
+      return;
+    }
+    this.clearVoiceTimers();
     this.speakToken += 1;
     this.activeFlag = false;
     this.queue = [];
@@ -279,6 +688,29 @@ export class VoiceConversationController {
     this.setState('error');
   }
 
+  private clearVoiceTimers(): void {
+    if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
+    if (this.speakTimer) { clearTimeout(this.speakTimer); this.speakTimer = null; }
+    if (this.errorTimer) { clearTimeout(this.errorTimer); this.errorTimer = null; }
+    this.clearInterimWakeTimer();
+    this.clearThinkingFiller();
+    if (this.standbyWatchdog) { clearInterval(this.standbyWatchdog); this.standbyWatchdog = null; }
+    this.restartPending = false;
+  }
+
+  /** VX4: speak one sentence now, then return to listening (errors/notices).
+   *  VX6: appends behind already-queued agent sentences — never clobbers
+   *  unspoken reply text (e.g. run.error arriving mid-stream). */
+  say(text: string): void {
+    if (!this.activeFlag || !text.trim()) return;
+    this.deps.recognizer.stop();
+    this.queue = [...this.queue, text.trim()];
+    this.turnCompleteFlag = false;
+    this.returnToListeningAfterSpeak = true;
+    this.setState('speaking');
+    this.pump();
+  }
+
   private setState(state: VoiceState, interim = ''): void {
     this.currentState = state;
     this.deps.onState?.(state, interim);
@@ -286,22 +718,34 @@ export class VoiceConversationController {
 
   private enterListening(): void {
     if (!this.activeFlag) return;
+    this.noSpeechRestarts = 0;
+    this.errorRestarts = 0;
+    this.lastInterim = '';
     this.setState('listening');
-    this.deps.recognizer.start(this.lang);
+    this.startRecognizerNow();
   }
 
   private dispatchUserText(text: string): void {
     this.deps.recognizer.stop();
     this.noSpeechRestarts = 0;
+    this.errorRestarts = 0;
+    this.lastInterim = '';
+    this.lastInterimAlternatives = [];
     this.buffer = '';
     this.queue = [];
     this.turnCompleteFlag = false;
     this.setState('thinking');
+    this.armThinkingFiller();
     this.deps.onSend(text);
   }
 
   private beginGreeting(pendingText: string): void {
     this.deps.recognizer.stop();
+    this.sessionLive = false;
+    this.clearThinkingFiller();
+    this.clearInterimWakeTimer();
+    this.lastInterim = '';
+    this.lastInterimAlternatives = [];
     this.buffer = '';
     this.queue = [];
     this.turnCompleteFlag = false;
@@ -311,6 +755,13 @@ export class VoiceConversationController {
       this.queue = [greeting.trim()];
       this.setState('waking');
       this.pump();
+      // VX4: greeting must never block the conversation — if the device
+      // speaker never completes, dispatch pending text / start listening
+      // after 2.5s anyway.
+      this.greetingTimer = setTimeout(() => {
+        this.greetingTimer = null;
+        if (this.currentState === 'waking') this.finishGreeting();
+      }, 2500);
     } else {
       this.finishGreeting();
     }
@@ -318,6 +769,17 @@ export class VoiceConversationController {
 
   private finishGreeting(): void {
     if (!this.activeFlag) return;
+    if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
+    // VX6b: the watchdog can fire MID-utterance (speakingCurrent still true).
+    // Reset speech flags BEFORE the token bump below — otherwise the late
+    // onDone hits the token-mismatch return and speakingCurrent sticks true
+    // forever, deadlocking every later sentence. Idempotent on normal path.
+    this.speakingCurrent = false;
+    if (this.speakTimer) { clearTimeout(this.speakTimer); this.speakTimer = null; }
+    // VX6: cut any still-sounding greeting tail before listening/dispatch
+    // so the recognizer cannot hear Milo itself on the watchdog path.
+    this.speakToken += 1;
+    this.deps.speaker.stop();
     const pending = this.greetingPendingText;
     this.greetingPendingText = null;
     if (pending) this.dispatchUserText(pending);
@@ -330,17 +792,36 @@ export class VoiceConversationController {
     this.speakingCurrent = true;
     if (this.currentState === 'thinking') this.setState('speaking');
     const token = ++this.speakToken;
-    this.deps.speaker.speak(sentence, this.lang, () => {
-      // A device speaker may still fire onDone after stop()/interrupt();
-      // ignore completions that belong to a superseded utterance so they
-      // cannot clear the flag (or start the next sentence) mid-playback.
+    let finished = false;
+    const advance = () => {
+      if (finished) return;
+      finished = true;
+      // VX6: token check BEFORE clearing speakTimer — a stale onDone from
+      // a superseded utterance must not clear the NEXT utterance's watchdog.
       if (token !== this.speakToken) return;
+      if (this.speakTimer) { clearTimeout(this.speakTimer); this.speakTimer = null; }
       this.speakingCurrent = false;
       if (!this.activeFlag) return;
       if (this.queue.length) { this.pump(); return; }
+      if (this.returnToListeningAfterSpeak) {
+        this.returnToListeningAfterSpeak = false;
+        this.enterListening();
+        return;
+      }
       if (this.currentState === 'waking') { this.finishGreeting(); return; }
       if (this.turnCompleteFlag) { this.enterListening(); return; }
       if (this.currentState === 'speaking') this.setState('thinking');
-    });
+    };
+    // VX4 watchdog: a speaker that never fires onDone (missing voice,
+    // Android quirks) must not stall the conversation forever.
+    const estMs = Math.min(Math.max(4000, 3000 + sentence.length * 90), 15000);
+    this.speakTimer = setTimeout(advance, estMs);
+    try {
+      this.deps.speaker.speak(sentence, this.lang, advance);
+    } catch {
+      // A throwing device speaker must not kill the turn that delivered
+      // the delta — skip the utterance and keep the conversation moving.
+      advance();
+    }
   }
 }

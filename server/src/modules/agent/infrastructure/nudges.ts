@@ -11,6 +11,8 @@ import type { CatalogQuery } from '../../catalog/contracts/catalog.js';
 import type { OrderOperations } from '../../orders/contracts/orders.js';
 import { AGENT_DISCLOSURE_VERSION } from '../contracts/agent.js';
 import { sanitizeAgentText } from './guards.js';
+import { isUnsaleableAvailability } from './product-resolver.js';
+import { resolveAgentScope, listForScope } from './scope.js';
 import { assertAgentCommitAllowed, requireAgentPermission } from './security.js';
 
 const NUDGE_EVENT_TYPE = 'AGENT_REORDER_NUDGE';
@@ -215,9 +217,12 @@ export class AgentNudges {
       return 0;
     }
     const cart = await this.cart.get(userId);
-    const addressId =
-      cart?.addressId ??
-      (await this.addresses.list(userId)).find((address) => address.isDefault)?.id;
+    const addressId = (
+      await resolveAgentScope({ addresses: this.addresses, cart: this.cart }, userId, {
+        preferCart: true,
+        cart,
+      })
+    ).address?.id;
     if (!addressId) {
       await this.rotate(userId);
       return 0;
@@ -263,15 +268,17 @@ export class AgentNudges {
     addressId: string,
     candidate: NudgeCandidate,
   ): Promise<boolean> {
-    const result = await this.catalog.list(userId, addressId, {
-      q: candidate.productName,
+    const result = await listForScope({ catalog: this.catalog }, userId, {
+      addressId,
+      query: candidate.productName,
       limit: 8,
     });
     const match = result.items.find(
       (item) => (item as Record<string, unknown>).variantId === candidate.variantId,
     );
     return (
-      match !== undefined && (match as Record<string, unknown>).availability !== 'OUT_OF_STOCK'
+      match !== undefined &&
+      !isUnsaleableAvailability((match as Record<string, unknown>).availability as string)
     );
   }
 

@@ -98,7 +98,7 @@ export default function SupportListPage() {
         )) : <AppText style={shared.muted}>No support requests yet.</AppText>}
         <Card>
           <AppText style={shared.label}>Start a request</AppText>
-          <TextInput style={[shared.input, { minHeight: 90, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="How can we help?" value={text} onChangeText={setText} accessibilityLabel="Support message" />
+          <TextInput style={[shared.input, { minHeight: 90, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="How can we help?" value={text} onChangeText={setText} accessibilityLabel="Support message" placeholderTextColor="#98866F" />
           <Button label="Send request" fullWidth onPress={() => void send()} loading={working} disabled={!text.trim()} />
         </Card>
       </ScrollView>

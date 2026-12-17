@@ -63,11 +63,49 @@ const reverse = z.object({
   status: z.enum(['ok', 'zero_results']),
   results: z.array(place).optional().default([]),
 });
+/** AF6: decode a Google-style encoded polyline (5-decimal precision).
+ *  Returns [] on any malformed input — callers fall back gracefully. */
+function decodePolyline(encoded: string): Point[] {
+  const points: Point[] = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  while (index < encoded.length) {
+    let shift = 0;
+    let result = 0;
+    let byte: number;
+    do {
+      if (index >= encoded.length) return [];
+      byte = encoded.charCodeAt(index++) - 63;
+      if (byte < 0 || byte > 63) return [];
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte & 0x20);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+    shift = 0;
+    result = 0;
+    do {
+      if (index >= encoded.length) return [];
+      byte = encoded.charCodeAt(index++) - 63;
+      if (byte < 0 || byte > 63) return [];
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte & 0x20);
+    lng += result & 1 ? ~(result >> 1) : result >> 1;
+    const point = { lat: lat / 1e5, lng: lng / 1e5 };
+    if (point.lat < -90 || point.lat > 90 || point.lng < -180 || point.lng > 180) return [];
+    points.push(point);
+    if (points.length > 1000) break;
+  }
+  return points;
+}
+
 const routes = z.object({
   status: z.string().optional(),
   routes: z
     .array(
       z.object({
+        overview_polyline: z.string().optional(),
         legs: z
           .array(
             z.object({
@@ -528,10 +566,12 @@ export class OlaMaps implements MapsPort {
     const route = data.routes?.[0];
     if ((status === 'OK' || status === 'SUCCESS') && route && route.legs.length > 0) {
       const legs = route.legs;
+      const decoded = route.overview_polyline ? decodePolyline(route.overview_polyline) : [];
       return {
         distanceMetres: legs.reduce((sum, leg) => sum + leg.distance, 0),
         durationSeconds: legs.reduce((sum, leg) => sum + leg.duration, 0),
         degraded: false,
+        ...(decoded.length >= 2 ? { points: decoded } : {}),
       };
     }
     const noRoute =

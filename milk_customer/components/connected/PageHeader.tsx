@@ -1,13 +1,18 @@
-import { Pressable, StyleSheet, View } from 'react-native';
+import type { Href } from 'expo-router';
+import { StyleSheet, View } from 'react-native';
+import { BackButton } from '@/components/connected/BackButton';
 import { AppText } from '@/components/ui/AppText';
 import { colors, fonts } from '@/constants/theme';
 
-export function PageHeader({ title, sub, onBack }: { title: string; sub?: string; onBack: () => void }) {
+/**
+ * VX8-4: the back affordance now lives in BackButton (shared fallback:
+ * pop when possible, else replace to fallbackHref). Callers may still pass
+ * an explicit onBack; when they don't, BackButton's unified fallback runs.
+ */
+export function PageHeader({ title, sub, onBack, fallbackHref }: { title: string; sub?: string; onBack?: () => void; fallbackHref?: Href }) {
   return (
     <View style={styles.header}>
-      <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel="Back" hitSlop={12} style={s.btn}>
-        <AppText style={s.back}>‹ Back</AppText>
-      </Pressable>
+      <BackButton onPress={onBack} fallbackHref={fallbackHref} />
       <View style={{ flex: 1 }}>
         <AppText style={styles.title}>{title}</AppText>
         {sub ? <AppText style={styles.sub}>{sub}</AppText> : null}
@@ -20,4 +25,3 @@ const styles = StyleSheet.create({
   title: { fontFamily: fonts.bold, fontSize: 20, lineHeight: 26, color: colors.brownDark },
   sub: { fontSize: 12, color: colors.textSecondary },
 });
-const s = StyleSheet.create({ btn: { paddingVertical: 8, paddingRight: 4 }, back: { fontFamily: fonts.semibold, fontSize: 14, color: colors.green } });

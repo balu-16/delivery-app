@@ -6,7 +6,8 @@ import type { AddressOperations } from '../../addresses/contracts/addresses.js';
 import type { CartService } from '../../cart/contracts/cart.js';
 import type { CatalogQuery } from '../../catalog/contracts/catalog.js';
 import type { Support } from '../../support/contracts/support.js';
-import { resolveProducts } from './product-resolver.js';
+import { isUnsaleableAvailability, resolveProducts } from './product-resolver.js';
+import { listForScope, resolveAgentScope } from './scope.js';
 import type { ResolverItem } from './product-resolver.js';
 import { addAgentCartItem } from './write-tools.js';
 import type { ChoiceAnswer } from './choice-answer.js';
@@ -74,8 +75,7 @@ function narrow(value: unknown, fallbackMax: number): ResolverItem {
 
 const sellable = (item: ResolverItem): boolean =>
   Boolean(item.variantId && item.sellingPaise) &&
-  item.availability !== 'OUT_OF_STOCK' &&
-  item.availability !== 'UNAVAILABLE' &&
+  !isUnsaleableAvailability(item.availability) &&
   item.maxPerOrder > 0;
 
 /** Resolve the customer's default delivery context for a choice. */
@@ -84,19 +84,8 @@ async function choiceDelivery(
   userId: string,
   addressId?: string,
 ): Promise<ChoiceDelivery> {
-  const addresses = await deps.addresses.list(userId);
-  const defaultAddressId = addresses.find((address) => address.isDefault)?.id ?? null;
-  if (addressId) {
-    if (!addresses.some((address) => address.id === addressId))
-      throw new Error('ADDRESS_NOT_FOUND');
-    return { addressId, defaultAddressId };
-  }
-  if (defaultAddressId) return { addressId: defaultAddressId, defaultAddressId };
-  const cart = await deps.cart.get(userId);
-  return {
-    addressId: addresses.find((address) => address.id === cart?.addressId)?.id,
-    defaultAddressId,
-  };
+  const scope = await resolveAgentScope(deps, userId, { addressId });
+  return { addressId: scope.address?.id, defaultAddressId: scope.defaultAddress?.id ?? null };
 }
 
 export async function choiceOptions(
@@ -105,9 +94,11 @@ export async function choiceOptions(
 ) {
   const delivery = await choiceDelivery(deps, input.userId, input.addressId);
   const addressId = delivery.addressId;
-  const listed = addressId
-    ? await deps.catalog.list(input.userId, addressId, { q: input.query.slice(0, 100), limit: 25 })
-    : await deps.catalog.preview();
+  const listed = await listForScope(deps, input.userId, {
+    addressId,
+    query: input.query,
+    limit: 25,
+  });
   const items = listed.items.map((value) => narrow(value, 1));
   const resolution = resolveProducts(input.query, items);
   const exact = resolution.exact.filter(sellable);
@@ -300,9 +291,7 @@ export async function refreshChoice<T>(
   const addressId = current.delivery?.addressId;
   const listed = !productId
     ? { items: [] }
-    : addressId
-      ? await deps.catalog.list(input.userId, addressId, { product: productId, limit: 25 })
-      : await deps.catalog.preview();
+    : await listForScope(deps, input.userId, { addressId, productId, limit: 25 });
   const fresh = listed.items
     .map((item) => narrow(item, 1))
     .filter((item) => item.productId === productId && sellable(item));

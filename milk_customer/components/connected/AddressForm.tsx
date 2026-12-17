@@ -3,12 +3,13 @@ import { ActivityIndicator, Linking, Pressable, StyleSheet, TextInput, View } fr
 import * as Location from 'expo-location';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
-import { colors } from '@/constants/theme';
+import { colors, fonts } from '@/constants/theme';
 import { ApiError } from '@/src/api/client';
 import { requestMessage } from '@/src/api/messages';
 import { customerPlacesApi, type PlaceSuggestion } from '@/src/api/customer';
 import { accessToken } from '@/src/auth/session';
 import { useCustomer } from '@/src/store/customer';
+import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { addressErrors, type AddressErrors, type AddressField } from '@/src/utils/address-validation';
 import { indianPhoneE164, indianPhoneInput } from '@/src/utils/indian-phone';
 import { shared } from './Shared';
@@ -126,6 +127,9 @@ export function AddressForm({ initial, onSave, saving, saveLabel = 'Save address
   const locate = async () => {
     setError(''); setLocating(true);
     try {
+      // One-line explainer, then the SYSTEM dialog (store guidance).
+      const explainerOk = await confirmPermission({ title: 'Use your location', message: 'DairyDirect uses your location only to confirm this delivery address. It is never sold or used for ads.', allowLabel: 'Continue', declineLabel: 'Not now', icon: 'locate-outline' });
+      if (!explainerOk) return;
       const perm = await Location.requestForegroundPermissionsAsync();
       if (perm.status !== 'granted') throw new Error('Allow location access in your phone settings, then try again.');
       const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
@@ -137,7 +141,7 @@ export function AddressForm({ initial, onSave, saving, saveLabel = 'Save address
     } finally { setLocating(false); }
   };
   const clearField = (f: AddressField) => setErrors(p => ({ ...p, [f]: undefined }));
-  const fieldError = (f: AddressField) => errors[f] ? <AppText accessibilityLiveRegion="polite" style={styles.error}>{errors[f]}</AppText> : null;
+  const fieldError = (f: AddressField) => errors[f] ? <View><AppText accessibilityLiveRegion="polite" style={styles.error}>{errors[f]}</AppText>{errors[f]?.startsWith('Allow location') ? <Pressable accessibilityRole="button" accessibilityLabel="Open settings to allow location" onPress={() => { void Linking.openSettings().catch(() => undefined); }}><AppText style={styles.settingsLink}>Open Settings</AppText></Pressable> : null}</View> : null;
 
   const save = async () => {
     const next = addressErrors({ line1, line2, pincode, contact, phone, point });
@@ -161,7 +165,7 @@ export function AddressForm({ initial, onSave, saving, saveLabel = 'Save address
 
   return (
     <View style={{ gap: 9 }}>
-      <TextInput style={[shared.input]} placeholder="Search a place or landmark" value={searchQuery} onChangeText={onSearchChange} maxLength={200} accessibilityLabel="Search a place or landmark" />
+      <TextInput style={[shared.input]} placeholder="Search a place or landmark" value={searchQuery} onChangeText={onSearchChange} maxLength={200} accessibilityLabel="Search a place or landmark" placeholderTextColor="#98866F" />
       {!hasSearched && (
         <View style={{ gap: 4 }}>
           <AppText style={shared.muted}>Location search by Ola Maps. Your search and the place you choose are shared with Ola Maps to show results.</AppText>
@@ -179,20 +183,20 @@ export function AddressForm({ initial, onSave, saving, saveLabel = 'Save address
       {!!selectedPlace && <AppText style={shared.muted}>Selected: {selectedPlace}</AppText>}
       {!!deviceLocation && <AppText style={shared.muted}>{deviceLocation}</AppText>}
       {fieldError('location')}
-      <TextInput style={[shared.input, errors.line1 && styles.invalid]} placeholder="House and street" value={line1} onChangeText={v => { setLine1(v); clearField('line1'); }} maxLength={200} accessibilityLabel="House and street" />
+      <TextInput style={[shared.input, errors.line1 && styles.invalid]} placeholder="House and street" value={line1} onChangeText={v => { setLine1(v); clearField('line1'); }} maxLength={200} accessibilityLabel="House and street" placeholderTextColor="#98866F" />
       {fieldError('line1')}
-      <TextInput style={[shared.input, errors.line2 && styles.invalid]} placeholder="Area and landmark (optional)" value={line2} onChangeText={v => { setLine2(v); clearField('line2'); }} maxLength={200} accessibilityLabel="Area and landmark" />
+      <TextInput style={[shared.input, errors.line2 && styles.invalid]} placeholder="Area and landmark (optional)" value={line2} onChangeText={v => { setLine2(v); clearField('line2'); }} maxLength={200} accessibilityLabel="Area and landmark" placeholderTextColor="#98866F" />
       {fieldError('line2')}
-      <TextInput style={[shared.input, errors.pincode && styles.invalid]} placeholder="PIN code" value={pincode} onChangeText={v => { setPincode(v); clearField('pincode'); }} keyboardType="number-pad" maxLength={6} accessibilityLabel="PIN code" />
+      <TextInput style={[shared.input, errors.pincode && styles.invalid]} placeholder="PIN code" value={pincode} onChangeText={v => { setPincode(v); clearField('pincode'); }} keyboardType="number-pad" maxLength={6} accessibilityLabel="PIN code" placeholderTextColor="#98866F" />
       {fieldError('pincode')}
       {!!selectedPincode && pincode.trim() && pincode.trim() !== selectedPincode && <AppText style={shared.body}>Check the PIN code for this address.</AppText>}
-      <TextInput style={[shared.input, errors.contact && styles.invalid]} placeholder="Contact name" value={contact} onChangeText={v => { setContact(v); clearField('contact'); }} maxLength={120} accessibilityLabel="Contact name" />
+      <TextInput style={[shared.input, errors.contact && styles.invalid]} placeholder="Contact name" value={contact} onChangeText={v => { setContact(v); clearField('contact'); }} maxLength={120} accessibilityLabel="Contact name" placeholderTextColor="#98866F" />
       {fieldError('contact')}
-      <View style={[shared.input, styles.phoneRow, errors.phone && styles.invalid]}><AppText style={styles.prefix}>+91</AppText><TextInput style={styles.phoneInput} placeholder="10-digit phone number" value={phone} onChangeText={v => { setPhone(indianPhoneInput(v)); clearField('phone'); }} keyboardType="phone-pad" autoComplete="tel-national" accessibilityLabel="Contact phone" /></View>
+      <View style={[shared.input, styles.phoneRow, errors.phone && styles.invalid]}><AppText style={styles.prefix}>+91</AppText><TextInput style={styles.phoneInput} placeholder="10-digit phone number" value={phone} onChangeText={v => { setPhone(indianPhoneInput(v)); clearField('phone'); }} keyboardType="phone-pad" autoComplete="tel-national" accessibilityLabel="Contact phone" placeholderTextColor="#98866F" /></View>
       {fieldError('phone')}
       {!!error && <AppText accessibilityLiveRegion="polite" style={styles.error}>{error}</AppText>}
       <Button label={saveLabel} fullWidth onPress={() => void save()} disabled={saving || locating} loading={saving} />
     </View>
   );
 }
-const styles = StyleSheet.create({ error: { color: colors.danger }, searchStatus: { flexDirection: 'row', alignItems: 'center', gap: 8 }, invalid: { borderColor: colors.danger }, phoneRow: { flexDirection: 'row', alignItems: 'center', gap: 10 }, prefix: { color: colors.text, borderRightWidth: 1, borderRightColor: colors.lineStrong, paddingRight: 10 }, phoneInput: { flex: 1, minHeight: 46, color: colors.text, paddingVertical: 0 } });
+const styles = StyleSheet.create({ error: { color: colors.danger }, settingsLink: { color: colors.green, fontFamily: fonts.semibold, textDecorationLine: 'underline' }, searchStatus: { flexDirection: 'row', alignItems: 'center', gap: 8 }, invalid: { borderColor: colors.danger }, phoneRow: { flexDirection: 'row', alignItems: 'center', gap: 10 }, prefix: { color: colors.text, borderRightWidth: 1, borderRightColor: colors.lineStrong, paddingRight: 10 }, phoneInput: { flex: 1, minHeight: 46, color: colors.text, paddingVertical: 0 } });

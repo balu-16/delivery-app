@@ -1,10 +1,10 @@
-import { Ionicons } from '@expo/vector-icons';
 import { randomUUID } from 'expo-crypto';
-import { router, useFocusEffect } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState, type ComponentRef } from 'react';
-import { Platform, Pressable, RefreshControl, ScrollView, Share, TextInput, View } from 'react-native';
+import { Platform, RefreshControl, ScrollView, Share, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CardListSkeleton } from '@/components/animations/Skeleton';
+import { BackButton } from '@/components/connected/BackButton';
 import { Card, formatPaise, shared } from '@/components/connected/Shared';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
@@ -167,9 +167,7 @@ export default function Referrals() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}
       >
         <View style={shared.row}>
-          <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" hitSlop={10}>
-            <Ionicons name="arrow-back" size={24} color={colors.text} />
-          </Pressable>
+          <BackButton fallbackHref="/profile" />
           <View style={{ flex: 1 }}>
             <AppText style={shared.label}>Referrals</AppText>
           </View>
@@ -210,7 +208,7 @@ export default function Referrals() {
         </View>
         {filter === 'pending' && (
           <View style={{ gap: 8 }}>
-            <TextInput style={shared.input} value={label} onChangeText={value => { setLabel(value); setCreated(null); setFailedKey(null); }} placeholder="Private note (optional)" maxLength={48} accessibilityLabel="Private note" />
+            <TextInput style={shared.input} value={label} onChangeText={value => { setLabel(value); setCreated(null); setFailedKey(null); }} placeholder="Private note (optional)" placeholderTextColor="#98866F" maxLength={48} accessibilityLabel="Private note" />
             <AppText style={shared.muted}>Private note · {label.length}/48. Only you can see it.</AppText>
             <Button label={created ? 'Share the created invite' : 'Create invite & share'} fullWidth disabled={creating || disabled || !view?.code} loading={creating} onPress={() => void createAndShare()} />
             {created && <AppText style={shared.body}>Created {created.code}. You can share the same invite again until it is used.</AppText>}

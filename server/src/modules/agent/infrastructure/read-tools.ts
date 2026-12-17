@@ -14,13 +14,14 @@ import { isPolicyTopic, policyText } from './policy.js';
 import { sanitizeAgentText } from './guards.js';
 import type { AgentToolKit } from './tool-kit.js';
 import {
-  canonicalProductKey,
-  catalogTextMatches,
   isCartRequest,
+  isUnsaleableAvailability,
   resolveProducts,
+  toExactCandidate,
   type ResolverItem,
 } from './product-resolver.js';
 import type { AgentCandidateStore } from './product-candidates.js';
+import { listForScope, resolveAgentScope } from './scope.js';
 
 interface AgentReadDependencies {
   addresses: AddressOperations;
@@ -166,23 +167,15 @@ export function createReadTools(
         addressId: z.string().uuid().optional().describe('Optional id of a saved delivery address'),
       }),
       async (input, runtime) => {
-        const addresses = await deps.addresses.list(context.userId);
-        const cart = await deps.cart.get(context.userId);
-        const chosen = input.addressId
-          ? addresses.find((address) => address.id === input.addressId)
-          : (addresses.find((address) => address.isDefault) ??
-            addresses.find((address) => address.id === cart?.addressId));
-        if (input.addressId && !chosen) throw new Error('ADDRESS_NOT_FOUND');
-        const result = chosen
-          ? await deps.catalog.list(context.userId, chosen.id, {
-              q: sanitizeAgentText(input.query, 100),
-              limit: 8,
-            })
-          : {
-              items: (await deps.catalog.preview()).items
-                .filter((item) => catalogTextMatches(input.query, item.name, item.variantName))
-                .slice(0, 8),
-            };
+        const chosen = (
+          await resolveAgentScope(deps, context.userId, { addressId: input.addressId })
+        ).address;
+        const result = await listForScope(deps, context.userId, {
+          addressId: chosen?.id,
+          query: sanitizeAgentText(input.query, 100),
+          limit: 8,
+          filterPreviewByQuery: true,
+        });
         const maxQuantity = chosen ? 1 : await deps.appConfig.get('agent_max_qty_per_line');
         const items = result.items.slice(0, 8).map((value) => {
           const item = value as Record<string, unknown>;
@@ -200,13 +193,17 @@ export function createReadTools(
           };
         });
         const message = context.userText ?? input.query;
-        const resolution = resolveProducts(message, items as ResolverItem[]);
+        let resolution = resolveProducts(message, items as ResolverItem[]);
+        if (resolution.exact.length === 0 && input.query && input.query !== message)
+          resolution = resolveProducts(input.query, items as ResolverItem[]);
         if (context.candidates && context.clientMessageId)
           context.candidates.set(context.userId, context.clientMessageId, resolution.exact);
         const exactIds = new Set(resolution.exact.map((item) => item.variantId));
         const cartRequest = isCartRequest(message);
         const sellable = (item: (typeof items)[number]): boolean =>
-          Boolean(item.variantId) && item.availability !== 'OUT_OF_STOCK' && item.maxPerOrder > 0;
+          Boolean(item.variantId) &&
+          !isUnsaleableAvailability(item.availability) &&
+          item.maxPerOrder > 0;
         const addLabel =
           context.locale === 'hi' ? 'जोड़ें' : context.locale === 'te' ? 'జోడించు' : 'Add';
         const options = items
@@ -222,12 +219,12 @@ export function createReadTools(
             },
           }));
         card(runtime.writer, 'product_list', { title: 'Products', items, options });
-        if (items.some((item) => item.availability === 'OUT_OF_STOCK')) {
+        if (items.some((item) => isUnsaleableAvailability(item.availability))) {
           card(runtime.writer, 'out_of_stock', {
             title: 'Some items are unavailable',
             description: 'Choose an available item or browse the farm for something else.',
             items: items
-              .filter((item) => item.availability === 'OUT_OF_STOCK')
+              .filter((item) => isUnsaleableAvailability(item.availability))
               .map((item) => ({ name: item.name, variantName: item.variantName })),
           });
         }
@@ -241,7 +238,7 @@ export function createReadTools(
         if (!cartRequest)
           return { addressId: chosen?.id ?? null, items, exact, needsChoice: false };
         const inStock = resolution.exact.filter(
-          (item) => item.availability !== 'OUT_OF_STOCK' && item.availability !== 'UNAVAILABLE',
+          (item) => !isUnsaleableAvailability(item.availability),
         );
         let clarification: string | undefined;
         if (!resolution.requested.length)
@@ -297,18 +294,26 @@ export function createReadTools(
       z.object({}),
       async () => {
         const cart = await deps.cart.get(context.userId);
-        if (!cart) return { items: [] };
-        return {
-          addressId: cart.addressId,
-          version: cart.version,
-          couponCode: cart.couponCode,
-          items: cart.lines.map((line) => ({
+        if (!cart) return { items: [], totalPaise: 0, itemCount: 0 };
+        const items = cart.lines.map((line) => {
+          const qty = Number(line.quantity) || 0;
+          const unit = Number(line.unitPricePaise) || 0;
+          return {
             variantId: line.variantId,
             name: text(line.productName),
             variantName: text(line.variantName),
             quantity: line.quantity,
             unitPricePaise: line.unitPricePaise,
-          })),
+            lineTotalPaise: qty * unit,
+          };
+        });
+        return {
+          addressId: cart.addressId,
+          version: cart.version,
+          couponCode: cart.couponCode,
+          items,
+          totalPaise: items.reduce((sum, item) => sum + item.lineTotalPaise, 0),
+          itemCount: items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0),
           issues: cart.issues.map((issue) => ({ code: issue.code })),
         };
       },
@@ -341,17 +346,20 @@ export function createReadTools(
               context.clientMessageId,
               items
                 .filter((item) => prices.has(item.variantId))
-                .map((item) => ({
-                  productId: '',
-                  variantId: item.variantId,
-                  productKey: canonicalProductKey(item.name),
-                  phrase: item.name,
-                  name: item.name,
-                  variantName: '',
-                  sellingPaise: prices.get(item.variantId)!,
-                  availability: 'CHECK_AT_CHECKOUT',
-                  maxPerOrder: maxQuantity,
-                })),
+                .map((item) =>
+                  toExactCandidate(
+                    {
+                      productId: '',
+                      variantId: item.variantId,
+                      name: item.name,
+                      variantName: '',
+                      sellingPaise: prices.get(item.variantId)!,
+                      availability: 'CHECK_AT_CHECKOUT',
+                      maxPerOrder: maxQuantity,
+                    },
+                    maxQuantity,
+                  ),
+                ),
             );
           card(runtime.writer, 'product_list', {
             title: 'Your usual items',
@@ -440,9 +448,9 @@ export function createReadTools(
       'Check whether a saved address can currently be served, with the delivery estimate range. Use when a customer asks about delivery to an address or an order fails.',
       z.object({ addressId: z.string().uuid().describe('A saved address id from list_addresses') }),
       async (input, runtime) => {
-        const address = (await deps.addresses.list(context.userId)).find(
-          (item) => item.id === input.addressId,
-        );
+        const address = (
+          await resolveAgentScope(deps, context.userId, { addressId: input.addressId })
+        ).address;
         if (!address) throw new Error('ADDRESS_NOT_FOUND');
         const result = await deps.serviceability.check({
           pincode: address.pincode,

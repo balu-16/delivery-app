@@ -12,6 +12,7 @@ import type { Serviceability } from '../../serviceability/contracts/serviceabili
 import { AgentDrafts, STALE_DRAFT } from './drafts.js';
 import { AgentOrderPlacement, orderDraft } from './placement.js';
 import { draftHash, sanitizeAgentText } from './guards.js';
+import { resolveAgentScope } from './scope.js';
 import { assertAgentCommitAllowed, requireAgentPermission } from './security.js';
 import type { AgentToolKit } from './tool-kit.js';
 
@@ -148,10 +149,8 @@ export function createConfirmTools(
         if (!draft) {
           const cart = await deps.cart.get(context.userId);
           if (!cart || !cart.lines.length) throw new Error('CART_NOT_FOUND');
-          const addresses = await deps.addresses.list(context.userId);
-          const address =
-            addresses.find((item) => item.id === cart.addressId) ??
-            addresses.find((item) => item.isDefault);
+          const address = (await resolveAgentScope(deps, context.userId, { preferCart: true }))
+            .address;
           if (!address) {
             if (kit.showCardOnce('delivery-address-required'))
               runtime.writer?.({

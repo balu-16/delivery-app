@@ -121,6 +121,9 @@ export class PostgresCatalogQuery implements CatalogQuery, SearchPort {
       if (!result.rows.length) throw new Error('RESOURCE_NOT_FOUND');
     });
   }
+  // Deliberately separate from the cart module's resolveStoreForAddress:
+  // catalog surfaces report ADDRESS_NOT_SERVICEABLE for any unresolvable
+  // address (no existence leak), while cart distinguishes ADDRESS_NOT_FOUND.
   private async storeForAddress(user: string, address: string | undefined): Promise<string> {
     const selected = await sql<{
       store_id: string;

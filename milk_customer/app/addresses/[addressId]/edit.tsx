@@ -24,7 +24,7 @@ export default function EditAddressPage() {
 
   if (!id) return (
     <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-      <PageHeader title="Edit address" onBack={() => router.back()} />
+      <PageHeader title="Edit address" />
       <Card><AppText style={shared.body}>Address not found.</AppText><Button label="Back to Addresses" variant="soft" size="sm" onPress={() => router.replace('/addresses')} /></Card>
     </ScrollView></Screen>
   );
@@ -32,7 +32,7 @@ export default function EditAddressPage() {
   const existing = addresses.find(a => a.id === id);
   if (!existing) return (
     <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-      <PageHeader title="Edit address" onBack={() => router.back()} />
+      <PageHeader title="Edit address" />
       <CardListSkeleton count={1} label="Loading address" />
     </ScrollView></Screen>
   );
@@ -44,7 +44,7 @@ export default function EditAddressPage() {
       const warn = result.needsConfirmation ? 'The entered address differs from the saved location. Check carefully before ordering.' : result.degraded ? 'Map verification is not available yet. Check your address before ordering.' : '';
       if (warn) setNotice(warn);
       // Account state updated via store; navigate back once.
-      setTimeout(() => router.back(), warn ? 1200 : 0);
+      setTimeout(() => { if (router.canGoBack()) router.back(); else router.replace('/addresses'); }, warn ? 1200 : 0);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Couldn’t save this address.';
       // Version conflict: keep draft, let customer review current address before retrying.
@@ -60,7 +60,7 @@ export default function EditAddressPage() {
   return (
     <Screen>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-        <PageHeader title="Edit address" sub={existing.line1} onBack={() => router.back()} />
+        <PageHeader title="Edit address" sub={existing.line1} />
         {!!notice && <Card><AppText style={shared.body}>{notice}</AppText></Card>}
         {!!error && <Card><AppText style={shared.body}>{error}</AppText><Button label="Review addresses" variant="soft" size="sm" onPress={() => router.push('/addresses')} /></Card>}
         <AddressForm

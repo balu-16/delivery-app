@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import type { MaterialTopTabBarProps } from 'expo-router/js-top-tabs';
 import { Image } from 'expo-image';
 import { useEffect, useRef, type ComponentProps } from 'react';
-import { Animated as NativeAnimated, StyleSheet, useWindowDimensions, type PressableInstance, View } from 'react-native';
+import { Animated as NativeAnimated, Easing, StyleSheet, useWindowDimensions, type PressableInstance, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
@@ -22,6 +22,7 @@ import { colors, fonts, shadows } from '@/constants/theme';
 import { useMotionEnabled } from '@/hooks/useMotionEnabled';
 import { useCustomer } from '@/src/store/customer';
 import { useCartTargetStore } from '@/store/cartTargetStore';
+import { cowRingFor, isVoiceConversationActive, useVoiceSessionStore, type VoiceState } from '@/store/voiceSessionStore';
 import { selectionFeedback } from '@/utils/haptics';
 import { measureInWindow } from '@/utils/layout';
 
@@ -50,6 +51,12 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
   const count = useCustomer((store) =>
     store.cart?.lines.reduce((total, line) => total + Number(line.quantity), 0) ?? 0,
   );
+  // VX8-4: live voice session (published by VoiceOverlay / agent screen).
+  // The ring around the centre cow mirrors it on every tab screen; tapping
+  // the cow while a conversation is active interrupts instead of navigating.
+  const voiceState = useVoiceSessionStore((store) => store.voiceState);
+  const interruptVoice = useVoiceSessionStore((store) => store.interrupt);
+  const voiceActive = isVoiceConversationActive(voiceState);
   const activeIndex = state.index;
 
   const updateTarget = () => {
@@ -111,6 +118,13 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
 
           const onPress = () => {
             selectionFeedback();
+            // VX8-4: cow tap while Milo is mid-conversation = interrupt
+            // (the registered owner handler barge-in/stops it); no tab
+            // switch, no hop. Inactive/idle/error/standby keeps the tab.
+            if (isCenter && voiceActive && interruptVoice) {
+              interruptVoice();
+              return;
+            }
             if (isCenter) hop();
             if (!isActive) navigateToTab(route.key);
           };
@@ -122,7 +136,8 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
                 onPress={onPress}
                 haptic="none"
                 style={styles.tab}
-                accessibilityLabel="My Dairy"
+                testID="center-cow-tab"
+                accessibilityLabel={voiceActive ? 'Interrupt Milo' : 'My Dairy'}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: isActive }}
               >
@@ -133,6 +148,7 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
                     mascotStyle,
                   ]}
                 >
+                  <CowRing state={voiceState} motionEnabled={enabled} />
                   <Image source={images.navCow} style={styles.mascot} contentFit="contain" />
                 </Animated.View>
                 <View>
@@ -177,6 +193,82 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
           );
         })}
       </View>
+    </View>
+  );
+}
+
+/**
+ * VX8-4: ring around the centre cow mirroring the live voice state.
+ * Motion comes from cowRingFor (orbVisualFor underneath — same mapping as
+ * the chat MiloOrb, which is unchanged): listening breathes + pulses
+ * slowly, thinking orbits fast, waking/speaking pulse fast, standby is a
+ * faint still ring, error stays dimmed/still, idle renders nothing.
+ * Reduced-motion users get a static ring (no loops).
+ */
+function CowRing({ state, motionEnabled }: { state: VoiceState; motionEnabled: boolean }) {
+  const ring = cowRingFor(state);
+  const rotateRef = useRef(new NativeAnimated.Value(0));
+  const pulseRef = useRef(new NativeAnimated.Value(0));
+  const breatheRef = useRef(new NativeAnimated.Value(1));
+  const rotate = rotateRef.current;
+  const pulse = pulseRef.current;
+  const breathe = breatheRef.current;
+
+  useEffect(() => {
+    rotate.setValue(0);
+    if (!motionEnabled || ring.orbitDurationMs === null) return undefined;
+    const loop = NativeAnimated.loop(
+      NativeAnimated.timing(rotate, { toValue: 1, duration: ring.orbitDurationMs, easing: Easing.linear, useNativeDriver: false }),
+    );
+    loop.start();
+    return () => { loop.stop(); rotate.setValue(0); };
+  }, [state, motionEnabled, ring.orbitDurationMs, rotate]);
+
+  useEffect(() => {
+    pulse.setValue(0);
+    if (!motionEnabled || ring.pulseDurationMs === null) return undefined;
+    const loop = NativeAnimated.loop(
+      NativeAnimated.timing(pulse, { toValue: 1, duration: ring.pulseDurationMs, easing: Easing.out(Easing.quad), useNativeDriver: false }),
+    );
+    loop.start();
+    return () => { loop.stop(); pulse.setValue(0); };
+  }, [state, motionEnabled, ring.pulseDurationMs, pulse]);
+
+  useEffect(() => {
+    if (!motionEnabled || ring.breatheDurationMs === null) {
+      breathe.setValue(1);
+      return undefined;
+    }
+    const duration = ring.breatheDurationMs;
+    const loop = NativeAnimated.loop(
+      NativeAnimated.sequence([
+        NativeAnimated.timing(breathe, { toValue: ring.breatheScale, duration, easing: Easing.inOut(Easing.ease), useNativeDriver: false }),
+        NativeAnimated.timing(breathe, { toValue: 1, duration, easing: Easing.inOut(Easing.ease), useNativeDriver: false }),
+      ]),
+    );
+    loop.start();
+    return () => { loop.stop(); breathe.setValue(1); };
+  }, [state, motionEnabled, ring.breatheDurationMs, ring.breatheScale, breathe]);
+
+  if (!ring.visible) return null;
+
+  const borderColor = state === 'error' ? colors.danger : '#EE7B52';
+  const baseOpacity = ring.dimmed ? 0.5 : 1;
+  const rotateStyle = rotate.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  const pulseScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.35] });
+  const pulseOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.5, 0] });
+
+  return (
+    <View pointerEvents="none" testID="cow-voice-ring" style={styles.cowRingWrap}>
+      {ring.pulseDurationMs !== null && motionEnabled ? (
+        <NativeAnimated.View style={[styles.cowRing, { borderColor, transform: [{ scale: pulseScale }], opacity: pulseOpacity }]} />
+      ) : null}
+      <NativeAnimated.View style={[styles.cowRing, { borderColor, opacity: baseOpacity, transform: [{ scale: breathe }] }]} />
+      {ring.orbitDurationMs !== null ? (
+        <NativeAnimated.View style={[styles.cowOrbitRing, { borderColor, opacity: baseOpacity, transform: [{ rotate: rotateStyle }] }]}>
+          <View style={styles.cowOrbitDot} />
+        </NativeAnimated.View>
+      ) : null}
     </View>
   );
 }
@@ -278,6 +370,38 @@ const styles = StyleSheet.create({
     width: 50,
     height: 66,
     marginTop: -2,
+  },
+  cowRingWrap: {
+    position: 'absolute',
+    inset: -7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cowRing: {
+    position: 'absolute',
+    inset: 0,
+    borderRadius: 999,
+    borderWidth: 2.5,
+  },
+  cowOrbitRing: {
+    position: 'absolute',
+    inset: 0,
+    borderRadius: 999,
+    borderWidth: 1.2,
+    borderColor: 'rgba(238,123,82,0.35)',
+  },
+  cowOrbitDot: {
+    position: 'absolute',
+    top: -4,
+    left: '50%',
+    marginLeft: -4,
+    width: 8,
+    height: 8,
+    borderRadius: 999,
+    backgroundColor: '#F28C5A',
+    shadowColor: '#E8764B',
+    shadowOpacity: 0.8,
+    shadowRadius: 6,
   },
   centerLabel: {
     fontFamily: fonts.semibold,

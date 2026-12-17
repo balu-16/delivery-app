@@ -11,6 +11,7 @@ import { Card, shared } from '@/components/connected/Shared';
 import { CardListSkeleton } from '@/components/animations/Skeleton';
 import { colors } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
+import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { UUID_RE } from '@/src/utils/order-groups';
 
 export default function LocationConfirmPage() {
@@ -28,7 +29,7 @@ export default function LocationConfirmPage() {
 
   if (!id) return (
     <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-      <PageHeader title="Confirm location" onBack={() => router.back()} />
+      <PageHeader title="Confirm location" />
       <Card><AppText style={shared.body}>Address not found.</AppText></Card>
     </ScrollView></Screen>
   );
@@ -36,7 +37,7 @@ export default function LocationConfirmPage() {
   const addr = addresses.find(a => a.id === id);
   if (!addr) return (
     <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-      <PageHeader title="Confirm location" onBack={() => router.back()} />
+      <PageHeader title="Confirm location" />
       <CardListSkeleton count={1} label="Loading address" />
     </ScrollView></Screen>
   );
@@ -44,6 +45,10 @@ export default function LocationConfirmPage() {
   const locate = async () => {
     setError(''); setLocating(true);
     try {
+      // AF1: themed rationale before the system dialog (same pattern as
+      // AddressForm locate) — never request location cold from this screen.
+      const explainerOk = await confirmPermission({ title: 'Use your location', message: 'DairyDirect uses your current location only to confirm this delivery address.', allowLabel: 'Continue', declineLabel: 'Not now', icon: 'locate-outline' });
+      if (!explainerOk) return;
       const perm = await Location.requestForegroundPermissionsAsync();
       if (perm.status !== 'granted') throw new Error('Allow location access in your phone settings, then try again.');
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
@@ -67,7 +72,7 @@ export default function LocationConfirmPage() {
       ].filter(Boolean).join(' ');
       if (warnings) setNotice(warnings);
       // Account-scoped selection result consumed via store; navigate back once.
-      setTimeout(() => router.back(), warnings ? 1200 : 0);
+      setTimeout(() => { if (router.canGoBack()) router.back(); else router.replace('/addresses'); }, warnings ? 1200 : 0);
     } catch (cause) {
       setError(cause instanceof Error && cause.message.includes('outside') ? 'We do not deliver to this location yet. Choose another address or contact support.' : 'Couldn’t confirm this location.');
     }
@@ -76,7 +81,7 @@ export default function LocationConfirmPage() {
   return (
     <Screen>
       <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-        <PageHeader title="Confirm location" sub={addr.line1} onBack={() => router.back()} />
+        <PageHeader title="Confirm location" sub={addr.line1} />
         <Card>
           <AppText style={shared.label}>{addr.line1}</AppText>
           <AppText style={shared.body}>When you are at this address, tap Use current location. This lets us check if we can deliver there.</AppText>
@@ -87,7 +92,7 @@ export default function LocationConfirmPage() {
           {!!device && <AppText style={shared.muted}>Selected: {device}</AppText>}
           {!!error && <AppText accessibilityLiveRegion="polite" style={styles.error}>{error}</AppText>}
           <Button label="Confirm location" fullWidth disabled={!point || busy || locating} loading={busy} onPress={() => void confirm()} />
-          <Button label="Not now" variant="soft" fullWidth onPress={() => router.back()} />
+          <Button label="Not now" variant="soft" fullWidth onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} />
         </Card>
         {!!notice && <Card><AppText style={shared.body}>{notice}</AppText></Card>}
       </ScrollView>

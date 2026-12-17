@@ -3,6 +3,8 @@ import {
   assertPendingDraft,
   assertQuantity,
   draftHash,
+  messageDeltaText,
+  normalizeSentenceSpacing,
   sanitizeAgentText,
 } from '../../../src/modules/agent/infrastructure/guards.js';
 import { ScriptedChatModel } from '../../../src/modules/agent/infrastructure/llm/fake-model.js';
@@ -54,6 +56,25 @@ describe('customer assistant safeguards', () => {
     expect(() =>
       readEnv({ NODE_ENV: 'production', AGENT_ENABLED: 'true', LLM_PROVIDER: 'fake' }),
     ).toThrow(/LLM_PROVIDER/);
+  });
+  test('repairs missing sentence spacing without touching decimals', () => {
+    expect(normalizeSentenceSpacing("I'll add that for you now.Thanks, done.")).toBe(
+      "I'll add that for you now. Thanks, done.",
+    );
+    expect(normalizeSentenceSpacing('Total is 55.00 rupees.Next')).toBe(
+      'Total is 55.00 rupees. Next',
+    );
+    expect(normalizeSentenceSpacing('Already spaced. Fine!Great?Yes')).toBe(
+      'Already spaced. Fine! Great? Yes',
+    );
+    expect(
+      messageDeltaText({
+        content: [
+          { type: 'text', text: 'Added now.' },
+          { type: 'text', text: 'Thanks!' },
+        ],
+      }),
+    ).toBe('Added now. Thanks!');
   });
   test('scripted model returns deterministic LangChain messages', async () => {
     const model = new ScriptedChatModel([new AIMessage('Scripted response')]);

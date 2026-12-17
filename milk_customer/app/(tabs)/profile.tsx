@@ -454,8 +454,7 @@ export default function Profile() {
                 onChangeText={setName}
                 placeholder="Your name"
                 maxLength={100}
-                accessibilityLabel="Your name"
-              />
+                accessibilityLabel="Your name" placeholderTextColor="#98866F" />
               <Button
                 label="Save"
                 fullWidth

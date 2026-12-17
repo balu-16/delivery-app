@@ -92,7 +92,20 @@ export async function createAssistantModel(config: ConfigService) {
   if (metaConfigured) {
     const metaModelName = config.get('META_MODEL')?.trim() || META_DEFAULT_MODEL;
     const metaModel = await buildModel('meta', metaModelName, config);
-    return { model: metaModel, fallback: legacyModel ?? legacyFallbackModel };
+    let fallback = legacyModel ?? legacyFallbackModel;
+    // Meta Ember is the primary; NVIDIA is the automatic fallback when a
+    // key is configured and no legacy fallback model was built. A fallback
+    // build failure must never take the primary path down with it.
+    if (!fallback && config.get('NVIDIA_API_KEY')) {
+      try {
+        const fallbackName =
+          config.get('LLM_FALLBACK_MODEL')?.trim() || 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+        fallback = await buildModel('nvidia', fallbackName, config);
+      } catch {
+        fallback = undefined;
+      }
+    }
+    return { model: metaModel, fallback };
   }
   if (!legacyModel)
     throw legacyError instanceof Error ? legacyError : new Error('AGENT_NOT_CONFIGURED');

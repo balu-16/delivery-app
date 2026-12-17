@@ -2136,6 +2136,8 @@ export interface components {
             taskStatus: string;
             attemptNo: number;
             riderLocation: components["schemas"]["RiderLocationSnapshotView"] | null;
+            destination: components["schemas"]["PointView"] | null;
+            route: components["schemas"]["PointView"][] | null;
             eta: components["schemas"]["EtaRangeView"] | null;
         };
         DeliveryCodeView: {

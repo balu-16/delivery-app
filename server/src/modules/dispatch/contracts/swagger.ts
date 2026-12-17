@@ -132,6 +132,18 @@ export class OrderTrackingView {
   @ApiProperty() attemptNo!: number;
   @ApiProperty({ type: RiderLocationSnapshotView, nullable: true })
   riderLocation!: RiderLocationSnapshotView | null;
+  @ApiProperty({
+    nullable: true,
+    type: 'object',
+    properties: { lat: { type: 'number' }, lng: { type: 'number' } },
+  })
+  destination!: { lat: number; lng: number } | null;
+  @ApiProperty({
+    nullable: true,
+    type: 'array',
+    items: { type: 'object', properties: { lat: { type: 'number' }, lng: { type: 'number' } } },
+  })
+  route!: { lat: number; lng: number }[] | null;
   @ApiProperty({ type: EtaRangeView, nullable: true }) eta!: EtaRangeView | null;
 }
 export class DeliveryCodeView {

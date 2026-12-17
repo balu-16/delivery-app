@@ -57,6 +57,25 @@ if (typeof window !== 'undefined') {
       configurable: true,
     })
   }
+
+  // jsdom 31 + vitest 2 do not expose Web Storage on window in this setup
+  // (window.localStorage/sessionStorage are undefined). Install a real
+  // in-memory Storage implementation so app code and tests see faithful
+  // getItem/setItem/removeItem/clear/length/key semantics.
+  const makeStorage = () => {
+    const data = new Map<string, string>()
+    const storage: Storage = {
+      get length() { return data.size },
+      clear: () => data.clear(),
+      getItem: (key: string) => (data.has(key) ? data.get(key)! : null),
+      key: (index: number) => [...data.keys()][index] ?? null,
+      removeItem: (key: string) => { data.delete(key) },
+      setItem: (key: string, value: string) => { data.set(String(key), String(value)) },
+    }
+    return storage
+  }
+  if (!window.localStorage) Object.defineProperty(window, 'localStorage', { value: makeStorage(), configurable: true })
+  if (!window.sessionStorage) Object.defineProperty(window, 'sessionStorage', { value: makeStorage(), configurable: true })
 }
 
 // ── Test mode ────────────────────────────────────────────────────────────────

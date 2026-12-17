@@ -99,7 +99,7 @@ export default function SupportThreadPage() {
           </>
         )}
         <Card>
-          <TextInput style={[shared.input, { minHeight: 90, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="Write a reply" value={text} onChangeText={setText} accessibilityLabel="Support message" />
+          <TextInput style={[shared.input, { minHeight: 90, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="Write a reply" value={text} onChangeText={setText} accessibilityLabel="Support message" placeholderTextColor="#98866F" />
           <Button label="Send reply" fullWidth onPress={() => void send()} loading={working} disabled={!text.trim() || loading || loadError} />
         </Card>
       </ScrollView>

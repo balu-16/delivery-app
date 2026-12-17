@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
-import { Platform } from "react-native";
+import { Alert, Platform } from "react-native";
 import { ApiError, riderApi } from "./api";
 import { getSessionIdentity } from './auth/session';
 
@@ -39,6 +39,15 @@ export async function stopTracking() {
 export async function startShift(subject: string) {
   if (Platform.OS === 'web' || !(await TaskManager.isAvailableAsync()))
     throw new Error('Going online requires an Android or iOS development build with background location.');
+  // AF7: explain why before the system dialogs (partner has no themed host;
+  // Alert rationale mirrors the customer's confirm-then-request pattern).
+  const goAhead = await new Promise<boolean>(resolve => {
+    Alert.alert('Location needed to go online', 'DairyDirect uses your location in the foreground and background only while you are online, to share live delivery tracking with customers.', [
+      { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
+      { text: 'Continue', onPress: () => resolve(true) },
+    ]);
+  });
+  if (!goAhead) throw new Error('Location access is needed to go online.');
   const foreground = await Location.requestForegroundPermissionsAsync();
   if (!foreground.granted) throw new Error('Allow location access to go online.');
   const background = await Location.requestBackgroundPermissionsAsync();

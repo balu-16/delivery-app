@@ -62,6 +62,7 @@ export const customerApi = {
   createPendingAddress: (token: string, body: PendingCustomerAddress, key: string) => customerRequest<AddressResult>('/v1/customer/addresses/pending', { method: 'POST', token, body, idempotencyKey: key }),
   confirmAddressLocation: (token: string, id: string, body: components['schemas']['ConfirmAddressLocationDto']) => customerRequest<AddressResult>(`/v1/customer/addresses/${encodeURIComponent(id)}/location`, { method: 'PATCH', token, body }),
   updateAddress: (token: string, id: string, body: components['schemas']['UpdateAddressDto']) => customerRequest<AddressResult>(`/v1/customer/addresses/${encodeURIComponent(id)}`, { method: 'PATCH', token, body }),
+  deleteAddress: (token: string, id: string) => customerRequest<void>(`/v1/customer/addresses/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
   selectDefaultAddress: (token: string, id: string) => customerRequest<void>(`/v1/customer/addresses/${encodeURIComponent(id)}/default`, { method: 'POST', token }),
   serviceability: (token: string, pincode: string) => customerRequest<Serviceability>(`/v1/customer/serviceability?pincode=${encodeURIComponent(pincode)}`, { token }),
   deliverySettings: (token: string) => customerRequest<DeliverySettings>('/v1/customer/delivery-settings', { token }),

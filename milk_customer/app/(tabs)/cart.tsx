@@ -18,6 +18,8 @@ import { feeBandTotalPaise, lookupFeeBand } from '@/src/store/fees-cache';
 import { customerApi, type Coupon, type ServerCart } from '@/src/api/customer';
 import { accessToken } from '@/src/auth/session';
 import { ORDER_CONFIRMATION_WAIT, deriveCheckoutStatus, describePlacementOrder, isCheckoutLocked, placementOrderTitle } from '@/src/store/checkout-recovery';
+import { enablePushNotifications, usePushStatus } from '@/src/notifications/push';
+import { confirmPermission } from '@/src/permissions/permission-prompt';
 import type { CartProduct } from '@/src/store/cart-sync';
 
 function MoneyRow({ label, value }: { label: string; value: string }) {
@@ -86,6 +88,8 @@ export default function Cart() {
   const changeCoupon = useCustomer(state => state.changeCoupon);
   const createQuote = useCustomer(state => state.createQuote);
   const placeOrder = useCustomer(state => state.placeOrder);
+  const profile = useCustomer(state => state.profile);
+  const pushStatus = usePushStatus(state => state.status);
   const refreshDeliverySettings = useCustomer(state => state.refreshDeliverySettings);
   const refreshCart = useCustomer(state => state.refreshCart);
   const checkPendingPlacement = useCustomer(state => state.checkPendingPlacement);
@@ -119,7 +123,15 @@ export default function Cart() {
   const wrongAddress = !!cart?.addressId && cart.addressId !== selectedAddress;
   const offersReady = !!cart?.addressId && cart.addressId === selectedAddress;
   const review = () => {if (!address || locationNeeded) {setResumeCheckout(true);setAddressOpen(true);} else void createQuote();};
-  const submit = async () => { await placeOrder(); };
+  const submit = async () => {
+    const ok = await placeOrder();
+    // Best moment to ask for notifications: right after the first order,
+    // with a one-line explainer, then the SYSTEM dialog. Never cold-start.
+    if (ok && profile?.userId && pushStatus === 'available') {
+      const wantsAlerts = await confirmPermission({ title: 'Order placed', message: 'Get delivery alerts for this order? We will only message about your orders.', allowLabel: 'Allow', declineLabel: 'Not now', icon: 'notifications-outline' });
+      if (wantsAlerts) void enablePushNotifications(profile.userId).catch(() => undefined);
+    }
+  };
   const loadOffers = async () => {if (!selectedAddress || !cart) return;setOffersLoading(true);setOffersError('');try {const result = await customerApi.coupons(await accessToken(),selectedAddress);setOffers({addressId:selectedAddress,version:cart.version,items:result.items});} catch {setOffersError('Couldn’t load offers.');} finally {setOffersLoading(false);}};
   const currentOffers = offers?.addressId === selectedAddress && offers.version === cart?.version ? offers.items : null;
   const itemSubtotal = useMemo(() => (cart?.lines ?? []).reduce((total,line) => total+BigInt(line.lineSubtotalPaise),0n).toString(), [cart?.lines]);
@@ -158,7 +170,7 @@ export default function Cart() {
       <Card><AppText style={shared.label}>Offers</AppText>
         {!offersReady && <AppText style={shared.muted}>Review your order first to check offers for your address.</AppText>}
         {cart.couponCode ? <View style={shared.row}><AppText style={[shared.body,{flex:1}]}>Applied: {cart.couponCode}</AppText><Button label="Remove" variant="ghost" size="sm" disabled={locked || !offersReady} onPress={() => void changeCoupon(null)} /></View> : <>
-          <View style={shared.row}><TextInput style={[shared.input,{flex:1}]} value={couponCode} onChangeText={setCouponCode} placeholder="Offer code" autoCapitalize="characters" maxLength={40} accessibilityLabel="Offer code" editable={!locked} /><Button label="Apply" variant="soft" size="sm" disabled={!couponCode.trim() || locked || !offersReady} onPress={() => void changeCoupon(couponCode)} /></View>
+          <View style={shared.row}><TextInput style={[shared.input,{flex:1}]} value={couponCode} onChangeText={setCouponCode} placeholder="Offer code" autoCapitalize="characters" maxLength={40} accessibilityLabel="Offer code" editable={!locked} placeholderTextColor="#98866F" /><Button label="Apply" variant="soft" size="sm" disabled={!couponCode.trim() || locked || !offersReady} onPress={() => void changeCoupon(couponCode)} /></View>
           <Button label="See available offers" variant="ghost" size="sm" loading={offersLoading} disabled={!offersReady || locked} onPress={() => void loadOffers()} />
           {!!offersError && <AppText style={styles.issue} accessibilityLiveRegion="polite">{offersError}</AppText>}{offersLoading && !currentOffers && <CardListSkeleton label="Loading available offers" count={2} />}
           {currentOffers && (currentOffers.length ? currentOffers.map(offer => <View key={offer.code} style={shared.row}><AppText style={[shared.body,{flex:1}]}>{offer.code} · {offer.kind === 'FREE_DELIVERY' ? 'Free delivery' : offer.kind === 'FLAT' ? `${formatPaise(offer.valuePaise)} off` : `${Number(offer.valuePaise)/100}% off`}</AppText><Button label="Apply" variant="soft" size="sm" disabled={locked} onPress={() => void changeCoupon(offer.code)} /></View>) : <AppText style={shared.muted}>No offers are currently available for this cart.</AppText>)}

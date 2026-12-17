@@ -1,5 +1,6 @@
 /// <reference types="jest" />
 import { fireEvent, render, screen } from '@testing-library/react-native';
+import { Text } from 'react-native';
 import { AuthGate } from '../components/connected/AuthGate';
 import { AuthError } from '../src/auth/cognito';
 import { completePasswordChange, confirmSignUp, login, signUp } from '../src/auth/session';
@@ -7,8 +8,10 @@ import { completePasswordChange, confirmSignUp, login, signUp } from '../src/aut
 const mockInitialize = jest.fn().mockResolvedValue(undefined);
 const mockLoad = jest.fn().mockResolvedValue(undefined);
 const mockCheckPendingPlacement = jest.fn().mockResolvedValue(undefined);
-const mockCustomer = { status:'signedOut', initialize:mockInitialize, load:mockLoad, logout:jest.fn(), error:null, checkPendingPlacement:mockCheckPendingPlacement };
+const mockCustomer = { status:'signedOut' as string, initialize:mockInitialize, load:mockLoad, logout:jest.fn(), error:null as string | null, checkPendingPlacement:mockCheckPendingPlacement };
 jest.mock('../src/store/customer', () => ({ useCustomer: (selector: (state: typeof mockCustomer) => unknown) => selector(mockCustomer) }));
+jest.mock('../src/permissions/onboarding', () => ({ runPermissionsOnboarding: jest.fn().mockResolvedValue(undefined) }));
+jest.mock('../components/connected/VoiceOverlay', () => ({ VoiceOverlay: () => null }));
 jest.mock('../src/auth/session', () => ({
   cancelPasswordChange:jest.fn(), completePasswordChange:jest.fn(), confirmPasswordReset:jest.fn(),
   confirmSignUp:jest.fn(), login:jest.fn(), requestPasswordReset:jest.fn(), resendSignUpCode:jest.fn(), signUp:jest.fn(),
@@ -26,7 +29,7 @@ jest.mock('../components/ui/Screen', () => {
   return { Screen: ({children}: {children:React.ReactNode}) => React.createElement(View,null,children) };
 });
 
-beforeEach(() => { jest.clearAllMocks(); });
+beforeEach(() => { jest.clearAllMocks(); mockCustomer.status = 'signedOut'; mockCustomer.error = null; });
 
 test('shows an actionable credential error on the sign-in screen', async () => {
   jest.mocked(login).mockRejectedValue(new AuthError('INVALID_CREDENTIALS'));
@@ -108,4 +111,34 @@ test('expands the referral field and resets a password with a code', async () =>
   await fireEvent.press(screen.getByText('Update password'));
   expect(confirmPasswordReset).toHaveBeenCalled();
   expect(screen.getByText('Customer Login')).toBeTruthy();
+});
+
+test('VX1: restoring shows home skeleton, never login; then children when signed in', async () => {
+  mockCustomer.status = 'loading';
+  const view = await render(<AuthGate><Text>HOME SENTINEL</Text></AuthGate>);
+  expect(screen.getByLabelText('Loading home')).toBeTruthy();
+  expect(screen.queryByText('Customer Login')).toBeNull();
+  expect(screen.queryByLabelText('Email address')).toBeNull();
+  expect(screen.queryByText('HOME SENTINEL')).toBeNull();
+  mockCustomer.status = 'signedIn';
+  await view.rerender(<AuthGate><Text>HOME SENTINEL</Text></AuthGate>);
+  expect(screen.getByText('HOME SENTINEL')).toBeTruthy();
+  expect(screen.queryByLabelText('Loading home')).toBeNull();
+});
+
+test('VX1: signedOut goes straight to login, no skeleton', async () => {
+  await render(<AuthGate><></></AuthGate>);
+  expect(screen.getByText('Customer Login')).toBeTruthy();
+  expect(screen.getByLabelText('Email address')).toBeTruthy();
+  expect(screen.queryByLabelText('Loading home')).toBeNull();
+});
+
+test('VX1: unavailable shows retry card without login chrome', async () => {
+  mockCustomer.status = 'unavailable';
+  mockCustomer.error = 'test unavailable error';
+  await render(<AuthGate><></></AuthGate>);
+  expect(screen.getByText('test unavailable error')).toBeTruthy();
+  expect(screen.getByText('Try again')).toBeTruthy();
+  expect(screen.queryByText('Customer Login')).toBeNull();
+  expect(screen.queryByLabelText('Email address')).toBeNull();
 });

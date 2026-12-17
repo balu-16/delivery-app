@@ -4,7 +4,7 @@ import { AppState, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { FormSkeleton } from '@/components/animations/Skeleton';
+import { HomeSkeletonShell } from '@/components/animations/Skeleton';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
 import { colors, fonts } from '@/constants/theme';
@@ -16,6 +16,8 @@ import {
   PasswordChangedError, PasswordChangeUncertainError, requestPasswordReset, resendSignUpCode, signUp, type LoginResult, type RequiredAttribute,
 } from '@/src/auth/session';
 import { useCustomer } from '@/src/store/customer';
+import { runPermissionsOnboarding } from '@/src/permissions/onboarding';
+import { VoiceOverlay } from '@/components/connected/VoiceOverlay';
 import { indianPhoneE164, indianPhoneInput } from '@/src/utils/indian-phone';
 
 type Stage = 'login' | 'signup' | 'verify' | 'forgot' | 'reset' | 'newPassword';
@@ -56,7 +58,28 @@ export function AuthGate({ children }: { children: ReactNode }) {
     });
     return () => subscription.remove();
   }, [status, checkPendingPlacement]);
-  if (status === 'signedIn') return <>{children}</>;
+  // REWORK-3: once signed in, run the one-time permission onboarding
+  // (notifications -> location -> microphone). Fire-and-forget: it must
+  // never block or break the app shell.
+  const profileUserId = useCustomer(state => state.profile?.userId);
+  useEffect(() => {
+    if (status === 'signedIn' && profileUserId) {
+      void runPermissionsOnboarding(profileUserId).catch(() => undefined);
+    }
+  }, [status, profileUserId]);
+  // VX5: the shell voice overlay owns the global wake session in place
+  // (Hey Milo converses over any tab — no navigation to /agent).
+  if (status === 'loading') return <HomeSkeletonShell />;
+  if (status === 'signedIn') return <>{children}<VoiceOverlay /></>;
+  if (status === 'unavailable') return (
+    <View style={[styles.root, { paddingTop: insets.top + 24, paddingHorizontal: 24 }]}>
+      <View style={styles.card}>
+        <AppText style={styles.body}>{error ?? 'The service is temporarily unavailable.'}</AppText>
+        <Button label="Try again" onPress={() => void initialize()} fullWidth />
+        <Button label="Sign out" variant="soft" onPress={() => void logout()} fullWidth />
+      </View>
+    </View>
+  );
 
   const handleLogin = async (result: LoginResult) => {
     if (result.kind === 'newPasswordRequired') {
@@ -162,28 +185,24 @@ export function AuthGate({ children }: { children: ReactNode }) {
           </View>
           <AppText style={styles.title}>{title}</AppText>
           {stage !== 'login' && stage !== 'signup' ? <AppText style={styles.subtitle}>Use the code sent to your email to continue.</AppText> : null}
-          {status === 'loading' ? <View style={styles.card}><FormSkeleton label="Restoring your account" /></View> : status === 'unavailable' ? <View style={styles.card}>
-            <AppText style={styles.body}>{error ?? 'The service is temporarily unavailable.'}</AppText>
-            <Button label="Try again" onPress={() => void initialize()} fullWidth />
-            <Button label="Sign out" variant="soft" onPress={() => void logout()} fullWidth />
-          </View> : <View style={styles.form}>
-            {(stage === 'signup' || (stage === 'newPassword' && required.includes('name'))) && <><View style={[styles.field, fields.name && styles.invalid]}><Ionicons name="person-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={name} onChangeText={value => { setName(value); clear('name'); }} placeholder="Your name" autoComplete="name" accessibilityLabel="Your name" /></View>{fieldError('name')}</>}
-            <View style={[styles.field, fields.email && styles.invalid]}><Ionicons name="mail-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={email} onChangeText={value => { setEmail(value); clear('email'); }} placeholder="Email address" keyboardType="email-address" autoCapitalize="none" autoComplete="email" accessibilityLabel="Email address" editable={stage !== 'newPassword'} /></View>{fieldError('email')}
-            {stage === 'newPassword' && required.includes('phone_number') && <><View style={[styles.field, fields.phone && styles.invalid]}><AppText style={styles.prefix}>+91</AppText><TextInput style={[styles.inputText, { paddingVertical: 0 }]} value={phone} onChangeText={value => { setPhone(indianPhoneInput(value)); clear('phone'); }} placeholder="10-digit phone number" keyboardType="phone-pad" autoComplete="tel-national" accessibilityLabel="Phone number" /></View>{fieldError('phone')}</>}
-            {(stage === 'login' || stage === 'signup' || stage === 'reset') && <><View style={[styles.field, fields.password && styles.invalid]}><Ionicons name="lock-closed-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={password} onChangeText={value => { setPassword(value); clear('password'); }} placeholder={stage === 'reset' ? 'New password' : 'Password'} secureTextEntry={!showPassword} autoComplete={stage === 'login' ? 'current-password' : 'new-password'} accessibilityLabel={stage === 'reset' ? 'New password' : 'Password'} /><Pressable onPress={() => setShowPassword(value => !value)} accessibilityRole="button" accessibilityLabel={showPassword ? 'Hide password' : 'Show password'} hitSlop={8}><Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={21} color={colors.textSecondary} /></Pressable></View>{fieldError('password')}</>}
-            {stage === 'newPassword' && <><View style={[styles.field, fields.newPassword && styles.invalid]}><Ionicons name="lock-closed-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={newPassword} onChangeText={value => { setNewPassword(value); clear('newPassword'); }} placeholder="New password" secureTextEntry={!showPassword} autoComplete="new-password" accessibilityLabel="New password" /><Pressable onPress={() => setShowPassword(value => !value)} accessibilityRole="button" accessibilityLabel={showPassword ? 'Hide password' : 'Show password'} hitSlop={8}><Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={21} color={colors.textSecondary} /></Pressable></View>{fieldError('newPassword')}</>}
+          <View style={styles.form}>
+            {(stage === 'signup' || (stage === 'newPassword' && required.includes('name'))) && <><View style={[styles.field, fields.name && styles.invalid]}><Ionicons name="person-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={name} onChangeText={value => { setName(value); clear('name'); }} placeholder="Your name" placeholderTextColor="#98866F" autoComplete="name" accessibilityLabel="Your name" /></View>{fieldError('name')}</>}
+            <View style={[styles.field, fields.email && styles.invalid]}><Ionicons name="mail-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={email} onChangeText={value => { setEmail(value); clear('email'); }} placeholder="Email address" placeholderTextColor="#98866F" keyboardType="email-address" autoCapitalize="none" autoComplete="email" accessibilityLabel="Email address" editable={stage !== 'newPassword'} /></View>{fieldError('email')}
+            {stage === 'newPassword' && required.includes('phone_number') && <><View style={[styles.field, fields.phone && styles.invalid]}><AppText style={styles.prefix}>+91</AppText><TextInput style={[styles.inputText, { paddingVertical: 0 }]} value={phone} onChangeText={value => { setPhone(indianPhoneInput(value)); clear('phone'); }} placeholder="10-digit phone number" placeholderTextColor="#98866F" keyboardType="phone-pad" autoComplete="tel-national" accessibilityLabel="Phone number" /></View>{fieldError('phone')}</>}
+            {(stage === 'login' || stage === 'signup' || stage === 'reset') && <><View style={[styles.field, fields.password && styles.invalid]}><Ionicons name="lock-closed-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={password} onChangeText={value => { setPassword(value); clear('password'); }} placeholder={stage === 'reset' ? 'New password' : 'Password'} placeholderTextColor="#98866F" secureTextEntry={!showPassword} autoComplete={stage === 'login' ? 'current-password' : 'new-password'} accessibilityLabel={stage === 'reset' ? 'New password' : 'Password'} /><Pressable onPress={() => setShowPassword(value => !value)} accessibilityRole="button" accessibilityLabel={showPassword ? 'Hide password' : 'Show password'} hitSlop={8}><Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={21} color={colors.textSecondary} /></Pressable></View>{fieldError('password')}</>}
+            {stage === 'newPassword' && <><View style={[styles.field, fields.newPassword && styles.invalid]}><Ionicons name="lock-closed-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={newPassword} onChangeText={value => { setNewPassword(value); clear('newPassword'); }} placeholder="New password" placeholderTextColor="#98866F" secureTextEntry={!showPassword} autoComplete="new-password" accessibilityLabel="New password" /><Pressable onPress={() => setShowPassword(value => !value)} accessibilityRole="button" accessibilityLabel={showPassword ? 'Hide password' : 'Show password'} hitSlop={8}><Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={21} color={colors.textSecondary} /></Pressable></View>{fieldError('newPassword')}</>}
             {(stage === 'login' || stage === 'signup') && <View style={styles.linkRow}>
               <Pressable onPress={() => setShowReferral(value => !value)} accessibilityRole="button" accessibilityLabel={showReferral ? 'Hide referral code' : 'Add referral code'} hitSlop={6}><AppText style={styles.link}>{showReferral ? 'Hide referral code' : 'Add referral code'}</AppText></Pressable>
               {stage === 'login' && <Pressable onPress={() => goTo('forgot')} accessibilityRole="button" accessibilityLabel="Forgot password?" hitSlop={6}><AppText style={styles.link}>Forgot password?</AppText></Pressable>}
             </View>}
-            {(stage === 'login' || stage === 'signup') && showReferral && <><View style={[styles.field, fields.referral && styles.invalid]}><Ionicons name="ticket-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={referral} onChangeText={value => { setReferral(value); clear('referral'); }} placeholder="Referral code (optional)" autoCapitalize="characters" maxLength={36} accessibilityLabel="Referral code" /></View>{fieldError('referral')}</>}
-            {(stage === 'verify' || stage === 'reset') && <><View style={[styles.field, fields.code && styles.invalid]}><Ionicons name="key-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={code} onChangeText={value => { setCode(value); clear('code'); }} placeholder={stage === 'reset' ? 'Password reset code' : 'Email verification code'} keyboardType="number-pad" accessibilityLabel={stage === 'reset' ? 'Password reset code' : 'Verification code'} /></View>{fieldError('code')}</>}
+            {(stage === 'login' || stage === 'signup') && showReferral && <><View style={[styles.field, fields.referral && styles.invalid]}><Ionicons name="ticket-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={referral} onChangeText={value => { setReferral(value); clear('referral'); }} placeholder="Referral code (optional)" placeholderTextColor="#98866F" autoCapitalize="characters" maxLength={36} accessibilityLabel="Referral code" /></View>{fieldError('referral')}</>}
+            {(stage === 'verify' || stage === 'reset') && <><View style={[styles.field, fields.code && styles.invalid]}><Ionicons name="key-outline" size={20} color={colors.textSecondary} /><TextInput style={styles.inputText} value={code} onChangeText={value => { setCode(value); clear('code'); }} placeholder={stage === 'reset' ? 'Password reset code' : 'Email verification code'} placeholderTextColor="#98866F" keyboardType="number-pad" accessibilityLabel={stage === 'reset' ? 'Password reset code' : 'Verification code'} /></View>{fieldError('code')}</>}
             {notice && <View accessibilityLiveRegion="polite" style={[styles.notice, notice.error ? styles.errorNotice : styles.infoNotice]}><AppText style={[styles.body, notice.error && styles.errorText]}>{notice.text}</AppText></View>}
             <Button label={label} fullWidth onPress={() => void submit()} loading={pending} disabled={pending} style={styles.primaryBtn} />
             {skipReferral && <Button label="Sign in without referral" variant="soft" fullWidth disabled={pending || !email.trim() || !password} onPress={() => void submit(true)} />}
             {stage === 'verify' && <Button label="Resend verification code" variant="ghost" fullWidth disabled={pending || !email.trim()} onPress={() => void resend()} />}
             {stage === 'login' ? <><View style={styles.footerRow}><AppText style={styles.footerText}>New here? </AppText><Pressable onPress={() => goTo('signup')} accessibilityRole="button" accessibilityLabel="Create account"><AppText style={styles.link}>Create account</AppText></Pressable></View><Pressable style={styles.footerCenter} onPress={() => goTo('verify')} accessibilityRole="button" accessibilityLabel="Verify email"><AppText style={styles.link}>Verify email</AppText></Pressable></> : stage === 'signup' ? <View style={styles.footerRow}><AppText style={styles.footerText}>Already have an account? </AppText><Pressable onPress={() => goTo('login')} accessibilityRole="button" accessibilityLabel="Sign in"><AppText style={styles.link}>Sign in</AppText></Pressable></View> : <Button label="Back to sign in" variant="soft" fullWidth disabled={pending} onPress={() => goTo('login')} />}
-          </View>}
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
     </View>

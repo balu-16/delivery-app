@@ -274,6 +274,8 @@ export interface OrderTrackingView {
   taskStatus: DeliveryTaskStatus;
   attemptNo: number;
   riderLocation: RiderLocationSnapshot | null;
+  destination: { lat: number; lng: number } | null;
+  route: { lat: number; lng: number }[] | null;
   eta: EtaRangeView | null;
 }
 

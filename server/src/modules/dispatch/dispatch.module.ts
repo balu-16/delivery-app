@@ -256,13 +256,14 @@ export const TASK_RUNNER = Symbol('DISPATCH_TASK_RUNNER');
     },
     {
       provide: PostgresCustomerTracking,
-      inject: [PLATFORM_DATABASE, RIDER_LOCATION_READS, ETA_PROVIDER, DELIVERY_CODES],
+      inject: [PLATFORM_DATABASE, RIDER_LOCATION_READS, ETA_PROVIDER, DELIVERY_CODES, MAPS],
       useFactory: (
         handle: DatabaseHandle,
         locations: RiderLocationReads,
         eta: EtaProvider,
         codes: DeliveryCodes,
-      ) => new PostgresCustomerTracking(handle.db, locations, eta, codes),
+        maps: MapsPort,
+      ) => new PostgresCustomerTracking(handle.db, locations, eta, codes, maps),
     },
     { provide: CUSTOMER_TRACKING, useExisting: PostgresCustomerTracking },
     {

@@ -1,6 +1,6 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
@@ -19,6 +19,7 @@ export default function AddressesPage() {
   const locationRequired = useCustomer(s => s.locationRequired);
   const chooseAddress = useCustomer(s => s.chooseAddress);
   const refreshAddresses = useCustomer(s => s.refreshAddresses);
+  const removeAddress = useCustomer(s => s.removeAddress);
   const loading = useCustomer(s => s.addressBusy);
 
   useFocusEffect(useCallback(() => { void refreshAddresses().catch(() => undefined); }, [refreshAddresses]));
@@ -31,7 +32,15 @@ export default function AddressesPage() {
       router.push({ pathname: '/addresses/[addressId]/location', params: { addressId: id } });
       return;
     }
-    try { await chooseAddress(id); router.back(); } catch { /* error shown via banner */ }
+    try { await chooseAddress(id); if (router.canGoBack()) router.back(); else router.replace('/home'); } catch { /* error shown via banner */ }
+  };
+
+  const onDelete = (id: string) => {
+    // Destructive confirm stays a system Alert (VX2 exemption).
+    Alert.alert('Delete this address?', 'This address will be removed from your saved addresses.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => { void removeAddress(id).catch(() => undefined); } },
+    ]);
   };
 
   return (
@@ -50,6 +59,7 @@ export default function AddressesPage() {
                 {locationRequired && !addr.point && <AppText style={styles.warn}>Location needed · Tap to confirm</AppText>}
                 <View style={shared.row}>
                   <Button label="Edit" variant="ghost" size="sm" onPress={() => router.push({ pathname: '/addresses/[addressId]/edit', params: { addressId: addr.id } })} />
+                  <Button label="Delete" variant="ghost" size="sm" onPress={() => onDelete(addr.id)} />
                   {locationRequired && !addr.point ? <Button label="Confirm location" variant="soft" size="sm" onPress={() => router.push({ pathname: '/addresses/[addressId]/location', params: { addressId: addr.id } })} /> : <AppText style={shared.muted}>{addr.isDefault ? 'Default' : ''}</AppText>}
                 </View>
               </Card>

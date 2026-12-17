@@ -1,6 +1,6 @@
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
-import { Platform } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import { create } from 'zustand';
 import { riderApi } from './api';
 
@@ -60,7 +60,17 @@ async function synchronize(userId: string, expected: number, ask: boolean) {
       const module = notifications();
       await module.setNotificationChannelAsync('default', { name: 'Delivery updates', importance: module.AndroidImportance.HIGH });
       let permission = await module.getPermissionsAsync();
-      if (!permission.granted && ask) permission = await module.requestPermissionsAsync();
+      if (!permission.granted && ask) {
+        // AF7: explain before the system dialog (mirrors customer pattern).
+        const goAhead = await new Promise<boolean>(resolve => {
+          Alert.alert('Delivery alerts', 'Allow notifications so you can receive new delivery offers on this device.', [
+            { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
+            { text: 'Allow', onPress: () => resolve(true) },
+          ]);
+        });
+        if (!goAhead) { setStatus('available', 'Notifications are off. You can enable them later.'); return; }
+        permission = await module.requestPermissionsAsync();
+      }
       if (!permission.granted) {
         if (saved?.userId === userId) {
           for (const old of saved.tokens) await riderApi.unregisterDevice(old);

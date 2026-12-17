@@ -69,6 +69,7 @@ export interface AgentOperations {
     rating: 'up' | 'down',
     reason?: string,
   ): Promise<void>;
+  transcribe(userId: string, audioBase64: string): Promise<{ text: string }>;
   assertAllowed(userId: string, threadId?: string): Promise<void>;
   run(
     input: {

@@ -152,7 +152,27 @@ export function matchVariantSizes(
     .map((variant) => variant.variantId);
 }
 
-const UNSALEABLE = new Set(['OUT_OF_STOCK', 'UNAVAILABLE']);
+export const UNSALEABLE_AVAILABILITY = new Set(['OUT_OF_STOCK', 'UNAVAILABLE']);
+
+/** Canonical unsaleable check shared by every agent surface. */
+export function isUnsaleableAvailability(availability: string | undefined | null): boolean {
+  return availability != null && UNSALEABLE_AVAILABILITY.has(availability);
+}
+
+/** ResolverItem → ExactCandidate with the server-resolved identity fields. */
+export function toExactCandidate(item: ResolverItem, maxPerOrder: number): ExactCandidate {
+  return {
+    productId: item.productId,
+    variantId: item.variantId,
+    productKey: canonicalProductKey(item.name),
+    phrase: item.name,
+    name: item.name,
+    variantName: item.variantName,
+    sellingPaise: item.sellingPaise,
+    availability: item.availability,
+    maxPerOrder,
+  };
+}
 
 export function resolveProducts(
   message: string,
@@ -179,12 +199,14 @@ export function resolveProducts(
         maxPerOrder: item.maxPerOrder,
       };
     });
-  const unavailable = exact.filter((item) => UNSALEABLE.has(item.availability));
+  const unavailable = exact.filter((item) => UNSALEABLE_AVAILABILITY.has(item.availability));
   const sizeMatched = requested.length === 1 ? matchVariantSizes(message, exact).length > 0 : false;
   // Only saleable variants force a size question; an out-of-stock size is a
   // stock answer, not a choice.
   const saleableVariants = new Set(
-    exact.filter((item) => !UNSALEABLE.has(item.availability)).map((item) => item.variantId),
+    exact
+      .filter((item) => !UNSALEABLE_AVAILABILITY.has(item.availability))
+      .map((item) => item.variantId),
   ).size;
   const ambiguous = requested.length === 1 && saleableVariants > 1 && !sizeMatched;
   return { requested, exact, ambiguous, unavailable };

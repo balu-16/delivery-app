@@ -25,6 +25,30 @@ const SHOPPING =
 const ORDER_ACTION = /\b(cancel|refund|return|replace)\b/;
 const SUPPORT_ACTION =
   /\b(ticket|complaint|raise|report).*\b(order|delivery|payment|item)\b|\b(raise|file).*\bticket\b/;
+/**
+ * Read-only cart questions ("show my cart", "what's in my cart", "cart
+ * total?") — answered deterministically from the real cart, never by the
+ * generic faq_cart canned text. Mutations (add/remove/order/...) stay
+ * with the model/cart-choice flows.
+ */
+const CART_READ =
+  /\b(show|list|see|view|open|find|tell me|whats in|what is in)\b[^.]*\b(cart|basket)\b|\b(cart|basket)\b[^.]*\b(total|items|contents|cost|price)\b|\bmy cart\b/;
+
+export function isCartReadRequest(text: string): boolean {
+  const normalized = normalizeIntentText(text);
+  if (!normalized) return false;
+  if (
+    SHOPPING.test(normalized) ||
+    ORDER_ACTION.test(normalized) ||
+    /\b(remove|clear|empty|increase|decrease|add|buy|order|place|checkout|pay)\b[^.]*\b(cart|basket)\b/.test(
+      normalized,
+    ) ||
+    /\b(cart|basket)\b[^.]*\b(remove|clear|empty|checkout)\b/.test(normalized) ||
+    /\b(offers?|coupons?|discount|promo|promocode)\b/.test(normalized)
+  )
+    return false;
+  return CART_READ.test(normalized);
+}
 
 /**
  * Match the whole intent. Shopping and order/support actions always win so
@@ -40,7 +64,11 @@ export function matchCannedIntent(text: string): CannedIntent | 'model' {
     /\b(remove|clear|empty|increase|decrease)\b.*\b(cart|basket)\b/.test(normalized) ||
     SUPPORT_ACTION.test(normalized) ||
     /\bsave\b.*\baddress\b/.test(normalized) ||
-    /\b(change|update|set)\b.*\baddress\b/.test(normalized)
+    /\b(change|update|set)\b.*\baddress\b/.test(normalized) ||
+    // Offers/coupons and pincode delivery questions need real tools, not FAQs.
+    /\b(offers?|coupons?|discount|promo|promocode)\b/.test(normalized) ||
+    (/\b\d{6}\b/.test(normalized) &&
+      /\b(deliver|delivery|pincode|pin code|area|reach)\b/.test(normalized))
   )
     return 'model';
   if (GREETING_ONLY.test(normalized)) return 'greeting';

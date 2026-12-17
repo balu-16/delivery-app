@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -17,6 +17,14 @@ export default function NewAddressPage() {
   const addAddress = useCustomer(s => s.addAddress);
   const saving = useCustomer(s => s.addressBusy);
   const [notice, setNotice] = useState('');
+  // VX8 audit: single-owner delayed navigation — Got-it/hardware-back
+  // clears the pending timer so it cannot pop the destination screen.
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navigateBack = () => {
+    if (navTimerRef.current) { clearTimeout(navTimerRef.current); navTimerRef.current = null; }
+    if (router.canGoBack()) router.back(); else router.replace('/addresses');
+  };
+  useEffect(() => () => { if (navTimerRef.current) clearTimeout(navTimerRef.current); }, []);
 
   const onSave = async (value: { line1: string; line2?: string; pincode: string; contactName: string; contactPhone: string; lat?: number; lng?: number }) => {
     const result = await addAddress({ line1: value.line1, ...(value.line2 ? { line2: value.line2 } : {}), pincode: value.pincode, contactName: value.contactName, contactPhone: value.contactPhone, ...(value.lat !== undefined && value.lng !== undefined ? { lat: value.lat, lng: value.lng } : {}) } as never);
@@ -29,9 +37,9 @@ export default function NewAddressPage() {
       // Caller consumes result via account state; still navigate back once per §3 contract.
       setNotice(warnings);
       // Navigate back after showing notice via parent; for simplicity show inline then back.
-      setTimeout(() => router.back(), 1200);
+      navTimerRef.current = setTimeout(() => { navTimerRef.current = null; if (router.canGoBack()) router.back(); else router.replace('/addresses'); }, 1200);
     } else {
-      router.back();
+      navigateBack();
     }
   };
 
@@ -39,7 +47,7 @@ export default function NewAddressPage() {
     <Screen>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Add address" sub="Delivery address" onBack={() => router.canGoBack() ? router.back() : router.push('/addresses')} />
-        {!!notice && <Card><AppText style={shared.body}>{notice}</AppText><Button label="Got it" size="sm" variant="soft" onPress={() => router.back()} /></Card>}
+        {!!notice && <Card><AppText style={shared.body}>{notice}</AppText><Button label="Got it" size="sm" variant="soft" onPress={navigateBack} /></Card>}
         <AddressForm onSave={onSave} saving={saving} saveLabel="Save address" />
         <AppText style={[shared.muted, styles.foot]}>Saved addresses are scoped to your account. Drafts stay on this phone until saved.</AppText>
       </ScrollView>

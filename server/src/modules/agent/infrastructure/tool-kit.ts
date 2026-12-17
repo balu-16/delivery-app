@@ -48,6 +48,7 @@ const safeErrors = [
   'CART_NOT_FOUND',
   'CART_NOT_READY',
   'CART_CHOICE_REQUIRED',
+  'CANDIDATE_NOT_RESOLVED',
   'ADDRESS_NOT_SERVICEABLE',
   'INVENTORY_INSUFFICIENT',
   'ITEM_UNAVAILABLE',
@@ -58,10 +59,93 @@ const safeErrors = [
   'INVALID_CONTACT_PHONE',
   'QUOTE_EXPIRED',
   'COD_NOT_ELIGIBLE',
+  'PAYMENT_METHOD_UNAVAILABLE',
+  'DRAFT_NOT_PENDING',
+  'DRAFT_INVALID',
+  'DRAFT_EXPIRED',
+  'ACCOUNT_DISABLED',
+  'RESOURCE_NOT_FOUND',
+  'IDEMPOTENCY_KEY_REUSED',
   'AGENT_ORDER_LIMIT',
   'THREAD_ARCHIVED',
   'RATE_LIMITED',
 ];
+/** Truthful spoken-reason mapping: the model relays detail/hint verbatim in
+ * plain words and never invents a different cause (e.g. "out of stock" is
+ * only for ITEM_UNAVAILABLE / INVENTORY_INSUFFICIENT). */
+const errorDetails: Readonly<Record<string, { detail: string; hint: string; retryable: boolean }>> =
+  {
+    CANDIDATE_NOT_RESOLVED: {
+      detail: 'The item was not matched to a searched product in this message yet.',
+      hint: 'Search again, or use ask_cart_choice with the exact product, then try the add once more before telling the customer.',
+      retryable: true,
+    },
+    ITEM_UNAVAILABLE: {
+      detail: 'The matched item is currently unavailable.',
+      hint: 'Say the item is unavailable and offer an available alternative. Do not give any other reason.',
+      retryable: false,
+    },
+    CART_CHOICE_REQUIRED: {
+      detail: 'The size or number of packs still needs to be confirmed.',
+      hint: 'Use ask_cart_choice now instead of reporting failure.',
+      retryable: true,
+    },
+    PRICE_CHANGED: {
+      detail: 'The price of this item has changed since it was shown.',
+      hint: 'Search again to confirm the current price, then try again.',
+      retryable: true,
+    },
+    INVENTORY_INSUFFICIENT: {
+      detail: 'Availability changed for an item in the cart.',
+      hint: 'Tell the customer availability changed and show the cart so they can review.',
+      retryable: false,
+    },
+    ADDRESS_NOT_SERVICEABLE: {
+      detail: 'Delivery is not available to that address yet.',
+      hint: 'Say delivery is not available there yet and ask for another saved address or a different area.',
+      retryable: false,
+    },
+    ADDRESS_REQUIRED: {
+      detail: 'A delivery address is needed before ordering.',
+      hint: 'Ask the customer to add or confirm a delivery address. Adding items to the cart does not need an address.',
+      retryable: false,
+    },
+    PAYMENT_METHOD_UNAVAILABLE: {
+      detail: 'The selected payment method is not available for this order.',
+      hint: 'Tell the customer that payment method is not available for this order and cash on delivery may be an option. Do not retry the same payment method.',
+      retryable: false,
+    },
+    DRAFT_NOT_PENDING: {
+      detail: 'This order confirmation is no longer pending.',
+      hint: 'Ask the customer to review their cart and place the order again; do not claim the order exists.',
+      retryable: false,
+    },
+    DRAFT_INVALID: {
+      detail: 'The order confirmation details have changed.',
+      hint: 'Tell the customer to review the cart and confirm the order again.',
+      retryable: false,
+    },
+    DRAFT_EXPIRED: {
+      detail: 'The order confirmation has expired.',
+      hint: 'Ask the customer to review their cart and confirm the order again.',
+      retryable: false,
+    },
+    ACCOUNT_DISABLED: {
+      detail: 'This account cannot place orders right now.',
+      hint: 'Tell the customer their account is currently disabled and suggest contacting support.',
+      retryable: false,
+    },
+    RESOURCE_NOT_FOUND: {
+      detail: 'The requested item could not be found.',
+      hint: 'Say it could not be found and offer to search again.',
+      retryable: false,
+    },
+    IDEMPOTENCY_KEY_REUSED: {
+      detail: 'This action was already submitted with different details.',
+      hint: 'Do not retry blindly; show the current cart or order state instead.',
+      retryable: false,
+    },
+  };
 const issueCards: Readonly<
   Record<string, { type: AgentCardType; title: string; description: string }>
 > = {
@@ -148,9 +232,14 @@ export class AgentToolKit {
                 payload: { title: issue.title, description: issue.description },
               },
             });
+          const detail = errorDetails[code];
           return JSON.stringify({
             ok: false,
-            error: { code, retryable: code === 'TOOL_UNAVAILABLE' },
+            error: {
+              code,
+              retryable: detail?.retryable ?? code === 'TOOL_UNAVAILABLE',
+              ...(detail ? { detail: detail.detail, hint: detail.hint } : {}),
+            },
           });
         } finally {
           this.totalToolMs += performance.now() - started;

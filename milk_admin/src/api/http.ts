@@ -2,6 +2,18 @@
 // Same-origin requests, cookie-only auth (credentials: 'include'), CSRF token
 // header on mutations. Tokens/session data NEVER touch web storage.
 
+// ── API base (AF4) ──────────────────────────────────────────────────────────
+// Same-origin by default (dev proxy / same-domain deploy). Set VITE_API_URL
+// at build time for cross-origin deploys (e.g. Vercel portal -> API origin);
+// cookie auth uses credentials:'include' so cross-origin sessions work.
+function apiBase(): string {
+  const raw = (import.meta.env.VITE_API_URL as string | undefined)?.trim().replace(/\/+$/, '')
+  return raw ?? ''
+}
+function apiUrl(path: string): string {
+  return `${apiBase()}${path}`
+}
+
 export interface ProblemBody {
   type?: string
   title?: string
@@ -93,7 +105,7 @@ let refreshPromise: Promise<string> | null = null
 function refreshSession(): Promise<string> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
-      const res = await fetch('/v1/admin/auth/session', {
+      const res = await fetch(apiUrl('/v1/admin/auth/session'), {
         method: 'GET',
         credentials: 'include',
         headers: { Accept: 'application/json' },
@@ -121,7 +133,7 @@ async function requestOnce<T>(path: string, opts: RequestOptions): Promise<T> {
     headers['Content-Type'] = 'application/json'
     if (csrfToken) headers['x-admin-csrf'] = csrfToken
   }
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     method,
     credentials: 'include',
     headers,

@@ -18,6 +18,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { FlyToCartProvider } from '@/components/animations/FlyToCart';
 import { PushCoordinator } from '@/components/connected/PushNotifications';
+import { PermissionPromptHost } from '@/components/ui/PermissionPromptHost';
 import { colors } from '@/constants/theme';
 
 export { ErrorBoundary } from 'expo-router';
@@ -52,6 +53,7 @@ export default function RootLayout() {
         <KeyboardProvider preserveEdgeToEdge>
         <FlyToCartProvider>
           <PushCoordinator />
+          <PermissionPromptHost />
           <StatusBar style="dark" />
           <Stack
             screenOptions={{

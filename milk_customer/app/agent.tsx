@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomUUID } from 'expo-crypto';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, AppState, FlatList, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Image } from 'expo-image';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,6 +15,9 @@ import { BottomSheet } from '@/components/ui/BottomSheet';
 import { addressContinuationKey, continuationText, lastShoppingRequest, readAddressContinuation, type AddressContinuation } from '@/src/agent/address-continuation';
 import { decisionWasRecorded } from '@/src/agent/confirmation-recovery';
 import { agentClient, agentTurnBlocker } from '@/src/agent/client';
+import { useAudioRecorder } from 'expo-audio';
+import { createDeviceDictationDeps, startDictation, type DictationSession } from '@/src/agent/dictation';
+import { loadAgentAvailability } from '@/src/agent/availability';
 import { pendingCardActionKey, readPendingCardAction, type PendingCardAction } from '@/src/agent/pending-card-action';
 import { toolActivity, updateActiveTools } from '@/src/agent/activity';
 import { agentStrings } from '@/src/agent/strings';
@@ -34,8 +37,12 @@ import {
 } from '@/src/agent/cart-choice';
 import { welcomeFor } from '@/src/agent/welcome';
 import { MiloOrb } from '@/components/connected/MiloOrb';
+import { BackButton } from '@/components/connected/BackButton';
+import { useVoiceSessionStore } from '@/store/voiceSessionStore';
+import { joinMessageDelta } from '@/src/agent/message-text';
 import { miloGreetingFor, orbPressAction, VoiceConversationController, type VoiceState } from '@/src/agent/voice';
 import { createNativeVoicePorts, requestVoiceAccess, voiceAccessGranted, voiceSupported } from '@/src/agent/voice-native';
+import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { images } from '@/constants/assets';
 
 const initialConfig: AgentConfig = { enabled: false, suggestedPrompts: [], maxMessageChars: 2000, disclosureVersion: '1', supportedLocales: ['en'] };
@@ -57,7 +64,7 @@ export default function AssistantScreen() {
 
 function AssistantConversation({ userId, locale, initialThreadId, profileName, nudgeName }: { userId: string; locale: AgentLocale; initialThreadId?: string; profileName: string; nudgeName: string }) {
   const insets = useSafeAreaInsets(), t = agentStrings(locale);
-  const [config, setConfig] = useState(initialConfig), [consent, setConsent] = useState<'loading' | 'required' | 'accepted'>('loading');
+  const [config, setConfig] = useState(initialConfig), [consent, setConsent] = useState<'loading' | 'required' | 'accepted' | 'disabled'>('loading');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [thread, setThread] = useState<AgentThread | null>(null), [input, setInput] = useState('');
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [status, setStatus] = useState('');
@@ -81,8 +88,23 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const [addressSeed, setAddressSeed] = useState<{ addressId?: string; line1?: string; line2?: string; pincode?: string; phone?: string; contact?: string; focus?: 'line1' | 'pincode' | 'phone' } | undefined>();
   const [streaming, setStreaming] = useState(false);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
+  const [micBlocked, setMicBlocked] = useState(false);
   const [voiceInterim, setVoiceInterim] = useState('');
   const voiceController = useRef<VoiceConversationController | null>(null);
+  // VX8-4: cow-tap (interrupt) handler refs for the shared voice-session store.
+  const cowTapRef = useRef<(() => void) | null>(null);
+  const cowTapHandlerRef = useRef<(() => void) | null>(null);
+  const [dictating, setDictating] = useState(false);
+  const dictationRef = useRef<DictationSession | null>(null);
+  const dictationRecorder = useAudioRecorder({
+    extension: '.m4a', sampleRate: 16000, numberOfChannels: 1, bitRate: 64000, isMeteringEnabled: false,
+    android: { outputFormat: 'mpeg4', audioEncoder: 'aac' },
+    ios: { outputFormat: 'm4a', audioQuality: 64 },
+    web: {},
+  });
+  const dictationStartingRef = useRef(false);
+  const dictationActive = () =>
+    Boolean(dictationRef.current || dictationStartingRef.current || dictationRecorder.isRecording);
   const voiceSend = useRef<(text: string) => void>(() => undefined);
   const profileNameRef = useRef(profileName);
   const [pendingAttach, setPendingAttach] = useState<{ threadId: string; runId: string } | null>(null);
@@ -136,12 +158,36 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
     void accessToken().then(token => customerDetailsApi.notificationPreferences(token)).then(preferences => {
       if (active) setAlertsEnabled(preferences.find(item => item.category === 'ASSISTANT_UPDATES')?.enabled === true);
     }).catch(() => { if (active) setAlertsEnabled(false); });
-    void Promise.all([agentClient.config(locale), agentClient.consentStatus()]).then(async ([settings, state]) => {
+    void (async () => {
+      // REWORK-2C: staged load — each failure gets its own honest state
+      // instead of one collapsed "unavailable" + stuck spinner.
+      let settings: AgentConfig;
+      try {
+        settings = await agentClient.config(locale);
+      } catch {
+        if (active) { setError(t.error); setConsent('loading'); }
+        return;
+      }
       if (!active) return;
       setConfig(settings);
-      if (!settings.enabled) throw new Error('AGENT_DISABLED');
+      if (!settings.enabled) { setConsent('disabled'); setError(t.disabled); return; }
+      let state: { accepted: boolean; version: string };
+      try {
+        state = await loadAgentAvailability(() => agentClient.consentStatus());
+      } catch {
+        if (active) { setError(t.error); setConsent('loading'); }
+        return;
+      }
+      if (!active) return;
       if (!state.accepted || state.version !== settings.disclosureVersion) { setConsent('required'); return; }
-      const current = initialThreadId ? await agentClient.thread(initialThreadId) : await agentClient.current();
+      let current: AgentThread;
+      try {
+        current = initialThreadId ? await agentClient.thread(initialThreadId) : await agentClient.current();
+      } catch {
+        // Consent IS accepted — keep it; show a retryable error, not a spinner reset.
+        if (active) { setConsent('accepted'); setError(t.error); }
+        return;
+      }
       if (active) { setThread(current); setConsent('accepted'); }
       if (current.status !== 'archived') {
         const job = await agentClient.currentRun(current.id).catch(() => null);
@@ -150,7 +196,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
           if (active) { setThread(latest); setPendingAttach({ threadId: current.id, runId: job.id }); }
         } else if (active && job?.state === 'failed') setError(agentRunErrorMessage(job.errorCode ?? 'AGENT_UNAVAILABLE', 'send this message'));
       }
-    }).catch(() => { if (active) { setError(t.error); setConsent('loading'); } });
+    })();
     return () => { active = false; mounted.current = false; controller.current?.abort(); };
   }, [locale, t.error, initialThreadId, loadAttempt]);
 
@@ -281,7 +327,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
         const delta = event.data.text;
         hasReply = true;
         if (!activeTools.length && !waitingForConfirmation) setStatus('');
-        setThread(current => current ? { ...current, messages: current.messages.map(message => message.id === temporaryId ? { ...message, text: message.text + delta } : message) } : current);
+        setThread(current => current ? { ...current, messages: current.messages.map(message => message.id === temporaryId ? { ...message, text: joinMessageDelta(message.text, delta) } : message) } : current);
         voiceController.current?.handleAgentDelta(delta);
       }
       if (event.event === 'card') {
@@ -373,31 +419,122 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
     const current = pending.current?.text === text ? pending.current : { id: randomUUID(), text, choice };
     pending.current = current; setCanRetry(true); setInput(''); void run('message', current);
   };
+  const voicePortsRef = useRef<ReturnType<typeof createNativeVoicePorts> | null>(null);
   const getVoiceController = () => {
     if (!voiceController.current) {
       let controller!: VoiceConversationController;
       const ports = createNativeVoicePorts({
-        onResult: (text, isFinal) => controller.handleResult(text, isFinal),
+        onResult: (text, isFinal, alternatives) => controller.handleResult(text, isFinal, alternatives),
         onEnd: () => controller.handleRecognizerEnd(),
-        onError: () => controller.handleRecognizerError(),
+        onError: code => controller.handleRecognizerError(code),
+        onStarted: () => controller.handleRecognizerStarted(),
+        onVolumeLevel: value => controller.handleVolumeLevel(value),
       });
+      voicePortsRef.current = ports;
       controller = new VoiceConversationController({
         ...ports,
         locale,
         greeting: () => miloGreetingFor(profileNameRef.current, t.miloGreeting, t.miloGreetingNoName),
+        thinkingFillers: () => [t.thinkingFiller1, t.thinkingFiller2, t.thinkingFiller3],
         onSend: text => voiceSend.current(text),
-        onState: (state, interim) => { setVoiceState(state); setVoiceInterim(interim); },
+        onState: (state, interim) => {
+          setVoiceState(state);
+          setVoiceInterim(interim);
+          // VX8-4: mirror into the shared store (chat orb unchanged — it
+          // still reads the local state above).
+          useVoiceSessionStore.getState().setVoiceState(state, interim, controller.active);
+        },
       });
+      // VX8-4: register the cow-tap interrupt handler for this owner.
+      const cowTapHandler = () => cowTapRef.current?.();
+      cowTapHandlerRef.current = cowTapHandler;
+      useVoiceSessionStore.getState().setInterrupt(cowTapHandler);
       voiceController.current = controller;
     }
     return voiceController.current;
   };
   const toggleVoice = async () => {
+    if (dictationActive()) { void toggleDictation(); return; }
     const existing = voiceController.current;
-    if (existing?.active) { existing.stop(); return; }
+    // VX4: mic tap semantics — standby wakes into conversation, listening
+    // stops, waking/thinking/speaking interrupts. (Old code stopped the
+    // controller whenever active, so tapping the mic in standby — the
+    // state auto-start leaves — just turned it off.)
+    if (existing?.active) {
+      if (existing.state === 'standby') { existing.wake(); return; }
+      if (existing.state === 'listening') { existing.stop(); return; }
+      existing.interrupt();
+      return;
+    }
     if (!voiceSupported()) { setError(t.voiceUnsupported); return; }
-    if (!(await voiceAccessGranted()) && !(await requestVoiceAccess())) { setError(t.voicePermissionDenied); return; }
-    getVoiceController().startStandby();
+    if (!(await voiceAccessGranted())) {
+      // One-line explainer first (store guidance), then the SYSTEM dialog.
+      // After UX2 (RECORD_AUDIO restored) the dialog can actually appear.
+      const proceed = await confirmPermission({ title: t.title, message: t.voicePermissionDenied, allowLabel: t.agree, declineLabel: t.decline, icon: 'mic-outline' });
+      if (!proceed) return;
+      if (!(await requestVoiceAccess())) {
+        // Permanently denied ("don't ask again") — only Settings can fix it.
+        setMicBlocked(true);
+        setError(t.voicePermissionDenied);
+        return;
+      }
+    }
+    setMicBlocked(false);
+    if (dictationActive()) { void toggleDictation(); return; }
+    // VX4: from idle the mic tap listens directly — no standby/wake-word
+    // trap where the user must repeat "Hey Milo" to be heard.
+    getVoiceController().start();
+  };
+  // Meta STT push-to-talk dictation (long-press mic): record -> transcribe
+  // via the server (muse-voice-transcribe-1.0) -> send as a normal message.
+  // Tap semantics for voice conversation are unchanged.
+  const toggleDictation = async () => {
+    if (dictationRef.current) {
+      const session = dictationRef.current;
+      dictationRef.current = null;
+      setDictating(false);
+      try {
+        const text = await session.stopAndTranscribe();
+        if (text) send(text);
+      } catch {
+        setError(t.sttFailed);
+      }
+      return;
+    }
+    if (dictationActive()) return;
+    if (voiceController.current?.active) voiceController.current.stop();
+    dictationStartingRef.current = true;
+    try {
+      dictationRef.current = await startDictation(
+        createDeviceDictationDeps(
+          audioBase64 => agentClient.transcribe(audioBase64),
+          dictationRecorder,
+          () =>
+            confirmPermission({
+              title: t.title,
+              message: t.voicePermissionDenied,
+              allowLabel: t.agree,
+              declineLabel: t.decline,
+              icon: 'mic-outline',
+            }),
+        ),
+      );
+      if (AppState.currentState !== 'active') {
+        // Backgrounded while permission/start was in flight: cancel the
+        // just-started recording instead of leaving the mic running unseen.
+        const landed = dictationRef.current;
+        dictationRef.current = null;
+        void landed?.cancel();
+        return;
+      }
+      setDictating(true);
+      setMicBlocked(false);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'DICTATION_PERMISSION_BLOCKED') setMicBlocked(true);
+      setError(error instanceof Error && (error.message === 'DICTATION_PERMISSION_DENIED' || error.message === 'DICTATION_PERMISSION_BLOCKED') ? t.voicePermissionDenied : t.sttFailed);
+    } finally {
+      dictationStartingRef.current = false;
+    }
   };
   const pressOrb = () => {
     const controller = voiceController.current;
@@ -410,22 +547,59 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       default: void toggleVoice();
     }
   };
+  // VX8-4: keep the registered cow-tap pointing at the latest pressOrb.
+  useEffect(() => { cowTapRef.current = pressOrb; });
   const currentThreadId = thread?.id;
   const currentThreadStatus = thread?.status;
   useEffect(() => {
     if (consent !== 'accepted' || !currentThreadId || currentThreadStatus === 'archived') return undefined;
     let cancelled = false;
-    void (async () => {
-      if (voiceSupported() && (await voiceAccessGranted()) && !cancelled) getVoiceController().startStandby();
-    })();
-    return () => { cancelled = true; };
+    // VX7/H5: retry gates every 10s until standby is actually live (the old
+    // one-shot check stranded chat standby forever on a cold-start race).
+    const tick = async () => {
+      if (cancelled || voiceController.current?.active || dictationActive()) return;
+      if (voiceSupported() && (await voiceAccessGranted().catch(() => false)) && !cancelled && !dictationActive()) {
+        getVoiceController().startStandby();
+      }
+    };
+    void tick();
+    const iv = setInterval(() => { void tick(); }, 10000);
+    return () => { cancelled = true; clearInterval(iv); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [consent, currentThreadId, currentThreadStatus]);
+  // VX7/H5: resume re-arms standby (chat previously had no AppState recovery).
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', next => {
+      if (next === 'background' || next === 'inactive') {
+        // VX8 audit: backgrounding mid-dictation cancels the recording
+        // instead of leaving the mic/recorder running unseen.
+        if (dictationRef.current) {
+          const session = dictationRef.current;
+          dictationRef.current = null;
+          setDictating(false);
+          void session.cancel();
+        }
+        return;
+      }
+      if (next !== 'active') return;
+      if (consent !== 'accepted' || !currentThreadId || currentThreadStatus === 'archived') return;
+      if (dictationActive()) return;
+      const c = voiceController.current;
+      if (c?.active && c.state !== 'error') return;
+      void (async () => {
+        if (voiceSupported() && !dictationActive() && (await voiceAccessGranted().catch(() => false)) && !dictationActive()) getVoiceController().startStandby();
+      })();
+    });
+    return () => { sub.remove(); };
+  }, [consent, currentThreadId, currentThreadStatus]);
+  // AF7: the Home "Hey Milo" wake-remainder handoff is deleted with the
+  // dead global-wake hook — the signed-in shell's VoiceOverlay owns wake
+  // in-place now and never navigates here with a remainder to dispatch.
   // Consent withdrawn or thread archived: the mic must stop with the chat.
   useEffect(() => {
     if (consent !== 'accepted' || currentThreadStatus === 'archived') voiceController.current?.stop();
   }, [consent, currentThreadStatus]);
-  useEffect(() => () => { voiceController.current?.stop(); }, []);
+  useEffect(() => () => { voiceController.current?.stop(); void dictationRef.current?.cancel().catch(() => undefined); try { voicePortsRef.current?.dispose(); } catch { /* already disposed */ } voicePortsRef.current = null; useVoiceSessionStore.getState().clearInterrupt(cowTapHandlerRef.current); cowTapHandlerRef.current = null; }, []);
   const setRecoverCardAction = (recover: boolean) => setCardStorage(current =>
     current && current.threadId === thread?.id ? { ...current, recover } : current,
   );
@@ -444,8 +618,11 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
         pendingCardAction: !!pendingCardAction.current, pendingChoice: !!pendingChoice.current,
       });
       if (blocker) {
-        voiceController.current?.interrupt();
-        setError(blocker === 'archived' ? t.archived : blocker === 'cartBusy' ? t.cartUpdatePending : t.voiceBusy);
+        const message = blocker === 'archived' ? t.archived : blocker === 'cartBusy' ? t.cartUpdatePending : t.voiceBusy;
+        setError(message);
+        // VX4: speak the blocker instead of silently interrupt()ing back
+        // to listening — the user hears why their words were not sent.
+        voiceController.current?.say(message);
         return;
       }
       send(text);
@@ -634,23 +811,25 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   };
   const choicePending = !!activeChoice;
   const footerStatus = status || (consent === 'loading' ? t.loading : '') || (choicePending && !streaming && !busy ? t.activityChoice : '');
-  const voiceLabel = voiceState === 'listening' ? (voiceInterim.trim() ? voiceInterim.trim() : t.voiceListening)
+  const voiceLabel = dictating ? t.dictationStop : voiceState === 'listening' ? (voiceInterim.trim() ? voiceInterim.trim() : t.voiceListening)
     : voiceState === 'speaking' || voiceState === 'waking' ? t.voiceSpeaking
     : voiceState === 'thinking' ? t.thinking
     : voiceState === 'error' ? t.error
     : voiceState === 'standby' ? t.voiceWakeHint : undefined;
   return <View style={[styles.root, { paddingTop: insets.top }]}>
-    <View style={styles.header}><Pressable accessibilityRole="button" accessibilityLabel={t.close} hitSlop={12} onPress={() => router.back()}><Ionicons name="arrow-back" size={24} color="#263520" /></Pressable><Text style={styles.headerTitle}>{t.title}</Text>{consent === 'accepted' && <><Pressable accessibilityRole="button" accessibilityLabel="Chat history" hitSlop={10} disabled={busy || streaming} onPress={() => { setHistoryOpen(true); void loadChatHistory(); }} style={styles.headerButton}><Ionicons name="time-outline" size={23} color="#365a25" /></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Ask support" hitSlop={10} onPress={() => setSupportOpen(true)} style={styles.headerButton}><Ionicons name="headset-outline" size={23} color="#365a25" /></Pressable><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={newChat} style={styles.headerButton}><Text style={styles.link}>{t.newChat}</Text></Pressable></>}</View>
-    {consent === 'required' ? <View style={styles.consent}><Ionicons name="chatbubble-ellipses-outline" size={36} color="#405f29" /><Text style={styles.heading}>{t.consentTitle}</Text><Text style={styles.body}>{t.consentBody}</Text>{!!error && <Text style={styles.error}>{error}</Text>}<Pressable accessibilityRole="button" disabled={busy} onPress={() => void accept()} style={styles.primary}><Text style={styles.primaryText}>{t.agree}</Text></Pressable><Pressable accessibilityRole="button" onPress={() => router.back()} style={styles.secondary}><Text style={styles.link}>{t.decline}</Text></Pressable></View>
-    : consent === 'loading' && !thread ? <View style={styles.consent}><View style={styles.branding}><Image source={images.profileBanner} style={styles.brandArt} contentFit="cover" cachePolicy="memory-disk" accessibilityLabel="DairyDirect farm" /><View style={styles.brandRow}><ActivityIndicator size="small" color="#405f29" /><Text style={styles.body} accessibilityLiveRegion="polite">{error ? '' : t.opening}</Text></View></View>{!!error && <><Text style={styles.error}>{error}</Text><Pressable accessibilityRole="button" onPress={() => { setError(''); setLoadAttempt(value => value + 1); }} style={styles.primary}><Text style={styles.primaryText}>{t.retry}</Text></Pressable><Pressable accessibilityRole="button" onPress={() => router.back()} style={styles.secondary}><Text style={styles.link}>{t.close}</Text></Pressable></>}</View>
+    <View style={styles.header}><BackButton accessibilityLabel={t.close} /><Text style={styles.headerTitle}>{t.title}</Text>{consent === 'accepted' && <><Pressable accessibilityRole="button" accessibilityLabel="Chat history" hitSlop={10} disabled={busy || streaming} onPress={() => { setHistoryOpen(true); void loadChatHistory(); }} style={styles.headerButton}><Ionicons name="time-outline" size={23} color="#365a25" /></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Ask support" hitSlop={10} onPress={() => setSupportOpen(true)} style={styles.headerButton}><Ionicons name="headset-outline" size={23} color="#365a25" /></Pressable><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={newChat} style={styles.headerButton}><Text style={styles.link}>{t.newChat}</Text></Pressable></>}</View>
+    {consent === 'disabled' ? <View style={styles.consent}><Ionicons name="chatbubble-ellipses-outline" size={36} color="#405f29" /><Text style={styles.heading}>{t.disabled}</Text><Text style={styles.body}>{t.error}</Text><Pressable accessibilityRole="button" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} style={styles.secondary}><Text style={styles.link}>{t.close}</Text></Pressable></View>
+    : consent === 'required' ? <View style={styles.consent}><Ionicons name="chatbubble-ellipses-outline" size={36} color="#405f29" /><Text style={styles.heading}>{t.consentTitle}</Text><Text style={styles.body}>{t.consentBody}</Text>{!!error && <Text style={styles.error}>{error}</Text>}<Pressable accessibilityRole="button" disabled={busy} onPress={() => void accept()} style={styles.primary}><Text style={styles.primaryText}>{t.agree}</Text></Pressable><Pressable accessibilityRole="button" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} style={styles.secondary}><Text style={styles.link}>{t.decline}</Text></Pressable></View>
+    : consent === 'loading' && !thread ? <View style={styles.consent}><View style={styles.branding}><Image source={images.profileBanner} style={styles.brandArt} contentFit="cover" cachePolicy="memory-disk" accessibilityLabel="DairyDirect farm" /><View style={styles.brandRow}><ActivityIndicator size="small" color="#405f29" /><Text style={styles.body} accessibilityLiveRegion="polite">{error ? '' : t.opening}</Text></View></View>{!!error && <><Text style={styles.error}>{error}</Text><Pressable accessibilityRole="button" onPress={() => { setError(''); setLoadAttempt(value => value + 1); }} style={styles.primary}><Text style={styles.primaryText}>{t.retry}</Text></Pressable><Pressable accessibilityRole="button" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} style={styles.secondary}><Text style={styles.link}>{t.close}</Text></Pressable></>}</View>
     : <KeyboardAvoidingView style={styles.grow} behavior="padding" automaticOffset>
       <FlatList ref={list} data={thread?.messages ?? []} keyExtractor={item => item.id} renderItem={renderMessage} contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled" onScroll={event => { const {contentOffset,contentSize,layoutMeasurement} = event.nativeEvent; shouldScrollToEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 100; }} scrollEventThrottle={32} onContentSizeChange={() => { if (shouldScrollToEnd.current) list.current?.scrollToEnd({ animated: false }); }} ListFooterComponent={footerStatus ? <Text style={styles.activity} accessibilityLiveRegion="polite">{footerStatus}</Text> : undefined} ListHeaderComponent={thread?.nextCursor ? <Pressable accessibilityRole="button" disabled={loadingHistory} onPress={() => void loadEarlier()} style={styles.chip}><Text style={styles.link}>{loadingHistory ? t.loadingEarlier : t.earlier}</Text></Pressable> : undefined} ListEmptyComponent={<View style={styles.empty}><Text style={styles.heading}>{welcomeFor(thread?.id)}</Text><View style={styles.suggestions}>{config.suggestedPrompts.map(prompt => <Pressable key={prompt} style={styles.chip} onPress={() => send(prompt)} accessibilityRole="button"><Text style={styles.link}>{prompt}</Text></Pressable>)}</View></View>} />
       {showBrowseNotice && <View style={styles.browseNotice}><Text style={styles.browseText}>{pushStatus === 'enabled' && alertsEnabled ? t.browseNotice : t.browseNoticeNoPush}</Text><Pressable accessibilityRole="button" accessibilityLabel={t.dismissNotice} hitSlop={8} onPress={() => setShowBrowseNotice(false)}><Ionicons name="close" size={18} color="#526c39" /></Pressable></View>}
       {nudgeVisible && <View style={styles.browseNotice}><Pressable accessibilityRole="button" disabled={busy || streaming} style={{ flex: 1 }} onPress={() => { setInput(`Show me ${nudgeName} again`); setNudgeVisible(false); }}><Text style={styles.browseText}>Suggested: Show me {nudgeName} again</Text><Text style={styles.link}>Use suggestion</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Dismiss suggestion" hitSlop={8} onPress={() => setNudgeVisible(false)}><Ionicons name="close" size={18} color="#526c39" /></Pressable></View>}
       {recoverCardAction && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart update needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const action = pendingCardAction.current; if (action) void cardAction(action.cardId, action.action, JSON.parse(action.payload) as Record<string, unknown>); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
       {recoverChoice && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart choice needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const choice = pendingChoice.current; if (choice) void cardAction(choice.cardId, 'cart_choice', { choiceId: choice.choiceId, choiceVersion: choice.choiceVersion, variantId: choice.variantId, quantity: choice.quantity }).catch(() => undefined); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
-      {!!error && <View style={styles.errorRow}><Text style={styles.error}>{error}</Text>{canRetry ? <Pressable onPress={() => send(pending.current?.text)}><Text style={styles.link}>{t.retry}</Text></Pressable> : consent === 'loading' ? <Pressable onPress={() => { setError(''); setLoadAttempt(value => value + 1); }}><Text style={styles.link}>{t.retry}</Text></Pressable> : null}</View>}
-      {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}><Pressable style={[styles.voiceButton, voiceState !== 'idle' && styles.voiceButtonActive]} accessibilityRole="button" accessibilityLabel={voiceState !== 'idle' ? t.stop : t.voiceWakeHint} onPress={() => void toggleVoice()}><Ionicons name={voiceState !== 'idle' ? 'mic-off-outline' : 'mic-outline'} size={20} color="#fff" /></Pressable><TextInput style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} /><Pressable style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
+      {!!error && <View style={styles.errorRow}><Text style={styles.error}>{error}</Text>{micBlocked ? <Pressable onPress={() => { void Linking.openSettings().catch(() => undefined); }}><Text style={styles.link}>{t.openSettings}</Text></Pressable> : canRetry ? <Pressable onPress={() => send(pending.current?.text)}><Text style={styles.link}>{t.retry}</Text></Pressable> : consent === 'loading' ? <Pressable onPress={() => { setError(''); setLoadAttempt(value => value + 1); }}><Text style={styles.link}>{t.retry}</Text></Pressable> : null}</View>}
+      {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}><Pressable style={[styles.voiceButton, (dictating || voiceState !== 'idle') && styles.voiceButtonActive]} accessibilityRole="button" accessibilityLabel={dictating ? t.dictationStop : voiceState !== 'idle' ? t.stop : t.voiceWakeHint} onPress={() => (dictationActive() ? void toggleDictation() : void toggleVoice())} onLongPress={() => void toggleDictation()}><Ionicons name={dictating ? 'stop' : voiceState !== 'idle' ? 'mic-off-outline' : 'mic-outline'} size={20} color="#fff" /></Pressable><TextInput style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} placeholderTextColor="#98866F" /><Pressable style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
+      {voiceState !== 'idle' && typeof voiceController.current?.getDiagnostics === 'function' ? <Text style={styles.status}>{voiceController.current.getDiagnostics()}</Text> : null}
     </KeyboardAvoidingView>}
     {consent === 'accepted' && thread?.status !== 'archived' ? <MiloOrb state={voiceState} label={voiceLabel} accessibilityLabel={voiceLabel ?? t.voiceWakeHint} onPress={pressOrb} /> : null}
     <AddressPanel visible={addressOpen} seed={addressSeed} onClose={() => setAddressOpen(false)} onAddressSaved={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:true,selected:false});}} onLocationConfirmed={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:false,selected:true});}} />

@@ -3,11 +3,13 @@ import { createReadTools } from '../../../src/modules/agent/infrastructure/read-
 import {
   addAgentCartItem,
   createWriteTools,
+  mentionSurvivesLongerNameStrip,
 } from '../../../src/modules/agent/infrastructure/write-tools.js';
 import { AgentToolKit } from '../../../src/modules/agent/infrastructure/tool-kit.js';
 import {
   AgentCandidateStore,
   assertWriteCandidate,
+  requestedAddQuantity,
   stableOperationHash,
 } from '../../../src/modules/agent/infrastructure/product-candidates.js';
 import {
@@ -164,11 +166,17 @@ describe('candidate validation', () => {
       BUTTERMILK,
     );
     expect(() => assertWriteCandidate(candidates, { variantId: BUTTER, quantity: 1 })).toThrow(
-      'ITEM_UNAVAILABLE',
+      'CANDIDATE_NOT_RESOLVED',
     );
     expect(() => assertWriteCandidate(undefined, { variantId: BUTTERMILK, quantity: 1 })).toThrow(
-      'ITEM_UNAVAILABLE',
+      'CANDIDATE_NOT_RESOLVED',
     );
+    expect(() =>
+      assertWriteCandidate([{ ...candidates[0]!, availability: 'OUT_OF_STOCK' }], {
+        variantId: BUTTERMILK,
+        quantity: 1,
+      }),
+    ).toThrow('ITEM_UNAVAILABLE');
     expect(() =>
       assertWriteCandidate(candidates, {
         variantId: BUTTERMILK,
@@ -282,9 +290,39 @@ describe('assistant buttermilk regression', () => {
       ),
     );
     expect(outcome.ok).toBe(false);
-    expect(outcome.error.code).toBe('ITEM_UNAVAILABLE');
+    expect(outcome.error.code).toBe('CANDIDATE_NOT_RESOLVED');
+    expect(outcome.error.hint).toMatch(/ask_cart_choice/);
     expect(transaction).not.toHaveBeenCalled();
     expect(putItem).not.toHaveBeenCalled();
+  });
+
+  test('VX8 audit: requestedAddQuantity resolves explicit sentences via fallback phrases', () => {
+    const base = {
+      productId: 'p-a2',
+      productKey: 'a2milk',
+      phrase: 'A2 Milk',
+      name: 'A2 Milk',
+      sellingPaise: '5500',
+      availability: 'AVAILABLE',
+      maxPerOrder: 10,
+    };
+    const chosen = { ...base, variantId: 'v500', variantName: '500 ml' };
+    const other = { ...base, variantId: 'v250', variantName: '250 ml' };
+    // Product phrase absent but size + quantity present: last-word anchor parses.
+    expect(requestedAddQuantity('add 2 packs of 500 ml milk', chosen, [chosen, other])).toBe(2);
+    // Product named but size missing with two sizes: choice required.
+    expect(() => requestedAddQuantity('add 2 packs of A2 milk', chosen, [chosen, other])).toThrow(
+      'CART_CHOICE_REQUIRED',
+    );
+  });
+
+  test('VX8 audit: strip core blocks butter inside buttermilk variants', () => {
+    const longer = ['Buttermilk', 'Butter Milk'];
+    expect(mentionSurvivesLongerNameStrip('add butter milk', ['Butter'], longer)).toBe(false);
+    expect(mentionSurvivesLongerNameStrip('add butter-milk pack', ['Butter'], longer)).toBe(false);
+    expect(mentionSurvivesLongerNameStrip('butter milk and butter', ['Butter'], longer)).toBe(true);
+    expect(mentionSurvivesLongerNameStrip('add butter please', ['Butter'], longer)).toBe(true);
+    expect(mentionSurvivesLongerNameStrip('add curd', ['Butter'], longer)).toBe(false);
   });
 
   test('the resolved Buttermilk variant passes validation', async () => {

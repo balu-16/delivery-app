@@ -2,6 +2,7 @@ import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { ChatResult } from '@langchain/core/outputs';
 import { randomUUID } from 'node:crypto';
+import { isUnsaleableAvailability } from '../product-resolver.js';
 
 /** Scriptable LangChain test double; it does not claim natural-language understanding. */
 export class ScriptedChatModel extends BaseChatModel {
@@ -62,7 +63,12 @@ export class ScriptedChatModel extends BaseChatModel {
       } else if (humanText === 'order 2 milk' && toolName === 'search_products') {
         const items = Array.isArray(result.data?.items)
           ? result.data.items.filter(
-              (item) => item && typeof item === 'object' && item.availability !== 'OUT_OF_STOCK',
+              (item) =>
+                item &&
+                typeof item === 'object' &&
+                !isUnsaleableAvailability(
+                  (item as { availability?: unknown }).availability as string | undefined,
+                ),
             )
           : [];
         message =

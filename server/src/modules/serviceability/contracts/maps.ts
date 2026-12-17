@@ -17,6 +17,8 @@ export interface RouteEstimate {
   distanceMetres: number;
   durationSeconds: number;
   degraded: boolean;
+  /** Road polyline points when the provider supplies geometry (AF6). */
+  points?: Point[];
 }
 export interface MapsPort {
   autocomplete(input: string): Promise<Suggestion[]>;

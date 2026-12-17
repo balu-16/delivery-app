@@ -69,6 +69,8 @@ export class FakeMaps implements MapsPort {
       distanceMetres,
       durationSeconds: Math.ceil(distanceMetres / (this.speedKph / 3.6)),
       degraded: true,
+      // AF6: fake provider has no road geometry — straight segment (degraded).
+      points: [origin, destination],
     };
   }
   async distanceMatrix(origins: Point[], destinations: Point[]): Promise<RouteEstimate[][]> {

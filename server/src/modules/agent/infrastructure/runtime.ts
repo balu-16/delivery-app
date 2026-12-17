@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
-import { createAgent, modelFallbackMiddleware } from 'langchain';
+import { createAgent } from 'langchain';
 import { HumanMessage } from '@langchain/core/messages';
 import { Command } from '@langchain/langgraph';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import { isReplayedConfirmation } from './confirmation-events.js';
 import {
   cannedReply,
+  isCartReadRequest,
   matchCannedIntent,
   priorUserMessageCount,
   rotatingReplyKey,
@@ -53,6 +54,8 @@ import type { CustomerTracking } from '../../dispatch/contracts/tasks.js';
 import type { Serviceability } from '../../serviceability/contracts/serviceability.js';
 import type { CouponValidation } from '../../coupons/contracts/coupons.js';
 import { createAssistantModel, metaAssistantConfigured } from './llm/llm.factory.js';
+import { createMetaTranscriber } from './stt/meta-transcribe.js';
+import { normalizeAudioForMetaTranscribe } from './stt/wav.js';
 import { createReadTools } from './read-tools.js';
 import { AgentToolKit } from './tool-kit.js';
 import { AgentCandidateStore } from './product-candidates.js';
@@ -62,10 +65,10 @@ import { createChoiceTools } from './choice-tools.js';
 import { AgentDrafts } from './drafts.js';
 import { AgentOrderPlacement } from './placement.js';
 import { AgentActions } from './actions.js';
-import { messageDeltaText, sanitizeAgentText } from './guards.js';
-import { historyTrimming } from './middleware.js';
+import { messageDeltaText, normalizeSentenceSpacing, sanitizeAgentText } from './guards.js';
+import { historyTrimming, modelFallback } from './middleware.js';
 import { createNudgeTools } from './nudge-tools.js';
-import { SYSTEM_PROMPT, PROMPT_VERSION } from './prompts/system.base.v2.js';
+import { SYSTEM_PROMPT, PROMPT_VERSION } from './prompts/system.base.v3.js';
 import type { AgentNudges } from './nudges.js';
 import type { AgentRuns, LocalInput, LocalReply } from './runs.js';
 import type { AgentThreads } from './threads.js';
@@ -158,8 +161,46 @@ export class AgentRuntime {
     const candidates = new AgentCandidateStore();
     // The model gets the choice tool only when the turn may need it: an
     // active choice is waiting, or the message carries shopping intent.
-    const choicePending =
-      (await pendingChoice(this.deps.db, context.userId, context.threadId)) !== null;
+    const pending = await pendingChoice(this.deps.db, context.userId, context.threadId);
+    const choicePending = pending !== null;
+    // Seed this message's candidate store from the waiting choice so a
+    // follow-up answer ("2", "500 ml") can complete the add on the model
+    // path without a same-turn re-search.
+    if (pending && context.clientMessageId) {
+      // Choice labels are usually just the size ("500 ml"); resolve the
+      // real product name so seeded candidates carry a usable phrase for
+      // requestedAddQuantity on explicit follow-up adds.
+      let productName = '';
+      const firstProductId = pending.variants[0]?.productId;
+      if (firstProductId) {
+        try {
+          const rows = await sql<{ name: string }>`
+            SELECT name FROM catalog_products WHERE id=${firstProductId}::uuid
+          `.execute(this.deps.db);
+          productName = rows.rows[0]?.name ?? '';
+        } catch {
+          productName = '';
+        }
+      }
+      candidates.set(
+        context.userId,
+        context.clientMessageId,
+        pending.variants.map((variant) => {
+          const name = productName || variant.label;
+          return {
+            productId: variant.productId,
+            variantId: variant.variantId,
+            productKey: canonicalProductKey(name),
+            phrase: name,
+            name,
+            variantName: variant.label !== name ? variant.label : '',
+            sellingPaise: variant.sellingPaise,
+            availability: 'CHECK_AT_CHECKOUT',
+            maxPerOrder: context.maxQuantity,
+          };
+        }),
+      );
+    }
     const shoppingHint = /\b(add|buy|cart|pack|packs|size|quantity)\b/.test(context.userText ?? '');
     const choiceTools =
       choicePending || shoppingHint
@@ -219,6 +260,15 @@ export class AgentRuntime {
       ...choiceTools,
     ];
     const notes = await this.threads.systemNotes(context.userId, context.threadId);
+    const boundFallback = fallback
+      ? (() => {
+          try {
+            return fallback.bindTools?.(tools) ?? fallback;
+          } catch {
+            return fallback;
+          }
+        })()
+      : undefined;
     const graph = createAgent({
       model,
       tools,
@@ -229,7 +279,7 @@ export class AgentRuntime {
           context.maxHistoryTokens,
           notes.map((note) => note.text),
         ),
-        ...(fallback ? [modelFallbackMiddleware(fallback)] : []),
+        ...(boundFallback ? [modelFallback(boundFallback)] : []),
       ],
     });
     return {
@@ -316,6 +366,7 @@ export class AgentRuntime {
       this.emitLocal(replay, emit);
       return true;
     }
+    if (await this.localCartRead(message, emit)) return true;
     const intent = matchCannedIntent(text);
     if (intent !== 'model') return this.localCannedTurn(message, intent, emit);
     const choice = await pendingChoice(this.deps.db, input.userId, input.threadId, input.choice);
@@ -361,6 +412,46 @@ export class AgentRuntime {
         titleForRequest('shopping', offer.product),
       );
       return choiceReply(choice);
+    });
+    this.emitLocal(saved, emit);
+    return true;
+  }
+
+  /**
+   * Deterministic cart read: spoken-friendly items + total from the real
+   * cart, zero model use. Checked before the canned FAQ intents so real
+   * "show my cart" questions never get the generic cart-screen text.
+   */
+  private async localCartRead(input: LocalInput, emit: Emit): Promise<boolean> {
+    if (!isCartReadRequest(input.text)) return false;
+    const cart = await this.deps.cart.get(input.userId);
+    const lines = cart?.lines ?? [];
+    const rupees = (paise: number): string => String(Math.round(paise / 100));
+    let bodyText: string;
+    if (!lines.length) {
+      bodyText =
+        'Your cart is empty right now. Tell me what you would like, and I will add it for you.';
+    } else {
+      const parts = lines.map((line) => {
+        const qty = Number(line.quantity) || 0;
+        const lineTotal = qty * (Number(line.unitPricePaise) || 0);
+        const name = `${line.productName} ${line.variantName}`.trim();
+        return `${name}, quantity ${qty}, for ${rupees(lineTotal)} rupees`;
+      });
+      const total = lines.reduce(
+        (sum, line) => sum + (Number(line.quantity) || 0) * (Number(line.unitPricePaise) || 0),
+        0,
+      );
+      bodyText = `You have ${lines.length} item${lines.length === 1 ? '' : 's'} in your cart. ${parts.join('. ')}. Your cart total is ${rupees(total)} rupees.`;
+    }
+    const saved = await this.runs.completeLocal(input, async (tx) => {
+      await setThreadTitleIfUnset(
+        tx,
+        input.userId,
+        input.threadId,
+        titleForRequest('faq_cart', null),
+      );
+      return { text: bodyText, cards: [] };
     });
     this.emitLocal(saved, emit);
     return true;
@@ -452,7 +543,9 @@ export class AgentRuntime {
           text: replayed
             ? 'That choice was already saved to your cart.'
             : line?.name
-              ? `Added ${quantity} × ${line.name} to your cart.`
+              ? quantity === 1
+                ? `Added one ${line.name} to your cart.`
+                : `Added ${quantity} of ${line.name} to your cart.`
               : 'Added that to your cart.',
           cards: [],
         };
@@ -508,6 +601,23 @@ export class AgentRuntime {
       threadId,
       titleForRequest('model', verifiedProductInText(text, names)),
     );
+  }
+
+  async transcribe(_userId: string, audioBase64: string): Promise<{ text: string }> {
+    if (
+      typeof audioBase64 !== 'string' ||
+      audioBase64.length === 0 ||
+      audioBase64.length > 6_000_000
+    ) {
+      throw new Error('STT_INVALID_AUDIO');
+    }
+    const wav = Buffer.from(audioBase64, 'base64');
+    if (wav.length === 0 || wav.length > 4_500_000) throw new Error('STT_INVALID_AUDIO');
+    const normalized = await normalizeAudioForMetaTranscribe(
+      wav,
+      this.config.get('FFMPEG_PATH') || undefined,
+    );
+    return createMetaTranscriber(this.config).transcribe(normalized);
   }
 
   async cancel(userId: string, threadId: string): Promise<void> {
@@ -663,7 +773,7 @@ export class AgentRuntime {
         runId,
         userId: input.userId,
         threadId: input.threadId,
-        text: answer,
+        text: normalizeSentenceSpacing(answer),
         cards,
         outcome: 'completed',
         latencyMs: Date.now() - started,
@@ -682,13 +792,13 @@ export class AgentRuntime {
       const aborted = signal.aborted || (error instanceof Error && error.message === 'RUN_ABORTED');
       const code = agentFailureCode(error, aborted);
       this.logger.error(
-        `${code}: model=${this.config.get('LLM_PROVIDER')}/${this.config.get('LLM_MODEL')} name=${error instanceof Error ? error.name : 'Error'}`,
+        `${code}: model=${this.config.get('LLM_PROVIDER')}/${this.config.get('LLM_MODEL')} name=${error instanceof Error ? error.name : 'Error'} message=${error instanceof Error ? error.message.slice(0, 240) : 'unknown'}`,
       );
       await this.runs.finish({
         runId,
         userId: input.userId,
         threadId: input.threadId,
-        text: answer,
+        text: normalizeSentenceSpacing(answer),
         cards,
         outcome: aborted ? 'aborted' : 'failed',
         errorCode: code,
@@ -791,7 +901,7 @@ export class AgentRuntime {
         runId,
         userId: input.userId,
         threadId: input.threadId,
-        text: answer,
+        text: normalizeSentenceSpacing(answer),
         cards,
         outcome: 'completed',
         latencyMs: Date.now() - started,
@@ -810,13 +920,13 @@ export class AgentRuntime {
       const aborted = signal.aborted || (error instanceof Error && error.message === 'RUN_ABORTED');
       const code = agentFailureCode(error, aborted);
       this.logger.error(
-        `${code}: model=${this.config.get('LLM_PROVIDER')}/${this.config.get('LLM_MODEL')} name=${error instanceof Error ? error.name : 'Error'}`,
+        `${code}: model=${this.config.get('LLM_PROVIDER')}/${this.config.get('LLM_MODEL')} name=${error instanceof Error ? error.name : 'Error'} message=${error instanceof Error ? error.message.slice(0, 240) : 'unknown'}`,
       );
       await this.runs.finish({
         runId,
         userId: input.userId,
         threadId: input.threadId,
-        text: answer,
+        text: normalizeSentenceSpacing(answer),
         cards,
         outcome: aborted ? 'aborted' : 'failed',
         errorCode: code,

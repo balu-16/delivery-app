@@ -18,6 +18,26 @@ import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
 import { UUID_RE } from '@/src/utils/order-groups';
 
+// REWORK-1 (detail page): same normalisation as Catalog — live data puts the
+// weight in the product NAME ("Apple 400 g") with variantName "Standard pack",
+// while real products invert it ("A2 milk" / "500 ml").
+const SIZE_SUFFIX = /\s*(\d+(?:\.\d+)?\s*(?:g|kg|ml|l|litre|litres|liter|liters))\s*$/i;
+const GENERIC_VARIANT = /^(standard pack|pack|piece|pc|unit|item)$/i;
+function splitSize(name: string): { base: string; size?: string } {
+  const match = SIZE_SUFFIX.exec(name.trim());
+  if (!match) return { base: name.trim() };
+  const base = name.trim().slice(0, match.index).trim();
+  return base ? { base, size: match[1]!.replace(/\s+/g, ' ').trim() } : { base: name.trim() };
+}
+function quantityLabelOf(v: CatalogItem): string {
+  const fromName = splitSize(v.name).size;
+  if (fromName) return fromName;
+  return GENERIC_VARIANT.test(v.variantName.trim()) ? '' : v.variantName.trim();
+}
+function baseNameOf(v: CatalogItem): string {
+  return splitSize(v.name).base || v.name.trim();
+}
+
 export default function ProductDetailPage() {
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ id?: string; variantId?: string }>();
@@ -29,10 +49,12 @@ export default function ProductDetailPage() {
   const toggleFavorite = useCustomer(s => s.toggleFavorite);
   const updateCart = useCustomer(s => s.updateCart);
   const pendingPlacement = useCustomer(s => s.pendingPlacement);
-  const addresses = useCustomer(s => s.addresses);
 
   const [item, setItem] = useState<CatalogItem | null>(null);
   const [allVariants, setAllVariants] = useState<CatalogItem[]>([]);
+  // REWORK-3A: variantIds sourced ONLY from preview (no availability field)
+  // must never claim "In stock at this address".
+  const [previewOnlyIds, setPreviewOnlyIds] = useState<ReadonlySet<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
@@ -44,35 +66,59 @@ export default function ProductDetailPage() {
     try {
       const token = await accessToken();
       if (!selectedAddress) {
-        // No address: use preview to show product, but keep availability guidance.
+        // No address: use preview to show product, plus every sibling that
+        // shares the same base name (Apple 100 g..1000 g are separate
+        // seeded products) so the Quantity selector works pre-address too.
         const page = await customerApi.catalogPreview(token);
-        const found = (page.items as unknown as CatalogItem[]).find(p => p.productId === productId);
-        if (found) setItem(found);
-        else throw new Error('not found');
-        setAllVariants(found ? [found] : []);
+        const items = page.items as unknown as CatalogItem[];
+        const found = items.find(p => p.variantId === variantId) ?? items.find(p => p.productId === productId);
+        if (!found) throw new Error('not found');
+        const base = baseNameOf(found);
+        const siblings = items.filter(p => p.categoryId === found.categoryId && baseNameOf(p) === base);
+        setPreviewOnlyIds(new Set(siblings.map(s => s.variantId)));
+        setItem(found);
+        setAllVariants(siblings.length ? siblings : [found]);
         return;
       }
-      // Product by ID: fetch pages until variant found or cursor ends.
+      // Addressed: fetch this product's variants fully (no early break),
+      // then merge same-base siblings from BOTH the store's loaded catalog
+      // page AND the full preview (server LIMIT 500), so cross-product
+      // weights on unloaded cursor pages still appear as quantities.
+      // Authoritative addressed rows (product fetch) win on variantId
+      // conflicts; preview-only siblings carry preview prices.
       let cursor: string | undefined;
       let found: CatalogItem | undefined;
       const collected: CatalogItem[] = [];
-      let lastNext: string | null = null;
       do {
         const page = await customerApi.product(token, selectedAddress, productId, cursor);
-        collected.push(...page.items);
-        if (variantId) {
-          found = page.items.find(i => i.variantId === variantId);
-          if (found) break;
-        }
+        for (const i of page.items) if (!collected.some(c => c.variantId === i.variantId)) collected.push(i);
+        if (variantId) found = page.items.find(i => i.variantId === variantId) ?? found;
         if (!page.nextCursor) break;
         cursor = page.nextCursor;
-        lastNext = page.nextCursor;
         if (collected.length > 50) break;
       } while (cursor);
       const chosen = found ?? collected[0];
       if (!chosen) throw new Error('not found');
-      setItem(chosen);
-      setAllVariants(collected.length ? collected : [chosen]);
+      const base = baseNameOf(chosen);
+      const merged = [...collected];
+      const previewOnly = new Set<string>();
+      const mergeSibling = (s: CatalogItem) => {
+        if (s.categoryId === chosen.categoryId && baseNameOf(s) === base && !merged.some(m => m.variantId === s.variantId)) merged.push(s);
+      };
+      for (const s of (useCustomer.getState().products ?? []) as CatalogItem[]) mergeSibling(s);
+      try {
+        const preview = await customerApi.catalogPreview(token);
+        for (const s of preview.items as unknown as CatalogItem[]) {
+          const before = merged.length;
+          mergeSibling(s);
+          if (merged.length > before) previewOnly.add(s.variantId);
+        }
+      } catch { /* preview is best-effort sibling completeness */ }
+      setPreviewOnlyIds(previewOnly);
+      // Prefer the deep-linked variant if a merged copy is stale for it.
+      const finalChosen = variantId ? merged.find(m => m.variantId === variantId) ?? chosen : chosen;
+      setItem(finalChosen);
+      setAllVariants(merged.length ? merged : [finalChosen]);
     } catch {
       setError(true);
     } finally { setLoading(false); }
@@ -96,7 +142,7 @@ export default function ProductDetailPage() {
   if (loading && !item) {
     return (
       <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-        <PageHeader title="Product" onBack={() => router.back()} />
+        <PageHeader title="Product" fallbackHref="/products" />
         <CardListSkeleton count={2} label="Loading product" />
       </ScrollView></Screen>
     );
@@ -105,7 +151,7 @@ export default function ProductDetailPage() {
   if (error && !item) {
     return (
       <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-        <PageHeader title="Product" onBack={() => router.back()} />
+        <PageHeader title="Product" fallbackHref="/products" />
         <Card><AppText style={shared.body}>Couldn’t load this product.</AppText><Button label="Try again" variant="soft" size="sm" onPress={() => setRetryCount(c => c + 1)} /></Card>
       </ScrollView></Screen>
     );
@@ -113,8 +159,22 @@ export default function ProductDetailPage() {
 
   if (!item) return null;
 
-  const isFavorite = favorites.includes(item.productId);
+  // Audit-3 Area 2 fix: seed shape gives each weight its own productId,
+  // so the heart must be group-aware (any sibling favorited), and toggling
+  // clears the favorited sibling or favorites the active one — mirroring
+  // Catalog.tsx tile logic. Real shape shares one productId, unaffected.
+  const favoriteProductIds = allVariants.length ? allVariants.map(v => v.productId) : [item.productId];
+  const isFavorite = favoriteProductIds.some(id => favorites.includes(id));
+  const onToggleFavorite = () => {
+    const activeId = favoriteProductIds.find(id => favorites.includes(id));
+    void toggleFavorite(activeId ?? item.productId);
+  };
   const outOfStock = item.availability === 'OUT_OF_STOCK';
+  // REWORK-3A: preview-only rows have no availability — never claim stock.
+  const stockUnknown = previewOnlyIds.has(item.variantId);
+  const stockText = stockUnknown
+    ? 'Availability is checked at your address.'
+    : outOfStock ? 'Out of stock at this address.' : 'In stock at this address.';
 
   const onSelectVariant = (v: CatalogItem) => {
     if (v.variantId === item.variantId) return;
@@ -125,46 +185,60 @@ export default function ProductDetailPage() {
   return (
     <Screen>
       <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
-        <PageHeader title={item.name} sub={item.variantName} onBack={() => router.canGoBack() ? router.back() : router.replace('/products')} />
+        <PageHeader title={baseNameOf(item)} sub={quantityLabelOf(item)} onBack={() => router.canGoBack() ? router.back() : router.replace('/products')} />
         <ErrorBanner />
         <Card style={styles.hero}>
           <View style={styles.imageBox}>
             {photo.source ? <Image source={photo.source} placeholder={photo.placeholder} cachePolicy="memory-disk" onError={photo.onError} style={StyleSheet.absoluteFill} contentFit="contain" accessibilityLabel={photo.illustrative ? `${item.name}, illustration` : item.name} /> : <Ionicons name="leaf-outline" size={48} color={colors.green} />}
             {photo.illustrative && <AppText style={styles.illustration}>Illustration</AppText>}
           </View>
-          <Pressable style={styles.favorite} disabled={!favoritesLoaded} onPress={() => void toggleFavorite(item.productId)} accessibilityRole="button" accessibilityLabel={`${isFavorite ? 'Remove' : 'Add'} ${item.name} ${isFavorite ? 'from' : 'to'} favorites`} accessibilityState={{ selected: isFavorite, disabled: !favoritesLoaded }}>
+          <Pressable style={styles.favorite} disabled={!favoritesLoaded} onPress={onToggleFavorite} accessibilityRole="button" accessibilityLabel={`${isFavorite ? 'Remove' : 'Add'} ${item.name} ${isFavorite ? 'from' : 'to'} favorites`} accessibilityState={{ selected: isFavorite, disabled: !favoritesLoaded }}>
             <Ionicons name={isFavorite ? 'heart' : 'heart-outline'} size={24} color={isFavorite ? colors.danger : colors.textSecondary} />
           </Pressable>
           <View>
-            <AppText style={styles.name}>{item.name}</AppText>
-            <AppText style={shared.muted}>{item.variantName}</AppText>
+            <AppText style={styles.name}>{baseNameOf(item)}</AppText>
+            <AppText style={shared.muted}>{quantityLabelOf(item)}</AppText>
             <View style={styles.prices}><AppText style={styles.price}>{formatPaise(item.sellingPaise)}</AppText>{Number(item.mrpPaise) > Number(item.sellingPaise) && <AppText style={styles.mrp}>{formatPaise(item.mrpPaise)}</AppText>}{item.discountPercent > 0 && <AppText style={styles.discount}>{item.discountPercent}% off</AppText>}</View>
             <AppText style={shared.body}>{item.description || 'Product details are not available.'}</AppText>
-            {item.description ? null : null}
             {/* Ingredients only when supplied by catalog data — no hardcoded ingredients */}
           </View>
         </Card>
 
         {!selectedAddress ? (
           <Card>
-            <AppText style={shared.body}>Select a delivery address to see accurate availability.</AppText>
-            <Button label="Choose address" variant="soft" size="sm" onPress={() => router.push('/addresses')} />
-          </Card>
-        ) : (
-          <Card>
-            <AppText style={shared.label}>Size</AppText>
+            <AppText style={shared.label}>Quantity</AppText>
             <View style={shared.row}>
               {allVariants.map(v => (
                 <Button
                   key={v.variantId}
-                  label={v.variantName}
+                  label={`${quantityLabelOf(v) || v.variantName} · ${formatPaise(v.sellingPaise)}`}
                   size="sm"
                   variant={v.variantId === item.variantId ? 'primary' : 'soft'}
                   onPress={() => onSelectVariant(v)}
                 />
               ))}
             </View>
-            <AppText style={shared.muted}>{outOfStock ? 'Out of stock at this address.' : 'In stock at this address.'}</AppText>
+            <AppText style={shared.muted}>Select a delivery address to see accurate availability.</AppText>
+            <Button label="Choose address" variant="soft" size="sm" onPress={() => router.push('/addresses')} />
+            <View style={shared.row}>
+              <Button label="Add to cart" fullWidth disabled={!!pendingPlacement} onPress={() => void updateCart(item.variantId, 1, item)} />
+            </View>
+          </Card>
+        ) : (
+          <Card>
+            <AppText style={shared.label}>Quantity</AppText>
+            <View style={shared.row}>
+              {allVariants.map(v => (
+                <Button
+                  key={v.variantId}
+                  label={`${quantityLabelOf(v) || v.variantName} · ${formatPaise(v.sellingPaise)}`}
+                  size="sm"
+                  variant={v.variantId === item.variantId ? 'primary' : 'soft'}
+                  onPress={() => onSelectVariant(v)}
+                />
+              ))}
+            </View>
+            <AppText style={shared.muted}>{stockText}</AppText>
             <View style={shared.row}>
               <Button label="Add to cart" fullWidth disabled={outOfStock || !!pendingPlacement} onPress={() => void updateCart(item.variantId, 1, item)} />
             </View>

@@ -6,6 +6,7 @@ import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
 import { colors } from '@/constants/theme';
 import { disablePushNotifications, enablePushNotifications, startPushSession, usePushStatus } from '@/src/notifications/push';
+import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { useCustomer } from '@/src/store/customer';
 import { customerDetailsApi } from '@/src/api/customer';
 import { accessToken } from '@/src/auth/session';
@@ -62,6 +63,11 @@ export function PushSettings() {
     }).catch(() => { if (active) setPreferenceError('Couldn’t load assistant alert settings.'); });
     return () => { active = false; };
   }, [userId]);
+  const enableAlerts = async () => {
+    // AF1: themed rationale before the system notification dialog.
+    const ok = await confirmPermission({ title: 'Delivery alerts', message: 'DairyDirect uses notifications to send order updates and delivery alerts to this device.', allowLabel: 'Allow alerts', declineLabel: 'Not now', icon: 'notifications-outline' });
+    if (ok && userId) void enablePushNotifications(userId);
+  };
   const toggleAssistant = async () => {
     if (assistantAlerts === null || saving) return;
     setSaving(true); setPreferenceError('');
@@ -71,5 +77,5 @@ export function PushSettings() {
     } catch { setPreferenceError('Couldn’t update assistant alerts.'); }
     finally { setSaving(false); }
   };
-  return <Card><View style={shared.row}><Ionicons name="notifications-outline" size={21} color={colors.green} /><View style={{flex:1}}><AppText style={shared.label}>Delivery alerts</AppText><AppText style={shared.muted}>{status === 'enabled' ? message || 'Alerts are on for this device.' : status === 'expo-go' ? 'Push alerts need an Android development build. Your inbox is available here.' : status === 'unsupported' ? 'Push alerts are available on Android. Your inbox is available here.' : status === 'busy' || status === 'checking' ? 'Checking this device…' : message || 'Get order updates on this device.'}</AppText></View></View>{(status === 'available' || status === 'error') && !!userId && <Button label={status === 'error' ? 'Try alerts again' : 'Enable delivery alerts'} size="sm" variant="soft" onPress={() => void enablePushNotifications(userId)} />}{status === 'enabled' && !!userId && <Button label="Turn off alerts" size="sm" variant="soft" onPress={() => void disablePushNotifications(userId)} />}{assistantAlerts !== null && <Button label={assistantAlerts ? 'Turn off assistant alerts' : 'Turn on assistant alerts'} size="sm" variant="soft" disabled={saving} onPress={() => void toggleAssistant()} />}{!!preferenceError && <AppText style={shared.muted}>{preferenceError}</AppText>}</Card>;
+  return <Card><View style={shared.row}><Ionicons name="notifications-outline" size={21} color={colors.green} /><View style={{flex:1}}><AppText style={shared.label}>Delivery alerts</AppText><AppText style={shared.muted}>{status === 'enabled' ? message || 'Alerts are on for this device.' : status === 'expo-go' ? 'Push alerts need an Android development build. Your inbox is available here.' : status === 'unsupported' ? 'Push alerts are available on Android. Your inbox is available here.' : status === 'busy' || status === 'checking' ? 'Checking this device…' : message || 'Get order updates on this device.'}</AppText></View></View>{(status === 'available' || status === 'error') && !!userId && <Button label={status === 'error' ? 'Try alerts again' : 'Enable delivery alerts'} size="sm" variant="soft" onPress={() => void enableAlerts()} />}{status === 'enabled' && !!userId && <Button label="Turn off alerts" size="sm" variant="soft" onPress={() => void disablePushNotifications(userId)} />}{assistantAlerts !== null && <Button label={assistantAlerts ? 'Turn off assistant alerts' : 'Turn on assistant alerts'} size="sm" variant="soft" disabled={saving} onPress={() => void toggleAssistant()} />}{!!preferenceError && <AppText style={shared.muted}>{preferenceError}</AppText>}</Card>;
 }

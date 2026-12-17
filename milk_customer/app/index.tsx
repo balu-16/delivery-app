@@ -12,6 +12,7 @@ import { AppText } from '@/components/ui/AppText';
 import { images } from '@/constants/assets';
 import { colors, fonts } from '@/constants/theme';
 import { useMotionEnabled } from '@/hooks/useMotionEnabled';
+import { HomeSkeletonShell } from '@/components/animations/Skeleton';
 
 const ONBOARDING_KEY = '@dairydirect/onboarding-complete-v1';
 const pages = [
@@ -50,7 +51,7 @@ export default function OnboardingScreen() {
     setIndex(Math.max(0, Math.min(pages.length - 1, Math.round(event.nativeEvent.contentOffset.x / width))));
   };
 
-  if (!ready) return <View style={styles.root} />;
+  if (!ready) return <HomeSkeletonShell />;
   return (
     <View style={styles.root}>
       <FlatList

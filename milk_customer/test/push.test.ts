@@ -40,11 +40,11 @@ beforeEach(() => {
 
 test('registers an opted-in Android FCM token and removes it at sign-out', async () => {
   const stop = startPushSession('user-1',jest.fn(),jest.fn());
-  await waitFor(() => expect(usePushStatus.getState().status).toBe('available'));
-  await enablePushNotifications('user-1');
+  // VX7-F: session sync checks the real OS permission first (granted in
+  // mock) and registers proactively — no 'available' intermediate state.
+  await waitFor(() => expect(usePushStatus.getState().status).toBe('enabled'));
   expect(Notifications.getDevicePushTokenAsync).toHaveBeenCalledTimes(1);
   expect(api.registerDevice).toHaveBeenCalledWith('session-token','a-valid-android-fcm-device-token');
-  expect(usePushStatus.getState().status).toBe('enabled');
   await unregisterPushBeforeSignOut('user-1');
   expect(api.unregisterDevice).toHaveBeenCalledWith('session-token','a-valid-android-fcm-device-token');
   expect(saved).toBeNull();
@@ -55,12 +55,9 @@ test('waits for an in-flight registration before unregistering on sign-out', asy
   let complete:(() => void) | undefined;
   api.registerDevice.mockImplementation(() => new Promise(resolve => {complete=() => resolve({registered:true});}));
   const stop = startPushSession('user-1',jest.fn(),jest.fn());
-  await waitFor(() => expect(usePushStatus.getState().status).toBe('available'));
-  const enabling = enablePushNotifications('user-1');
   await waitFor(() => expect(api.registerDevice).toHaveBeenCalled());
   const signingOut = unregisterPushBeforeSignOut('user-1');
   complete?.();
-  await enabling;
   await signingOut;
   expect(api.unregisterDevice).toHaveBeenCalledTimes(1);
   expect(saved).toBeNull();
@@ -69,8 +66,7 @@ test('waits for an in-flight registration before unregistering on sign-out', asy
 
 test('keeps the device record when sign-out cannot revoke alerts', async () => {
   const stop = startPushSession('user-1',jest.fn(),jest.fn());
-  await waitFor(() => expect(usePushStatus.getState().status).toBe('available'));
-  await enablePushNotifications('user-1');
+  await waitFor(() => expect(usePushStatus.getState().status).toBe('enabled'));
   api.unregisterDevice.mockRejectedValueOnce(new TypeError('offline'));
   await expect(unregisterPushBeforeSignOut('user-1')).rejects.toThrow('Connect to the internet');
   expect(saved).not.toBeNull();
@@ -79,8 +75,7 @@ test('keeps the device record when sign-out cannot revoke alerts', async () => {
 
 test('turns off delivery alerts and preserves the record if revocation fails', async () => {
   const stop = startPushSession('user-1',jest.fn(),jest.fn());
-  await waitFor(() => expect(usePushStatus.getState().status).toBe('available'));
-  await enablePushNotifications('user-1');
+  await waitFor(() => expect(usePushStatus.getState().status).toBe('enabled'));
   api.unregisterDevice.mockRejectedValueOnce(new TypeError('offline'));
   await disablePushNotifications('user-1');
   expect(usePushStatus.getState().status).toBe('enabled');
@@ -93,10 +88,17 @@ test('turns off delivery alerts and preserves the record if revocation fails', a
 
 test('revokes a saved device even when the profile did not load before sign-out', async () => {
   const stop = startPushSession('user-1',jest.fn(),jest.fn());
-  await waitFor(() => expect(usePushStatus.getState().status).toBe('available'));
-  await enablePushNotifications('user-1');
+  await waitFor(() => expect(usePushStatus.getState().status).toBe('enabled'));
   await unregisterPushBeforeSignOut(undefined);
   expect(api.unregisterDevice).toHaveBeenCalledTimes(1);
   expect(saved).toBeNull();
+  stop();
+});
+
+test('VX7-F: denied OS permission settles available without fetching a token', async () => {
+  jest.mocked(Notifications.getPermissionsAsync).mockResolvedValue({granted:false,canAskAgain:true} as never);
+  const stop = startPushSession('user-1',jest.fn(),jest.fn());
+  await waitFor(() => expect(usePushStatus.getState().status).toBe('available'));
+  expect(Notifications.getDevicePushTokenAsync).not.toHaveBeenCalled();
   stop();
 });

@@ -17,3 +17,7 @@ openapi/
 
 # Session-local agent state
 .zcode/
+
+# Generated Expo caches and local worktrees (never committed)
+.expo/
+.worktrees/

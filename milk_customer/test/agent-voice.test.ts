@@ -1,10 +1,13 @@
 import {
   VoiceConversationController,
   detectWake,
+  editDistance,
   firstNameFor,
+  isFuzzyWakeToken,
   miloGreetingFor,
   orbPressAction,
   orbVisualFor,
+  sanitizeSpeakable,
   speechLocaleFor,
   splitSpeakable,
   type VoiceRecognizerPort,
@@ -26,6 +29,9 @@ jest.mock('expo-speech-recognition', () => {
         return { remove: jest.fn() };
       }),
       isRecognitionAvailable: jest.fn(() => true),
+      supportsOnDeviceRecognition: jest.fn(() => false),
+      getSpeechRecognitionServices: jest.fn(() => []),
+      getSupportedLocales: jest.fn(async () => ({ locales: [], installedLocales: [] })),
       getPermissionsAsync: jest.fn(async () => ({ granted: true })),
       requestPermissionsAsync: jest.fn(async () => ({ granted: true })),
     },
@@ -49,7 +55,11 @@ jest.mock('expo-file-system', () => ({
   },
   Paths: { cache: 'file:///cache' },
 }));
-jest.mock('expo-speech', () => ({ speak: jest.fn(), stop: jest.fn() }));
+jest.mock('expo-speech', () => ({
+  speak: jest.fn(),
+  stop: jest.fn(),
+  getAvailableVoicesAsync: jest.fn(async () => []),
+}));
 jest.mock('../src/agent/client', () => ({
   agentClient: {
     speech: jest.fn(async () => {
@@ -85,7 +95,7 @@ function fakePorts() {
   return { recognizer, speaker };
 }
 
-function setup(maxNoSpeechRestarts?: number, opts: { greeting?: string; wakeWords?: string[]; locale?: 'en' | 'hi' | 'te' } = {}) {
+function setup(maxNoSpeechRestarts?: number, opts: { greeting?: string; wakeWords?: string[]; locale?: 'en' | 'hi' | 'te'; thinkingFillers?: string[] } = {}) {
   const { recognizer, speaker } = fakePorts();
   const sent: string[] = [];
   const states: { state: string; interim: string }[] = [];
@@ -96,6 +106,7 @@ function setup(maxNoSpeechRestarts?: number, opts: { greeting?: string; wakeWord
     maxNoSpeechRestarts,
     greeting: opts.greeting,
     wakeWords: opts.wakeWords,
+    thinkingFillers: opts.thinkingFillers,
     onSend: text => sent.push(text),
     onState: (state, interim) => states.push({ state, interim }),
   });
@@ -177,7 +188,11 @@ describe('hands-free voice conversation', () => {
     expect(speaker.spoken).toHaveLength(1);
     controller.handleAgentDelta('?');
     speaker.finishCurrent();
-    expect(speaker.spoken.map(s => s.text)).toEqual(['Milk is ready.', 'Shall I add it?']);
+    expect(speaker.spoken.map(item => item.text)).toEqual(['Milk is ready.', 'Shall I add it?']);
+    // Drain cleanly so no speakTimer handle leaks into jest's open-handle report.
+    speaker.finishCurrent();
+    controller.handleAgentTurnComplete();
+    expect(controller.state).toBe('listening');
   });
 
   test('turn completion flushes the trailing fragment then listens again hands-free', () => {
@@ -261,6 +276,51 @@ describe('Milo wake word', () => {
     expect(detectWake('మిలో పాలు చూపించండి')).toEqual({ wake: true, remainder: 'పాలు చూపించండి' });
   });
 
+  test('VX8 audit: editDistance is a real Levenshtein (was NaN)', () => {
+    expect(editDistance('milo', 'milo')).toBe(0);
+    expect(editDistance('mylow', 'mylo')).toBe(1);
+    expect(editDistance('molo', 'milo')).toBe(1);
+    expect(editDistance('milk', 'milo')).toBe(1); // k->o substitution; fuzzy gate still rejects (consonant edit)
+    expect(editDistance('', 'milo')).toBe(4);
+    expect(editDistance('milo', '')).toBe(4);
+  });
+
+  test('VX8 audit: fuzzy wake accepts vowel/w/h near-misses, never milk', () => {
+    expect(isFuzzyWakeToken('molo', 'milo')).toBe(true);
+    expect(isFuzzyWakeToken('miloh', 'milo')).toBe(true);
+    expect(isFuzzyWakeToken('millo', 'milo')).toBe(true);
+    expect(isFuzzyWakeToken('milk', 'milo')).toBe(false);
+    expect(isFuzzyWakeToken('pile', 'milo')).toBe(false);
+    expect(isFuzzyWakeToken('yellow', 'mallow')).toBe(false);
+    // "hello" must never fuzzy-wake (h->m consonant substitution).
+    expect(isFuzzyWakeToken('hello', 'meelo')).toBe(false);
+    expect(detectWake('hello there')).toEqual({ wake: false, remainder: 'hello there' });
+    expect(detectWake('hey molo add milk')).toEqual({ wake: true, remainder: 'add milk' });
+    // Fuzzy bound: a lookalike deep in a long utterance must not wake.
+    expect(detectWake('one two three four molo five')).toEqual({
+      wake: false,
+      remainder: 'one two three four molo five',
+    });
+  });
+
+  test('VX8 audit: joined-pair wake only exact-length-bounded or after hey', () => {
+    expect(detectWake('hey my lo add milk')).toEqual({ wake: true, remainder: 'add milk' });
+    expect(detectWake('my low')).toEqual({ wake: true, remainder: '' });
+    expect(detectWake('me low fat milk please')).toEqual({
+      wake: false,
+      remainder: 'me low fat milk please',
+    });
+    expect(detectWake('my low fat milk')).toEqual({ wake: false, remainder: 'my low fat milk' });
+    expect(detectWake('the my low fat milk')).toEqual({
+      wake: false,
+      remainder: 'the my low fat milk',
+    });
+    expect(detectWake('hey my low fat milk please')).toEqual({
+      wake: false,
+      remainder: 'hey my low fat milk please',
+    });
+  });
+
   test('standby ignores speech without the wake word', () => {
     const { recognizer, sent, controller } = setup(undefined, { greeting: 'Hey Rakesh, how are you?' });
     controller.startStandby();
@@ -285,7 +345,7 @@ describe('Milo wake word', () => {
   test('a command spoken with the wake word is sent after the greeting', () => {
     const { sent, speaker, controller } = setup(undefined, { greeting: 'Hey Rakesh, how are you?' });
     controller.startStandby();
-    controller.handleResult('hey milo order milk', false);
+    controller.handleResult('hey milo order milk', true);
     expect(controller.state).toBe('waking');
     speaker.finishCurrent();
     expect(sent).toEqual(['order milk']);
@@ -375,11 +435,11 @@ describe('Milo wake word', () => {
     expect(detectWake('दूध दिखाओ')).toEqual({ wake: false, remainder: 'दूध दिखाओ' });
   });
 
-  test('standby wakes from a Hindi interim result and sends the command after the greeting', () => {
+  test('standby wakes from a Hindi final result and sends the command after the greeting', () => {
     const { recognizer, speaker, sent, controller } = setup(undefined, { locale: 'hi', greeting: 'नमस्ते, मैं मिलो हूँ।' });
     controller.startStandby();
     expect(recognizer.starts).toEqual(['hi-IN']);
-    controller.handleResult('हे मिलो दूध दिखाओ', false);
+    controller.handleResult('हे मिलो दूध दिखाओ', true);
     expect(controller.state).toBe('waking');
     expect(speaker.spoken).toEqual([{ text: 'नमस्ते, मैं मिलो हूँ।', lang: 'hi-IN' }]);
     speaker.finishCurrent();
@@ -387,11 +447,11 @@ describe('Milo wake word', () => {
     expect(controller.state).toBe('thinking');
   });
 
-  test('standby wakes from a Telugu interim result', () => {
+  test('standby wakes from a Telugu final result', () => {
     const { recognizer, speaker, controller } = setup(undefined, { locale: 'te', greeting: 'హలో రాకేష్, ఎలా ఉన్నారు?' });
     controller.startStandby();
     expect(recognizer.starts).toEqual(['te-IN']);
-    controller.handleResult('మిలో పాలు చూపించండి', false);
+    controller.handleResult('మిలో పాలు చూపించండి', true);
     expect(controller.state).toBe('waking');
     expect(speaker.spoken).toEqual([{ text: 'హలో రాకేష్, ఎలా ఉన్నారు?', lang: 'te-IN' }]);
     speaker.finishCurrent();
@@ -441,22 +501,27 @@ describe('native recognizer port (live expo-speech-recognition events)', () => {
     return { handlers, ports };
   }
 
-  test('start subscribes once and starts recognition with interim results in the requested language', () => {
+  test('start subscribes once and starts recognition with interim results in the requested language (single-flight VX7)', () => {
     const { ports } = nativeSetup();
     ports.recognizer.start('te-IN');
     ports.recognizer.start('te-IN');
-    expect(native.addListener).toHaveBeenCalledTimes(4);
+    expect(native.addListener).toHaveBeenCalledTimes(5);
+    // VX7: second start while in-flight is a no-op (native start destroys
+    // the live recognizer); after end, start works again.
+    expect(native.start).toHaveBeenCalledTimes(1);
+    expect(native.start).toHaveBeenLastCalledWith({ lang: 'te-IN', interimResults: true, continuous: true, androidAudioFocus: true, maxAlternatives: 8, contextualStrings: ['Hey Milo', 'Milo', 'Hey Mylo', 'Mylo', 'Hey Mallow', 'Mallow', 'मिलो', 'हे मिलो', 'మిలో', 'హే మిలో'], volumeChangeEventOptions: { enabled: true, intervalMillis: 100 } });
+    native.__listeners.end(undefined as never);
+    ports.recognizer.start('te-IN');
     expect(native.start).toHaveBeenCalledTimes(2);
-    expect(native.start).toHaveBeenLastCalledWith({ lang: 'te-IN', interimResults: true, continuous: true });
   });
 
-  test('interim and final result events map to onResult with isFinal preserved', () => {
+  test('interim and final result events map to onResult with isFinal + alternatives preserved', () => {
     const { handlers, ports } = nativeSetup();
     ports.recognizer.start('en-IN');
     native.__listeners.result({ isFinal: false, results: [{ transcript: 'hey mi', segments: [] }] } as never);
-    expect(handlers.onResult).toHaveBeenCalledWith('hey mi', false);
-    native.__listeners.result({ isFinal: true, results: [{ transcript: 'order milk', segments: [] }] } as never);
-    expect(handlers.onResult).toHaveBeenCalledWith('order milk', true);
+    expect(handlers.onResult).toHaveBeenCalledWith('hey mi', false, ['hey mi']);
+    native.__listeners.result({ isFinal: true, results: [{ transcript: 'order milk', segments: [] }, { transcript: 'order more milk', segments: [] }] } as never);
+    expect(handlers.onResult).toHaveBeenCalledWith('order milk', true, ['order milk', 'order more milk']);
   });
 
   test('a result with an empty transcript falls back to joined segments', () => {
@@ -466,10 +531,10 @@ describe('native recognizer port (live expo-speech-recognition events)', () => {
       isFinal: true,
       results: [{ transcript: '', segments: [{ segment: 'order' }, { segment: 'milk' }] }],
     } as never);
-    expect(handlers.onResult).toHaveBeenCalledWith('order milk', true);
+    expect(handlers.onResult).toHaveBeenCalledWith('order milk', true, ['order milk']);
   });
 
-  test('permission-denied (not-allowed) and other hard errors map to onError, no-speech-like errors to onEnd', () => {
+  test('all error events map to onError (VX7: end event drives restart coalescing)', () => {
     const { handlers, ports } = nativeSetup();
     ports.recognizer.start('en-IN');
     native.__listeners.error({ error: 'not-allowed', message: 'denied' } as never);
@@ -478,17 +543,18 @@ describe('native recognizer port (live expo-speech-recognition events)', () => {
     native.__listeners.error({ error: 'no-speech', message: '' } as never);
     native.__listeners.error({ error: 'speech-timeout', message: '' } as never);
     native.__listeners.error({ error: 'aborted', message: '' } as never);
-    expect(handlers.onEnd).toHaveBeenCalledTimes(3);
     native.__listeners.error({ error: 'network', message: '' } as never);
-    expect(handlers.onError).toHaveBeenCalledTimes(2);
+    expect(handlers.onError).toHaveBeenCalledTimes(5);
+    expect(handlers.onError).toHaveBeenLastCalledWith('network');
+    expect(handlers.onEnd).not.toHaveBeenCalled();
   });
 
-  test('end and nomatch events map to onEnd so listening restarts instead of stalling', () => {
+  test('end maps to onEnd; nomatch is NOT subscribed (VX7: segmented sessions survive nomatch)', () => {
     const { handlers, ports } = nativeSetup();
     ports.recognizer.start('en-IN');
     native.__listeners.end(undefined as never);
-    native.__listeners.nomatch(undefined as never);
-    expect(handlers.onEnd).toHaveBeenCalledTimes(2);
+    expect(handlers.onEnd).toHaveBeenCalledTimes(1);
+    expect(native.__listeners.nomatch).toBeUndefined();
     expect(handlers.onError).not.toHaveBeenCalled();
   });
 
@@ -506,7 +572,7 @@ describe('native recognizer port (live expo-speech-recognition events)', () => {
     expect(voiceSupported()).toBe(false);
   });
 
-  test('end-to-end: Hindi interim wake through the native port greets, then a final result is sent', async () => {
+  test('end-to-end: Hindi final wake through the native port greets, then sends the command', async () => {
     nativeSetup();
     const sent: string[] = [];
     const states: string[] = [];
@@ -524,19 +590,21 @@ describe('native recognizer port (live expo-speech-recognition events)', () => {
       onState: state => states.push(state),
     });
     controller.startStandby();
-    expect(native.start).toHaveBeenCalledWith({ lang: 'hi-IN', interimResults: true, continuous: true });
-    native.__listeners.result({ isFinal: false, results: [{ transcript: 'हे मिलो', segments: [] }] } as never);
+    expect(native.start).toHaveBeenCalledWith({ lang: 'hi-IN', interimResults: true, continuous: true, androidAudioFocus: true, maxAlternatives: 8, contextualStrings: ['Hey Milo', 'Milo', 'Hey Mylo', 'Mylo', 'Hey Mallow', 'Mallow', 'मिलो', 'हे मिलो', 'మిలో', 'హే మిలో'], volumeChangeEventOptions: { enabled: true, intervalMillis: 100 } });
+    // VX8-3: interim wake fires immediately (devices often never finalize
+    // short wake phrases); the final confirms the same wake + remainder.
+    native.__listeners.result({ isFinal: false, results: [{ transcript: 'हे मिलो दूध दिखाओ', segments: [] }] } as never);
+    expect(controller.state).toBe('waking');
+    native.__listeners.result({ isFinal: true, results: [{ transcript: 'हे मिलो दूध दिखाओ', segments: [] }] } as never);
     expect(controller.state).toBe('waking');
     await flush();
     const speakMock = Speech.speak as unknown as jest.Mock;
     expect(speakMock).toHaveBeenCalled();
     const greetingOpts = speakMock.mock.calls[0][1] as { onDone?: () => void };
     greetingOpts.onDone?.();
-    expect(controller.state).toBe('listening');
-    native.__listeners.result({ isFinal: true, results: [{ transcript: 'दूध दिखाओ', segments: [] }] } as never);
     expect(sent).toEqual(['दूध दिखाओ']);
     expect(controller.state).toBe('thinking');
-    expect(states).toEqual(['standby', 'waking', 'listening', 'thinking']);
+    expect(states).toEqual(['standby', 'waking', 'thinking']);
   });
 
   test('end-to-end: not-allowed error through the native port puts the controller in error and stops restarts', () => {
@@ -624,5 +692,305 @@ describe('orb visuals and tap actions (M4)', () => {
     expect(orbPressAction('speaking', true)).toBe('interrupt');
     expect(orbPressAction('thinking', true)).toBe('interrupt');
     expect(orbPressAction('listening', true)).toBe('stop');
+  });
+});
+
+describe('VX4 voice reliability', () => {
+  test('greeting watchdog dispatches pending text when speaker never finishes', () => {
+    jest.useFakeTimers();
+    try {
+      const { sent, controller } = setup(undefined, { greeting: 'Hey Rakesh, how are you?' });
+      controller.beginConversation('order milk');
+      expect(controller.state).toBe('waking');
+      jest.advanceTimersByTime(2500);
+      expect(sent).toEqual(['order milk']);
+      expect(controller.state).toBe('thinking');
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('interim speech is dispatched when the recognizer session ends', () => {
+    const { sent, controller } = setup();
+    controller.start();
+    controller.handleResult('order mi', false);
+    controller.handleRecognizerEnd();
+    expect(sent).toEqual(['order mi']);
+    expect(controller.state).toBe('thinking');
+  });
+
+  test('transient recognizer error restarts with backoff instead of dying', () => {
+    jest.useFakeTimers();
+    try {
+      const { recognizer, controller } = setup();
+      controller.startStandby();
+      const before = recognizer.starts.length;
+      controller.handleRecognizerError('busy');
+      expect(controller.state).toBe('standby');
+      jest.advanceTimersByTime(600);
+      expect(recognizer.starts.length).toBe(before + 1);
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('terminal recognizer error still goes to error state', () => {
+    const { controller } = setup();
+    controller.startStandby();
+    controller.handleRecognizerError('not-allowed');
+    expect(controller.state).toBe('error');
+    expect(controller.active).toBe(false);
+  });
+
+  test('VX6: greeting watchdog with no pending text enters listening and cuts greeting tail', () => {
+    jest.useFakeTimers();
+    try {
+      const { recognizer, speaker, controller } = setup(undefined, { greeting: 'Hello there.' });
+      controller.beginConversation('');
+      expect(controller.state).toBe('waking');
+      jest.advanceTimersByTime(2500);
+      expect(controller.state).toBe('listening');
+      expect(recognizer.starts).toEqual(['en-IN']);
+      expect(speaker.stops).toBeGreaterThanOrEqual(1);
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('VX6: healthy standby result resets cumulative transient error restarts', () => {
+    jest.useFakeTimers();
+    try {
+      const { controller } = setup();
+      controller.startStandby();
+      for (let i = 0; i < 4; i += 1) {
+        controller.handleRecognizerError('busy');
+        jest.advanceTimersByTime(6000);
+        expect(controller.state).toBe('standby');
+      }
+      controller.handleResult('hello there', true);
+      controller.handleRecognizerError('busy');
+      jest.advanceTimersByTime(600);
+      expect(controller.state).toBe('standby');
+      expect(controller.active).toBe(true);
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('VX6: say() appends behind queued agent sentences instead of clobbering them', () => {
+    const { speaker, controller } = setup();
+    controller.start();
+    controller.handleResult('order milk', true);
+    controller.handleAgentDelta('Milk is ready. ');
+    controller.say('Sorry, something went wrong.');
+    speaker.finishCurrent();
+    speaker.finishCurrent();
+    expect(speaker.spoken.map(item => item.text)).toEqual(['Milk is ready.', 'Sorry, something went wrong.']);
+    expect(controller.state).toBe('listening');
+  });
+
+  test('VX6b: greeting watchdog firing mid-utterance does not deadlock the following turn', () => {
+    jest.useFakeTimers();
+    try {
+      const { speaker, sent, controller } = setup(undefined, { greeting: 'Hello there, how are you today?' });
+      controller.beginConversation('order milk');
+      expect(controller.state).toBe('waking');
+      // Watchdog fires while the greeting is still "sounding" (mock onDone
+      // never fired; speaker.stop() in finishGreeting nulls it, like device).
+      jest.advanceTimersByTime(2500);
+      expect(sent).toEqual(['order milk']);
+      controller.handleAgentDelta('Milk is ready. ');
+      // Regression: pre-fix, speakingCurrent stuck true here and pump never spoke.
+      expect(speaker.spoken.map(item => item.text)).toContain('Milk is ready.');
+      speaker.finishCurrent();
+      controller.handleAgentTurnComplete();
+      expect(controller.state).toBe('listening');
+    } finally { jest.useRealTimers(); }
+  });
+});
+
+describe('VX7 standby wake reliability + speakable style', () => {
+  test('alias wake word "mallow" wakes from standby', () => {
+    const { controller } = setup(undefined, { greeting: 'Hello!' });
+    controller.startStandby();
+    controller.handleResult('hey mallow', true);
+    expect(controller.state).toBe('waking');
+  });
+
+  test('wake found in recognition alternatives when top result misses', () => {
+    const { controller } = setup(undefined, { greeting: 'Hello!' });
+    controller.startStandby();
+    controller.handleResult('hey mallow', true, ['hey mallow', 'hey milo']);
+    expect(controller.state).toBe('waking');
+  });
+
+  test('interim-only wake phrase is salvaged on recognizer end', () => {
+    const { speaker, sent, controller } = setup(undefined, { greeting: 'Hello!' });
+    controller.startStandby();
+    controller.handleResult('hey milo add milk', false);
+    controller.handleRecognizerEnd();
+    expect(controller.state).toBe('waking');
+    speaker.finishCurrent();
+    expect(sent).toEqual(['add milk']);
+  });
+
+  test('VX8-3: interim wake fires immediately on the wake interim (no 900ms wait)', () => {
+    jest.useFakeTimers();
+    try {
+      const { controller } = setup();
+      controller.startStandby();
+      controller.handleResult('hey milo', false);
+      // No greeting configured: wake goes straight to listening on the
+      // interim itself — devices often never finalize short wake phrases.
+      expect(controller.state).toBe('listening');
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('VX8 audit: fast-restart streak is capped, backoff takes over', () => {
+    jest.useFakeTimers();
+    try {
+      const { recognizer, controller } = setup();
+      controller.startStandby();
+      const startsBefore = recognizer.starts.length;
+      for (let i = 0; i < 40; i += 1) {
+        controller.handleRecognizerError('no-speech');
+        jest.advanceTimersByTime(1);
+      }
+      // 0ms fast path refuses after ~10 restarts in 5s; the rest ride the
+      // 600ms+ backoff, so starts stay bounded instead of spinning hot.
+      expect(recognizer.starts.length - startsBefore).toBeLessThanOrEqual(14);
+      expect(controller.state).toBe('standby');
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('error+end pair coalesces: end does not defeat the backoff restart', () => {
+    jest.useFakeTimers();
+    try {
+      const { recognizer, controller } = setup();
+      controller.startStandby();
+      const startsBefore = recognizer.starts.length;
+      controller.handleRecognizerError('busy');
+      controller.handleRecognizerEnd();
+      expect(recognizer.starts.length).toBe(startsBefore);
+      jest.advanceTimersByTime(600);
+      expect(recognizer.starts.length).toBe(startsBefore + 1);
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('start-ack resets the transient error budget', () => {
+    jest.useFakeTimers();
+    try {
+      const { recognizer, controller } = setup();
+      controller.startStandby();
+      const startsBefore = recognizer.starts.length;
+      controller.handleRecognizerError('busy');
+      jest.advanceTimersByTime(600);
+      controller.handleRecognizerStarted();
+      controller.handleRecognizerError('busy');
+      jest.advanceTimersByTime(600);
+      // If the ack had not reset the budget, delay would be 1200ms+ here.
+      expect(recognizer.starts.length).toBeGreaterThanOrEqual(startsBefore + 2);
+      expect(controller.state).toBe('standby');
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('transient errors never terminalize standby (6 cycles stay standby)', () => {
+    jest.useFakeTimers();
+    try {
+      const { controller } = setup();
+      controller.startStandby();
+      for (let i = 0; i < 6; i += 1) {
+        controller.handleRecognizerError('busy');
+        controller.handleRecognizerEnd();
+        jest.advanceTimersByTime(20000);
+        expect(controller.state).toBe('standby');
+        expect(controller.active).toBe(true);
+      }
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('standby watchdog restarts a silently-skipped start', () => {
+    jest.useFakeTimers();
+    try {
+      const { recognizer, controller } = setup();
+      controller.startStandby();
+      const starts = recognizer.starts.length;
+      jest.advanceTimersByTime(4000);
+      expect(recognizer.starts.length).toBeGreaterThan(starts);
+      controller.stop();
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('sanitizer phrases currency and strips markdown/list markup', () => {
+    expect(sanitizeSpeakable('**Milk** is ₹45.50 per pack')).toBe('Milk is 45 rupees 50 paise per pack');
+    expect(sanitizeSpeakable('- Toned milk | ₹27')).toBe('Toned milk, 27 rupees');
+    expect(sanitizeSpeakable('Added 2 × curd')).toBe('Added 2 x curd');
+  });
+
+  test('splitSpeakable never splits decimals and flushes lines', () => {
+    expect(splitSpeakable('It costs 45.50 rupees. Done.')).toEqual({
+      sentences: ['It costs 45.50 rupees.', 'Done.'],
+      remainder: '',
+    });
+    expect(splitSpeakable('First line\nSecond line')).toEqual({
+      sentences: ['First line'],
+      remainder: 'Second line',
+    });
+  });
+
+  test('turn tail is sanitized before speaking', () => {
+    const { speaker, controller } = setup();
+    controller.start();
+    controller.handleResult('order milk', true);
+    controller.handleAgentDelta('Total is ₹55');
+    controller.handleAgentTurnComplete();
+    expect(speaker.spoken.map(item => item.text)).toEqual(['Total is 55 rupees']);
+  });
+
+  test('VX7: thinking filler speaks after 1.2s of silence, then real reply follows', () => {
+    jest.useFakeTimers();
+    try {
+      const { speaker, controller } = setup(undefined, { thinkingFillers: ['Please wait while I do that.'] });
+      controller.start();
+      controller.handleResult('order milk', true);
+      expect(speaker.spoken).toHaveLength(0);
+      jest.advanceTimersByTime(1200);
+      expect(speaker.spoken.map(item => item.text)).toEqual(['Please wait while I do that.']);
+      speaker.finishCurrent();
+      expect(controller.state).toBe('thinking');
+      controller.handleAgentDelta('Milk is ready. ');
+      expect(speaker.spoken.map(item => item.text)).toEqual(['Please wait while I do that.', 'Milk is ready.']);
+      speaker.finishCurrent();
+      controller.handleAgentTurnComplete();
+      expect(controller.state).toBe('listening');
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('VX7: no filler when the reply starts promptly', () => {
+    jest.useFakeTimers();
+    try {
+      const { speaker, controller } = setup(undefined, { thinkingFillers: ['Please wait while I do that.'] });
+      controller.start();
+      controller.handleResult('order milk', true);
+      jest.advanceTimersByTime(1000);
+      controller.handleAgentDelta('Ready. ');
+      jest.advanceTimersByTime(1000);
+      expect(speaker.spoken.map(item => item.text)).toEqual(['Ready.']);
+      speaker.finishCurrent();
+      controller.handleAgentTurnComplete();
+      expect(controller.state).toBe('listening');
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('VX7: partial delta does not disarm the thinking filler', () => {
+    jest.useFakeTimers();
+    try {
+      const { speaker, controller } = setup(undefined, { thinkingFillers: ['Please wait while I do that.'] });
+      controller.start();
+      controller.handleResult('order milk', true);
+      jest.advanceTimersByTime(600);
+      controller.handleAgentDelta('I will check'); // no terminator -> nothing queued
+      jest.advanceTimersByTime(1200);
+      expect(speaker.spoken.map(item => item.text)).toContain('Please wait while I do that.');
+      speaker.finishCurrent();
+      controller.handleAgentDelta(' the price. Done. ');
+      expect(speaker.spoken.map(item => item.text)).toContain('I will check the price.');
+      speaker.finishCurrent();
+      speaker.finishCurrent();
+      controller.handleAgentTurnComplete();
+      expect(controller.state).toBe('listening');
+    } finally { jest.useRealTimers(); }
   });
 });

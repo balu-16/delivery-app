@@ -16,6 +16,7 @@ import {
   stableOperationHash,
   type AgentCandidateStore,
 } from './product-candidates.js';
+import { canonicalProductKey, type ExactCandidate } from './product-resolver.js';
 
 interface Dependencies {
   db: Database;
@@ -39,6 +40,123 @@ interface CartWriteOptions {
   tx?: TransactionContext;
 }
 
+/**
+ * Resolve a variant the model names but did not search for in this turn
+ * (e.g. answering a size question from the previous turn). Catalog truth
+ * only: published, not deleted, listed at some store. Listed is enough —
+ * manual cart adds succeed the same way and stock is enforced at order
+ * review, so agent adds behave identically. Returns a candidate carrying
+ * the DB price so the write proceeds at the real price instead of
+ * CANDIDATE_NOT_RESOLVED/PRICE_CHANGED loops.
+ */
+async function resolveVariantCandidate(
+  deps: Dependencies,
+  variantId: string,
+  maxPerOrder: number,
+): Promise<ExactCandidate | undefined> {
+  const rows = await sql<{
+    product_id: string;
+    name: string;
+    variant_name: string;
+    selling_paise: string;
+  }>`
+    SELECT p.id::text AS product_id, p.name, v.name AS variant_name, price.selling_paise::text AS selling_paise
+    FROM catalog_variants v
+    JOIN catalog_products p ON p.id = v.product_id
+    JOIN catalog_global_prices price ON price.variant_id = v.id
+    WHERE v.id = ${variantId}::uuid AND v.deleted_at IS NULL AND p.deleted_at IS NULL AND p.published
+      AND EXISTS (
+        SELECT 1 FROM store_inventory i
+        WHERE i.variant_id = v.id AND i.listed
+      )
+  `.execute(deps.db);
+  const row = rows.rows[0];
+  if (!row) return undefined;
+  return {
+    productId: row.product_id,
+    variantId,
+    productKey: canonicalProductKey(row.name),
+    phrase: row.name,
+    name: row.name,
+    variantName: row.variant_name,
+    sellingPaise: row.selling_paise,
+    availability: 'AVAILABLE',
+    maxPerOrder,
+  };
+}
+
+/** Normalized containment core (pure, unit-tested): remove every longer
+ * product name from the conversation key, then check the product still
+ * appears. Normalization strips case/spaces/hyphens so catalog
+ * "Buttermilk" matches spoken "butter milk" and "butter-milk". */
+export function mentionSurvivesLongerNameStrip(
+  conversation: string,
+  nameVariants: string[],
+  longerNames: string[],
+): boolean {
+  const normKey = (value: string) =>
+    [...value.toLowerCase()]
+      .filter((ch) => {
+        const cp = ch.codePointAt(0)!;
+        return (
+          (cp >= 0x30 && cp <= 0x39) ||
+          (cp >= 0x61 && cp <= 0x7a) ||
+          (cp >= 0x900 && cp <= 0x97f) ||
+          (cp >= 0xc00 && cp <= 0xc7f)
+        );
+      })
+      .join('');
+  const keys = nameVariants.map(normKey).filter(Boolean);
+  let haystack = normKey(conversation);
+  if (!keys.some((key) => haystack.includes(key))) return false;
+  for (const longerName of longerNames) {
+    const longerKey = normKey(longerName);
+    if (!keys.some((key) => longerKey.includes(key) && longerKey !== key)) continue;
+    haystack = haystack.split(longerKey).join(' ');
+  }
+  return keys.some((key) => haystack.includes(key));
+}
+
+/** True when the customer mentioned this product outside any longer product
+ * name that merely contains it ("butter" inside "butter milk" does not count
+ * as mentioning Butter, but "butter milk and butter" does). */
+async function mentionedOutsideLongerNames(
+  deps: Dependencies,
+  resolved: ExactCandidate,
+  conversation: string,
+): Promise<boolean> {
+  const nameVariants = [resolved.phrase, resolved.name, resolved.name.replace(/milk$/i, ' milk')];
+  let longerNames: string[];
+  try {
+    const rows = await sql<{ name: string }>`
+      SELECT name FROM catalog_products
+      WHERE published AND deleted_at IS NULL AND id <> ${resolved.productId}::uuid
+        AND length(name) > length(${resolved.name})
+        AND lower(name) LIKE ANY (
+          SELECT '%' || w || '%' FROM unnest(string_to_array(lower(${resolved.name}), ' ')) AS w
+        )
+      ORDER BY length(name) DESC LIMIT 50
+    `.execute(deps.db);
+    longerNames = rows.rows.map((row) => row.name);
+  } catch {
+    return false;
+  }
+  return mentionSurvivesLongerNameStrip(conversation, nameVariants, longerNames);
+}
+
+async function recentUserTexts(deps: Dependencies, threadId: string): Promise<string[]> {
+  try {
+    const rows = await sql<{ text: string }>`
+      SELECT text FROM agent_messages
+      WHERE thread_id = ${threadId}::uuid AND role = 'user'
+      ORDER BY created_at DESC, id DESC LIMIT 6
+    `.execute(deps.db);
+    return rows.rows.map((row) => row.text);
+  } catch {
+    return [];
+  }
+}
+
 /** Absolute quantity writes are audited and replayed by the model's tool-call id. */
 async function writeAgentCart(
   deps: Dependencies,
@@ -60,11 +178,37 @@ async function writeAgentCart(
   // existing card-action checks instead.
   const guarded =
     !noteId && context.candidates !== undefined && context.clientMessageId !== undefined;
+  let serverPriced = false;
   if (guarded) {
     const candidates = context.candidates!.get(context.userId, context.clientMessageId!);
-    const match = assertWriteCandidate(candidates, input);
+    let match: ExactCandidate;
+    try {
+      match = assertWriteCandidate(candidates, input);
+      serverPriced = true;
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'CANDIDATE_NOT_RESOLVED') throw error;
+      let resolved: ExactCandidate | undefined;
+      try {
+        resolved = await resolveVariantCandidate(deps, input.variantId, context.maxQuantity);
+      } catch {
+        resolved = undefined;
+      }
+      if (!resolved) throw error;
+      // Cross-turn adds are legitimate only for products this conversation
+      // actually discussed (e.g. answering a size question from the last
+      // turn). A variant the customer never mentioned (buttermilk→butter
+      // confusion) stays blocked.
+      const conversation = [
+        context.userText ?? '',
+        ...(await recentUserTexts(deps, context.threadId)),
+      ].join(' ');
+      if (!(await mentionedOutsideLongerNames(deps, resolved, conversation))) throw error;
+      match = resolved;
+      serverPriced = true;
+      input = { ...input, displayedUnitPricePaise: resolved.sellingPaise };
+    }
     const quantity = context.userText
-      ? requestedAddQuantity(context.userText, match, candidates!)
+      ? requestedAddQuantity(context.userText, match, candidates ?? [match])
       : null;
     if (quantity !== null) {
       assertQuantity(quantity, context.maxQuantity, false);
@@ -110,11 +254,7 @@ async function writeAgentCart(
       );
       if (duplicate.rows[0]) return duplicate.rows[0].result;
     }
-    const cart = await deps.cart.getOrCreateActiveCart(
-      context.userId,
-      choiceTx ? input.addressId : undefined,
-      tx,
-    );
+    const cart = await deps.cart.getOrCreateActiveCart(context.userId, input.addressId, tx);
     if (choiceTx && cart.addressId !== (input.addressId ?? null))
       throw new Error('CONCURRENT_MODIFICATION');
     const quantity =
@@ -126,19 +266,29 @@ async function writeAgentCart(
     const updated = await deps.cart.putItem(context.userId, input.variantId, String(quantity), {
       expectedVersion: cart.version,
       displayedUnitPricePaise: input.displayedUnitPricePaise ?? displayedCardPrice,
-      ...(choiceTx ? { acceptPriceChange: true, requireAvailableQuantity: true } : {}),
+      ...(choiceTx || serverPriced ? { acceptPriceChange: true } : {}),
       tx,
     });
     const result = {
       addressId: updated.cart.addressId,
       version: updated.cart.version,
       clamped: updated.clamped,
-      items: updated.cart.lines.map((line) => ({
-        variantId: line.variantId,
-        name: sanitizeAgentText(line.productName, 160),
-        quantity: line.quantity,
-        unitPricePaise: line.unitPricePaise,
-      })),
+      items: updated.cart.lines.map((line) => {
+        const qty = Number(line.quantity) || 0;
+        const unit = Number(line.unitPricePaise) || 0;
+        return {
+          variantId: line.variantId,
+          name: sanitizeAgentText(line.productName, 160),
+          quantity: line.quantity,
+          unitPricePaise: line.unitPricePaise,
+          lineTotalPaise: qty * unit,
+        };
+      }),
+      totalPaise: updated.cart.lines.reduce(
+        (sum, line) => sum + (Number(line.quantity) || 0) * (Number(line.unitPricePaise) || 0),
+        0,
+      ),
+      itemCount: updated.cart.lines.reduce((sum, line) => sum + (Number(line.quantity) || 0), 0),
       issues: updated.cart.issues.map((issue) => ({ code: issue.code })),
     } as unknown as Json;
     await sql`INSERT INTO agent_tool_operations(thread_id,tool_call_id,user_id,request_hash,result) VALUES(${context.threadId}::uuid,${toolCallId},${context.userId}::uuid,${hash},${JSON.stringify(result)}::jsonb)`.execute(
@@ -191,7 +341,7 @@ export function createWriteTools(deps: Dependencies, context: Context, kit: Agen
   return [
     kit.define(
       'save_address',
-      'Save a written address only when the customer explicitly asks you to add or save it and supplies the street, PIN, contact name and Indian mobile number in their current message. Never invent a location or any field. The address is saved without a delivery location; if required, the customer confirms the location before ordering.',
+      'Save a written address only when the customer explicitly asks you to add or save it and supplies the street, PIN, contact name and Indian mobile number in this conversation. Never invent a location or any field. The address is saved without a delivery location; if required, the customer confirms the location before ordering.',
       z.object({
         line1: z.string().min(1).max(200),
         line2: z.string().max(200).optional(),
@@ -200,7 +350,18 @@ export function createWriteTools(deps: Dependencies, context: Context, kit: Agen
         contactPhone: z.string().regex(/^(?:\+91)?[6-9]\d{9}$/),
       }),
       async (input, runtime) => {
-        const source = context.userText ?? '';
+        // Anti-invention guard over the whole conversation: every field must
+        // have been typed by the customer in this thread (current or earlier
+        // messages), never invented by the model.
+        const history = await sql<{ text: string }>`
+          SELECT text FROM agent_messages
+          WHERE thread_id = ${context.threadId}::uuid AND role = 'user'
+          ORDER BY created_at DESC, id DESC LIMIT 6
+        `
+          .execute(deps.db)
+          .then((result) => result.rows.map((row) => row.text))
+          .catch(() => [] as string[]);
+        const source = [context.userText ?? '', ...history].join('\n');
         const asksToSave =
           /\b(add|save|create|store)\b[\s\S]{0,100}\b(address|location)\b|\b(address|location)\b[\s\S]{0,100}\b(add|save|create|store)\b/i.test(
             source,
@@ -213,11 +374,14 @@ export function createWriteTools(deps: Dependencies, context: Context, kit: Agen
             .replace(/\s+/g, ' ');
         const inSource = (value: string) => normalized(source).includes(normalized(value));
         const phone = input.contactPhone.replace(/^\+91/, '');
+        const phonePresent = [context.userText ?? '', ...history].some((text) =>
+          text.replace(/\D/g, '').includes(phone),
+        );
         if (
           !asksToSave ||
           !inSource(input.line1) ||
           !inSource(input.contactName) ||
-          !source.replace(/\D/g, '').includes(phone) ||
+          !phonePresent ||
           !source.includes(input.pincode) ||
           (input.line2 && !inSource(input.line2))
         )

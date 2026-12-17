@@ -337,7 +337,7 @@ type CustomerState = {
   initialize: () => Promise<void>; load: () => Promise<void>; logout: () => Promise<void>;
   chooseAddress: (id: string) => Promise<void>; addAddress: (value: PendingCustomerAddress & Partial<Pick<NewCustomerAddress, 'lat' | 'lng'>>) => Promise<{id:string; locationNeeded:boolean; needsConfirmation:boolean; degraded:boolean; temporarilyUnavailable:boolean}>;
   editAddress: (id: string, value: Partial<PendingCustomerAddress> & { version: string }) => Promise<{ needsConfirmation: boolean; degraded: boolean; temporarilyUnavailable: boolean }>;
-  confirmAddressLocation: (id: string, point: {lat:number; lng:number}) => Promise<{temporarilyUnavailable:boolean; needsConfirmation:boolean; degraded:boolean}>; refreshAddresses: () => Promise<void>; refreshDeliverySettings: () => Promise<boolean>;
+  confirmAddressLocation: (id: string, point: {lat:number; lng:number}) => Promise<{temporarilyUnavailable:boolean; needsConfirmation:boolean; degraded:boolean}>; refreshAddresses: () => Promise<void>; removeAddress: (id: string) => Promise<void>; refreshDeliverySettings: () => Promise<boolean>;
   loadCatalog: (cursor?: string, options?: { force?: boolean }) => Promise<void>; updateCart: (id: string, delta: number, product?:CartProduct, acceptedPricePaise?:string) => Promise<void>; undoCart: (id: string) => Promise<void>; retryCart: () => Promise<void>;
   refreshCart: (options?:{silent?:boolean}) => Promise<void>; createQuote: () => Promise<void>; placeOrder: () => Promise<boolean>; checkPendingPlacement: () => Promise<void>;
   changeCoupon: (code:string | null) => Promise<void>;
@@ -357,7 +357,7 @@ export const useCustomer = create<CustomerState>((set, get) => ({
     stopPlacementRecovery(); placementCheck=null; quoteCheck=null;
     cartQueue=Promise.resolve(); cartWorkerGeneration=-1; confirmedCart=null; pendingCartActions=[];
     resetFavoritesSync(); clearCatalogCache(); clearFeesCache();
-    set({ cartReady:false });
+    set({ status: 'loading', error: null, cartReady:false });
     try {
       const signedIn = await restoreSession();
       if (generation !== epoch) return;
@@ -485,6 +485,23 @@ export const useCustomer = create<CustomerState>((set, get) => ({
     const generation = epoch;
     const addresses = await customerApi.addresses(await accessToken());
     if (generation === epoch) set({addresses, selectedAddress:addresses.find(item => item.isDefault)?.id ?? get().selectedAddress});
+  },
+  removeAddress: async id => {
+    if (get().pendingPlacement || get().checkoutPhase === 'placing') throw new Error(ORDER_CONFIRMATION_WAIT);
+    const generation = epoch;
+    set({ addressBusy: true, error: null });
+    try {
+      const token = await accessToken();
+      await customerApi.deleteAddress(token, id);
+      if (generation !== epoch) return;
+      // Server promotes a new default when needed — resync flags/selection.
+      const addresses = await customerApi.addresses(token);
+      if (generation !== epoch) return;
+      const wasSelected = get().selectedAddress === id;
+      const selectedAddress = addresses.find(item => item.isDefault)?.id ?? addresses[0]?.id ?? null;
+      set({ addresses, selectedAddress, ...(wasSelected ? { products: [], cursor: null, quote: null } : {}) });
+      if (wasSelected) void get().loadCatalog();
+    } catch (error) { if (generation === epoch) set({ error: readable(error, 'delete this address') }); throw error; } finally { if (generation === epoch) set({ addressBusy: false }); }
   },
   refreshDeliverySettings: async () => {
     const generation = epoch;

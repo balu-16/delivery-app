@@ -37,9 +37,9 @@ export function AddressSheet({
     >
       {editing ? (
         <View style={{ gap: 10 }}>
-          <TextInput accessibilityLabel="Address label" placeholder="Label (e.g. Home)" value={label} onChangeText={setLabel} maxLength={40} style={styles.input} />
-          <TextInput accessibilityLabel="Street address" placeholder="Street address" value={line1} onChangeText={setLine1} maxLength={120} style={styles.input} />
-          <TextInput accessibilityLabel="Area and city" placeholder="Area and city" value={line2} onChangeText={setLine2} maxLength={120} style={styles.input} />
+          <TextInput accessibilityLabel="Address label" placeholder="Label (e.g. Home)" value={label} onChangeText={setLabel} maxLength={40} style={styles.input} placeholderTextColor="#98866F" />
+          <TextInput accessibilityLabel="Street address" placeholder="Street address" value={line1} onChangeText={setLine1} maxLength={120} style={styles.input} placeholderTextColor="#98866F" />
+          <TextInput accessibilityLabel="Area and city" placeholder="Area and city" value={line2} onChangeText={setLine2} maxLength={120} style={styles.input} placeholderTextColor="#98866F" />
           {error ? <AppText style={{ color: colors.danger }}>Please complete all address fields.</AppText> : null}
           <Button label="Save address" onPress={() => { if (!label.trim() || !line1.trim() || !line2.trim()) { setError(true); return; } addAddress({ label: label.trim(), line1: line1.trim(), line2: line2.trim() }); setEditing(false); setLabel(''); setLine1(''); setLine2(''); setError(false); onClose(); }} fullWidth />
           <Button label="Cancel" variant="soft" onPress={() => setEditing(false)} fullWidth />

@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Linking, Platform, StyleSheet, TextInput, View } from 'react-native';
 import { ApiError, riderApi, UploadError, type Task } from '../api';
 import { Button, Card, Chip, IconBox, PageTitle, Text } from '../components/Ui';
 import { SkeletonBlock } from '../components/Skeleton';
+import DeliveryMap from '../components/DeliveryMap';
 import { uploadProof } from '../files';
 import { colors, fonts } from '../theme';
 import { formatMoney } from './liveHelpers';
@@ -37,6 +38,22 @@ export function TaskDetail({ task, account, enabled, busy, run }: { task: Task; 
   const customer = [destination.line1, destination.line2, destination.landmark, destination.pincode].filter(Boolean).join(', ');
   const isPrePickup = task.status === 'ASSIGNED' || task.status === 'AT_STORE';
   const codPaise = parseRupees(cash);
+  // In-app map: store pickup + customer destination (+ external navigation kept as fallback).
+  const mapPins = useMemo(() => {
+    const pins = [{ id: 'store', lat: task.store.lat, lng: task.store.lng, label: 'S', color: '#8a6d3b' }];
+    if (destination.lat !== null && destination.lng !== null)
+      pins.push({ id: 'customer', lat: destination.lat, lng: destination.lng, label: 'C', color: '#3d6d15' });
+    return pins;
+  }, [task.store.lat, task.store.lng, destination.lat, destination.lng]);
+  const mapRoute = useMemo(
+    () => (destination.lat !== null && destination.lng !== null
+      ? [
+          { lat: task.store.lat, lng: task.store.lng },
+          { lat: destination.lat, lng: destination.lng },
+        ]
+      : undefined),
+    [task.store.lat, task.store.lng, destination.lat, destination.lng],
+  );
   async function chooseProof() {
     setUploading(true); setProofError('');
     try { const mediaId = await uploadProof(task.id, account); if (mediaId) setProof(mediaId); }
@@ -54,7 +71,9 @@ export function TaskDetail({ task, account, enabled, busy, run }: { task: Task; 
     <PageTitle title={`Order ${task.orderNumber}`} subtitle={task.status.replaceAll('_', ' ')} />
     <Card><View style={styles.row}><IconBox name="storefront-outline" /><View style={{ flex: 1 }}>
       <Text style={styles.strong}>{task.store.name}</Text><Text style={styles.sub}>Pickup location</Text>
-    </View></View><Button label="Navigate to store" secondary compact onPress={() => openMap(task.store.lat, task.store.lng)} />
+    </View></View>
+    <DeliveryMap pins={mapPins} route={mapRoute} height={220} style={{ marginBottom: 10 }} testID="task-map" />
+    <Button label="Navigate to store" secondary compact onPress={() => openMap(task.store.lat, task.store.lng)} />
     {isPrePickup && task.handoverCode ? <View style={styles.callout}><Text style={styles.sub}>Show this code to the store</Text><Text style={styles.code}>{task.handoverCode}</Text></View> : null}
     </Card>
     <Card><View style={styles.row}><IconBox name="location-outline" /><View style={{ flex: 1 }}>

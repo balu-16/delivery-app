@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   Easing,
   cancelAnimation,
@@ -74,6 +75,36 @@ export function ProductGridSkeleton() {
   );
 }
 
+/**
+ * VX1: home-shaped shimmer shown while a stored session restores — the app
+ * opens straight into this (never the login page) for signed-in users.
+ * Geometry mirrors Catalog's home header/hero/offers/chips + product grid.
+ */
+export function HomeSkeletonShell() {
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={[styles.shell, { paddingTop: insets.top + 12 }]} accessible accessibilityLabel="Loading home" accessibilityState={{ busy: true }}>
+      <View style={styles.shellRow}>
+        <SkeletonBlock width="55%" height={36} radius={18} />
+        <View style={styles.shellIcons}>
+          <SkeletonBlock width={36} height={36} radius={18} />
+          <SkeletonBlock width={36} height={36} radius={18} />
+        </View>
+      </View>
+      <SkeletonBlock width={170} height={22} style={{ marginTop: 18 }} />
+      <SkeletonBlock width={125} height={14} style={{ marginTop: 8 }} />
+      <SkeletonBlock width="100%" height={180} radius={22} style={{ marginTop: 18 }} />
+      <SkeletonBlock width="100%" height={74} radius={18} style={{ marginTop: 14 }} />
+      <View style={styles.shellChips}>
+        {[0, 1, 2, 3].map(index => <SkeletonBlock key={index} width={64} height={32} radius={16} />)}
+      </View>
+      <View style={{ marginTop: 18 }}>
+        <ProductGridSkeleton />
+      </View>
+    </View>
+  );
+}
+
 /** Compact placeholders for order, notification, and account cards. */
 export function CardListSkeleton({ label = 'Loading content', count = 3 }: { label?: string; count?: number }) {
   return <View style={styles.list} accessible accessibilityLabel={label} accessibilityState={{ busy: true }}>
@@ -113,6 +144,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  shell: { flex: 1, paddingHorizontal: 18, backgroundColor: colors.background },
+  shellRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  shellIcons: { flexDirection: 'row', gap: 10 },
+  shellChips: { flexDirection: 'row', gap: 8, marginTop: 14 },
   list: { gap: 10 },
   listCard: { backgroundColor: colors.surface, borderRadius: radii.lg, padding: 14 },
   listRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },

@@ -35,7 +35,7 @@ export function AssistantHelpSheet({ visible, onClose }: { visible: boolean; onC
         <Button label="Back to chat" variant="soft" fullWidth onPress={close} />
       </> : <>
         <AppText style={shared.body}>Tell us what you need help with. A support team member can review your request.</AppText>
-        <TextInput style={[shared.input, { minHeight: 110, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="How can we help?" accessibilityLabel="Support request" value={body} editable={!sending} onChangeText={setBody} />
+        <TextInput style={[shared.input, { minHeight: 110, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="How can we help?" accessibilityLabel="Support request" value={body} editable={!sending} onChangeText={setBody} placeholderTextColor="#98866F" />
         {!!error && <AppText style={{ color: '#a2382e' }} accessibilityLiveRegion="polite">{error}</AppText>}
         <Button label={pendingRequest ? 'Retry request' : 'Send request'} fullWidth loading={sending} disabled={!body.trim()} onPress={() => void send()} />
       </>}

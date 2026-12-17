@@ -23,7 +23,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "INTERNET", "POST_NOTIFICATIONS", "RECORD_AUDIO", "SYSTEM_ALERT_WINDOW", "VIBRATE"]
     },
     "web": {
       "bundler": "metro",
@@ -39,7 +40,7 @@
         "expo-splash-screen",
         {
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 180,
+          "imageWidth": 200,
           "resizeMode": "contain",
           "backgroundColor": "#FBF3E7",
           "dark": {
@@ -63,7 +64,7 @@
         {
           "photosPermission": "DairyDirect uses the photo you choose for your profile cover.",
           "cameraPermission": false,
-          "microphonePermission": false
+          "microphonePermission": "DairyDirect uses the microphone only for Milo voice chat, never for photos."
         }
       ],
       [

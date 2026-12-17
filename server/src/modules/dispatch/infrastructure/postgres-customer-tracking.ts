@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import type { Database, Json } from '../../../platform/database/database.js';
 import type { EtaProvider, RiderLocationReads } from '../../tracking/contracts/tracking.js';
+import type { MapsPort } from '../../serviceability/contracts/maps.js';
 import { addressSnapshotPoint, haversineMetres } from '../domain/geo.js';
 import type { CustomerTracking, DeliveryCodes, OrderTrackingView } from '../contracts/tasks.js';
 
@@ -15,6 +16,7 @@ export class PostgresCustomerTracking implements CustomerTracking {
     private readonly locations: RiderLocationReads,
     private readonly eta: EtaProvider,
     private readonly codes: DeliveryCodes,
+    private readonly maps: MapsPort,
   ) {}
 
   async tracking(orderId: string, customerId: string): Promise<OrderTrackingView | null> {
@@ -33,6 +35,15 @@ export class PostgresCustomerTracking implements CustomerTracking {
     );
     const task = rows.rows[0];
     if (!task || task.customer_user_id !== customerId) return null;
+    // AF6: destination point from the order's own address snapshot (owner-only
+    // read — ownership already verified above).
+    const destRows = await sql<{
+      address_snapshot: Json;
+    }>`SELECT address_snapshot FROM orders WHERE id=${orderId}::uuid`.execute(this.db);
+    const destinationPoint = addressSnapshotPoint(destRows.rows[0]?.address_snapshot);
+    const destination = destinationPoint
+      ? { lat: destinationPoint.lat, lng: destinationPoint.lng }
+      : null;
     const live =
       task.rider_id && ['ASSIGNED', 'AT_STORE', 'PICKED_UP', 'ARRIVED'].includes(task.status);
     const location =
@@ -43,6 +54,21 @@ export class PostgresCustomerTracking implements CustomerTracking {
     } else if (live) {
       eta = await this.computeEta(orderId, task.store_id);
     }
+    let route: OrderTrackingView['route'] = null;
+    if (live && location && destination) {
+      // AF6: road route rider->destination via maps directions (same custody
+      // window as riderLocation exposure). Any provider failure -> null and
+      // the client falls back to a straight connector.
+      try {
+        const estimate = await this.maps.directions(
+          { lat: location.location.lat, lng: location.location.lng },
+          destination,
+        );
+        route = estimate.points && estimate.points.length >= 2 ? estimate.points : null;
+      } catch {
+        route = null;
+      }
+    }
     return {
       orderId,
       taskStatus: task.status as OrderTrackingView['taskStatus'],
@@ -51,6 +77,8 @@ export class PostgresCustomerTracking implements CustomerTracking {
         location && live
           ? { lat: location.location.lat, lng: location.location.lng, at: location.at }
           : null,
+      destination,
+      route,
       eta,
     };
   }

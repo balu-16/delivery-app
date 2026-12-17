@@ -117,6 +117,38 @@ describe('Meta assistant model selection', () => {
     expect(calls[0]?.model).toBe('muse-ember-1.1');
   });
 
+  test('LLM_PROVIDER=meta with an NVIDIA key gets the default NVIDIA fallback', async () => {
+    const calls: { url: string; authorization: string; model: string }[] = [];
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = input instanceof Request && !init ? input : new Request(input, init);
+      const body = (await request.json()) as { model?: string };
+      calls.push({
+        url: request.url,
+        authorization: request.headers.get('authorization') ?? '',
+        model: body.model ?? '',
+      });
+      return chatResponse();
+    });
+    const env = readEnv({
+      NODE_ENV: 'test',
+      AGENT_ENABLED: 'true',
+      LLM_PROVIDER: 'meta',
+      META_API_KEY: 'meta-synthetic-key',
+      META_BASE_URL: 'https://meta.example.test/v1',
+      NVIDIA_API_KEY: 'nvidia-synthetic-key',
+    });
+    const { model, fallback } = await createAssistantModel(new ConfigService(env));
+    expect(fallback).toBeDefined();
+    await model.invoke('Hello.');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.model).toBe('muse-ember-1.1');
+    await fallback!.invoke('Hello.');
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.url).toBe('https://integrate.api.nvidia.com/v1/chat/completions');
+    expect(calls[1]?.authorization).toBe('Bearer nvidia-synthetic-key');
+    expect(calls[1]?.model).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
+  });
+
   test('LLM_PROVIDER=meta without META credentials is rejected at env validation', () => {
     expect(() => readEnv({ NODE_ENV: 'test', LLM_PROVIDER: 'meta' })).toThrow(/META_API_KEY/);
     expect(() => readEnv({ NODE_ENV: 'test', LLM_PROVIDER: 'meta', META_API_KEY: 'k' })).toThrow(

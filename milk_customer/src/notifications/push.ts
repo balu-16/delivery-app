@@ -72,13 +72,22 @@ async function synchronize(userId:string, expected:number, askPermission:boolean
     if (unsupported) {setStatus(unsupported);return;}
     setStatus('busy');
     try {
-      const saved = await readDevice();
-      if (!askPermission && (!saved || saved.userId !== userId)) {setStatus('available');return;}
       const Notifications = notificationsModule();
       await Notifications.setNotificationChannelAsync('default',{name:'Delivery updates',importance:Notifications.AndroidImportance.HIGH});
+      // VX7-F: ALWAYS read the real OS permission first. The previous
+      // saved-record short-circuit reported 'available' forever when no
+      // device record existed (e.g. token registration failing), so the
+      // app kept re-asking even though the OS permission was granted.
       let permission = await Notifications.getPermissionsAsync();
       if (!permission.granted && askPermission) permission = await Notifications.requestPermissionsAsync();
-      if (!permission.granted) {setStatus('available', permission.canAskAgain ? '' : 'Allow notifications in your device settings to receive alerts.');return;}
+      if (!permission.granted) {setStatus('available', permission.canAskAgain ? '' : 'Notifications are off — allow them in device Settings to receive alerts.');return;}
+      const saved = await readDevice();
+      if (!askPermission && saved?.userId === userId && saved.tokens.length) {
+        // Already registered on this device: confirm enabled without churn
+        // (token rotation listener keeps the record current).
+        setStatus('enabled');
+        return;
+      }
       const token = await Notifications.getDevicePushTokenAsync();
       if (token.type !== 'android' || typeof token.data !== 'string') throw new Error('No Android token');
       await register(userId,token.data,expected,true);
@@ -87,6 +96,16 @@ async function synchronize(userId:string, expected:number, askPermission:boolean
     }
   });
 }
+/** VX7-F: ground-truth OS notification permission (separate from the
+ *  registration status machine) so onboarding never re-asks a user who
+ *  already granted. Unsupported/Expo Go report granted=false. */
+export async function pushPermissionGranted(): Promise<boolean> {
+  if (supported()) return false;
+  try {
+    return (await notificationsModule().getPermissionsAsync()).granted;
+  } catch { return false; }
+}
+
 export function enablePushNotifications(userId:string) { return synchronize(userId,generation,true); }
 
 export async function disablePushNotifications(userId:string) {
@@ -145,7 +164,12 @@ export function startPushSession(userId:string, onReceived:() => void, onOpen:(d
         Notifications.addNotificationReceivedListener(() => {if (active) onReceived();}),
         Notifications.addNotificationResponseReceivedListener(response => {if (active) onOpen(response.notification.request.content.data ?? {});}),
       ];
-      const response = await Notifications.getLastNotificationResponseAsync();
+      // VX7-F: bound the last-response read — a hang here previously left
+      // status stuck at 'checking' and onboarding retrying every launch.
+      const response = await Promise.race([
+        Notifications.getLastNotificationResponseAsync(),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 3000)),
+      ]).catch(() => null);
       if (active && response) {await Notifications.clearLastNotificationResponseAsync();onOpen(response.notification.request.content.data ?? {});}
       if (active) await synchronize(userId,current,false);
     } catch {if (active && current === generation) setStatus('error','Couldn’t prepare delivery alerts.');}

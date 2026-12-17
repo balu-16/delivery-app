@@ -158,9 +158,10 @@ export const PROBLEM_CODES: Readonly<Record<number, readonly string[]>> = {
   ],
   410: ['GONE', 'UPLOAD_EXPIRED', 'SUBSCRIPTIONS_RETIRED'],
   413: ['IMPORT_TOO_LARGE'],
-  502: ['ExternalServiceRejected'],
+  502: ['ExternalServiceRejected', 'STT_UPSTREAM_FAILED'],
   503: [
     'AGENT_NOT_CONFIGURED',
+    'STT_NOT_CONFIGURED',
     'AGENT_WORKER_UNAVAILABLE',
     'ExternalServiceUnavailable',
     'ExternalServiceTimeout',
@@ -173,6 +174,9 @@ export const PROBLEM_CODES: Readonly<Record<number, readonly string[]>> = {
 
 /** Codes translated directly from domain errors, preserving existing status semantics. */
 export const DOMAIN_ERROR_STATUS: Readonly<Record<string, number>> = {
+  STT_NOT_CONFIGURED: 503,
+  STT_UPSTREAM_FAILED: 502,
+  STT_INVALID_AUDIO: 400,
   AGENT_NOT_CONFIGURED: 503,
   AGENT_WORKER_UNAVAILABLE: 503,
   AGENT_DAILY_LIMIT: 429,

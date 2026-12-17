@@ -116,7 +116,7 @@ describe('M5 E2E: Hey Milo -> spoken price query -> spoken agent answer', () => 
     // Standby (what agent.tsx auto-starts when consent+thread+permission exist).
     controller.startStandby();
     expect(controller.state).toBe('standby');
-    expect(startMock).toHaveBeenCalledWith({ lang: 'en-IN', interimResults: true, continuous: true });
+    expect(startMock).toHaveBeenCalledWith({ lang: 'en-IN', interimResults: true, continuous: true, androidAudioFocus: true, maxAlternatives: 8, contextualStrings: ['Hey Milo', 'Milo', 'Hey Mylo', 'Mylo', 'Hey Mallow', 'Mallow', 'मिलो', 'हे मिलो', 'మిలో', 'హే మిలో'], volumeChangeEventOptions: { enabled: true, intervalMillis: 100 } });
 
     // Speech without the wake word is ignored in standby.
     emitResult('what is the price of milk', true);
@@ -142,7 +142,7 @@ describe('M5 E2E: Hey Milo -> spoken price query -> spoken agent answer', () => 
     // complete sentences are spoken, the tail is flushed at turn end.
     controller.handleAgentDelta('Toned milk is ₹27 per pack. ');
     await flush();
-    expect(spokenTexts().at(-1)).toBe('Toned milk is ₹27 per pack.');
+    expect(spokenTexts().at(-1)).toBe('Toned milk is 27 rupees per pack.');
     expect(controller.state).toBe('speaking');
     controller.handleAgentDelta('Shall I add one pack to your cart?');
     controller.handleAgentTurnComplete();

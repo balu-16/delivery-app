@@ -172,7 +172,7 @@ test('a typed size survives a reconnect and a competing tap, with one durable ca
   expect(typed.events).toContainEqual(
     expect.objectContaining({
       event: 'message.delta',
-      data: { text: 'Added 1 × Milk to your cart.' },
+      data: { text: 'Added one Milk to your cart.' },
     }),
   );
   const reopened = (await threads.messages(userId, threadId)).messages.flatMap(

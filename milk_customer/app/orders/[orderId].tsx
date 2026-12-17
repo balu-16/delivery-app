@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { Screen } from '@/components/ui/Screen';
 import { PageHeader } from '@/components/connected/PageHeader';
 import { Card, ErrorBanner, formatPaise, shared } from '@/components/connected/Shared';
+import DeliveryMap from '@/components/connected/DeliveryMap';
 import { CardListSkeleton, SkeletonBlock } from '@/components/animations/Skeleton';
 import { colors } from '@/constants/theme';
 import { customerDetailsApi, type CustomerOrder } from '@/src/api/customer';
@@ -39,6 +40,9 @@ export default function OrderDetailPage() {
 
   const [order, setOrder] = useState<CustomerOrder | null>(cached ?? null);
   const [tracking, setTracking] = useState('');
+  const [riderLocation, setRiderLocation] = useState<{ lat: number; lng: number; at: string } | null>(null);
+  const [destination, setDestination] = useState<{ lat: number; lng: number } | null>(null);
+  const [trackingRoute, setTrackingRoute] = useState<{ lat: number; lng: number }[] | null>(null);
   const [trackingLoading, setTrackingLoading] = useState(false);
   const [code, setCode] = useState('');
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -84,6 +88,10 @@ export default function OrderDetailPage() {
     try {
       const data = await customerDetailsApi.tracking(await accessToken(), orderId);
       if (trackingRequest.current !== id) return;
+      // Keep the live GPS snapshot (server revokes it outside ASSIGNED..ARRIVED).
+      setRiderLocation(data.riderLocation ?? null);
+      setDestination(data.destination ?? null);
+      setTrackingRoute(data.route ?? null);
       if (data.eta) setTracking(`${statusLabel(data.taskStatus)} · ${data.eta.minMinutes}–${data.eta.maxMinutes} min`);
       else setTracking(statusLabel(data.taskStatus));
     } catch {
@@ -127,6 +135,24 @@ export default function OrderDetailPage() {
     await Promise.allSettled([fetchOrder(), fetchTracking()]);
     void loadActivity({ silent: true }).catch(() => undefined);
   });
+
+  // Live rider map pins: rider only (server owns custody-window revocation).
+  // Stale snapshots (>2 min) stay visible but labelled — never hidden silently.
+  const riderStale = riderLocation ? Date.now() - new Date(riderLocation.at).getTime() > 120_000 : false;
+  const mapPins = useMemo(() => {
+    const pins = riderLocation ? [{ id: 'rider', lat: riderLocation.lat, lng: riderLocation.lng, label: 'R', color: '#3d6d15' }] : [];
+    if (destination) pins.push({ id: 'destination', lat: destination.lat, lng: destination.lng, label: 'H', color: '#b3540e' });
+    return pins;
+  }, [riderLocation, destination]);
+  // AF6: prefer the server road route (maps directions polyline); fall back
+  // to a straight rider->destination connector when directions unavailable.
+  const mapRoute = useMemo(
+    () => {
+      if (trackingRoute && trackingRoute.length >= 2) return trackingRoute;
+      return riderLocation && destination ? [{ lat: riderLocation.lat, lng: riderLocation.lng }, { lat: destination.lat, lng: destination.lng }] : undefined;
+    },
+    [trackingRoute, riderLocation, destination],
+  );
 
   const showCode = async () => {
     if (!orderId) return;
@@ -210,16 +236,24 @@ export default function OrderDetailPage() {
         <ErrorBanner />
 
         {/* Map area — top when tracking available. Mock geometry reflects plan2 freshness rules. */}
+        {/* Live rider map — GPS from tracking API / realtime; text ETA below it. */}
         {isTrackable(order.status) && (
           <Card style={styles.mapCard}>
             <AppText style={shared.label}>Delivery map</AppText>
-            {trackingLoading ? (
+            {(riderLocation || destination) ? (
+              <>
+                <DeliveryMap pins={mapPins} route={mapRoute} height={220} style={{ marginVertical: 10 }} testID="order-rider-map" />
+                <AppText style={shared.muted}>
+                  {riderStale ? 'Last location update a few minutes ago — rider may be in a low-signal area.' : riderLocation ? 'Live location updates while your order is on the way.' : 'Your delivery destination — live rider location will appear when assigned.'}
+                </AppText>
+              </>
+            ) : trackingLoading ? (
               <View accessibilityLabel="Loading tracking" accessibilityState={{ busy: true }}><SkeletonBlock width="90%" height={18} /></View>
             ) : (
-              <AppText style={shared.body}>{tracking || 'Preparing delivery…'} </AppText>
+              <AppText style={shared.body}>{tracking || 'Preparing delivery…'}</AppText>
             )}
             {/* When geometry/assignment/GPS unavailable we show the last confirmed stage + short message. */}
-            {!tracking && !trackingLoading && <AppText style={shared.muted}>Live location will appear when the rider is assigned.</AppText>}
+            {!riderLocation && !destination && !trackingLoading && <AppText style={shared.muted}>Live location will appear when the rider is assigned.</AppText>}
             {/* Rider marker is removed by the tracking API itself when assignment ends; we never render a stale marker client-side. */}
           </Card>
         )}

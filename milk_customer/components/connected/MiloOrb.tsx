@@ -1,7 +1,6 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { useEffect, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { orbVisualFor, type VoiceState } from '@/src/agent/voice';
 
 interface MiloOrbProps {
@@ -12,22 +11,22 @@ interface MiloOrbProps {
 }
 
 /**
- * Milo's presence: a tiny warm dot resting at the bottom-center
- * (fingerprint) spot while idle/in standby. On wake it rises and
- * expands into a glowing orb with a dot orbiting it; pulse rings
- * breathe while listening and ripple while speaking. Per-state
- * motion comes from `orbVisualFor`; error stays risen but still
- * and dimmed. Reduced-motion users get a static orb (no loops).
+ * Milo's presence: INVISIBLE at rest (idle/in standby) — only a faint
+ * ghost marks the bottom-center (fingerprint) tap spot. On "Hey Milo"
+ * or tap it rises and expands into a glowing orb with a dot orbiting
+ * it; pulse rings breathe while listening and ripple while speaking.
+ * Per-state motion comes from `orbVisualFor`; error stays risen but
+ * still and dimmed. Reduced-motion users get a static orb (no loops).
  */
 export function MiloOrb({ state, label, accessibilityLabel, onPress }: MiloOrbProps) {
-  const insets = useSafeAreaInsets();
   const [rise] = useState(() => new Animated.Value(0));
   const [orbit] = useState(() => new Animated.Value(0));
   const [pulse] = useState(() => new Animated.Value(0));
   const [core] = useState(() => new Animated.Value(1));
   const [reduceMotion, setReduceMotion] = useState(false);
   const visual = orbVisualFor(state);
-  const showLabel = state !== 'idle';
+  const showLabel = state !== 'idle' && state !== 'standby';
+  const atRest = state === 'idle' || state === 'standby';
 
   useEffect(() => {
     let mounted = true;
@@ -46,7 +45,10 @@ export function MiloOrb({ state, label, accessibilityLabel, onPress }: MiloOrbPr
       rise.setValue(visual.risen ? 1 : 0);
       return undefined;
     }
-    const animation = Animated.spring(rise, { toValue: visual.risen ? 1 : 0, friction: 6, tension: 70, useNativeDriver: true });
+    // JS driver: width/height are not native-animated props, and starting a
+    // native spring from a just-mounted/rest-state return crashed tests
+    // ("Unable to locate attached view"). JS driver is correct here.
+    const animation = Animated.spring(rise, { toValue: visual.risen ? 1 : 0, friction: 6, tension: 70, useNativeDriver: false });
     animation.start();
     return () => animation.stop();
   }, [visual.risen, reduceMotion, rise]);
@@ -55,7 +57,7 @@ export function MiloOrb({ state, label, accessibilityLabel, onPress }: MiloOrbPr
     orbit.setValue(0);
     if (reduceMotion || visual.orbitDurationMs === null) return undefined;
     const loop = Animated.loop(
-      Animated.timing(orbit, { toValue: 1, duration: visual.orbitDurationMs, easing: Easing.linear, useNativeDriver: true }),
+      Animated.timing(orbit, { toValue: 1, duration: visual.orbitDurationMs, easing: Easing.linear, useNativeDriver: false }),
     );
     loop.start();
     return () => { loop.stop(); orbit.setValue(0); };
@@ -65,7 +67,7 @@ export function MiloOrb({ state, label, accessibilityLabel, onPress }: MiloOrbPr
     pulse.setValue(0);
     if (reduceMotion || visual.pulseDurationMs === null) return undefined;
     const loop = Animated.loop(
-      Animated.timing(pulse, { toValue: 1, duration: visual.pulseDurationMs, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+      Animated.timing(pulse, { toValue: 1, duration: visual.pulseDurationMs, easing: Easing.out(Easing.quad), useNativeDriver: false }),
     );
     loop.start();
     return () => { loop.stop(); pulse.setValue(0); };
@@ -79,23 +81,31 @@ export function MiloOrb({ state, label, accessibilityLabel, onPress }: MiloOrbPr
     const duration = visual.breatheDurationMs;
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(core, { toValue: visual.breatheScale, duration, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
-        Animated.timing(core, { toValue: 1, duration, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
+        Animated.timing(core, { toValue: visual.breatheScale, duration, easing: Easing.inOut(Easing.ease), useNativeDriver: false }),
+        Animated.timing(core, { toValue: 1, duration, easing: Easing.inOut(Easing.ease), useNativeDriver: false }),
       ]),
     );
     loop.start();
     return () => { loop.stop(); core.setValue(1); };
   }, [state, reduceMotion, visual.breatheDurationMs, visual.breatheScale, core]);
 
-  const size = rise.interpolate({ inputRange: [0, 1], outputRange: [14, 64] });
+  const size = rise.interpolate({ inputRange: [0, 1], outputRange: [8, 64] });
   const translateY = rise.interpolate({ inputRange: [0, 1], outputRange: [30, 0] });
-  const opacity = rise.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1] });
+  const opacity = rise;
   const rotate = orbit.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
   const ringScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.75] });
   const ringOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.45, 0] });
 
+  // REWORK-4: at rest the orb renders NOTHING — no dot over the composer, no
+  // placeholder-covering ghost. It only appears (risen, above the composer)
+  // once Milo wakes; the composer mic button handles standby taps. This
+  // return is AFTER all hooks so state changes never violate hook order.
+  if (atRest) return null;
+
   return (
-    <View pointerEvents="box-none" style={[styles.wrap, { bottom: Math.max(insets.bottom, 10) + 8 }]}>
+    // Floats ABOVE the composer (bottom offset accounts for composer height)
+    // so the risen orb never covers the text input or the placeholder.
+    <View pointerEvents="box-none" style={[styles.wrap, { bottom: 92 }]}>
       {!!label && showLabel ? <Text numberOfLines={1} style={styles.label}>{label}</Text> : null}
       <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled: !onPress, busy: state === 'thinking' || state === 'speaking' }} onPress={onPress} style={styles.target}>
         <Animated.View style={[styles.orbSizing, { width: size, height: size, opacity, transform: [{ translateY }] }]}>

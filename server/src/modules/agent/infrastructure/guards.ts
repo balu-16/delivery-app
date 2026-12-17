@@ -38,20 +38,32 @@ export function assertPendingDraft(
   if (expiresAt.getTime() <= now.getTime()) throw new Error('DRAFT_EXPIRED');
   if (draftHash(payload) !== hash) throw new Error('DRAFT_INVALID');
 }
+/** Insert the missing space after a sentence terminator ("now.Thanks" from a
+ * streamed block boundary). Decimals like 55.00 are left untouched. */
+export function normalizeSentenceSpacing(text: string): string {
+  return text.replace(/([.!?।])(?=[A-Z0-9])/g, (punct, _group, offset: number, full: string) => {
+    const prev = full[offset - 1] ?? '';
+    const next = full[offset + 1] ?? '';
+    if (punct === '.' && /\d/.test(prev) && /\d/.test(next)) return punct;
+    return `${punct} `;
+  });
+}
 /** Visible text of a streamed AI message chunk. Thinking/reasoning blocks (including Google
  * Gemma parts flagged `thought: true`), tool calls and provider metadata are never
  * customer-visible text. */
 export function messageDeltaText(message: unknown): string {
   const raw = (message as { content?: unknown } | undefined)?.content;
-  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'string') return normalizeSentenceSpacing(raw);
   if (!Array.isArray(raw)) return '';
-  return raw
-    .map((part) => {
-      if (!part || typeof part !== 'object') return '';
-      const block = part as { type?: unknown; text?: unknown; thought?: unknown };
-      return block.type === 'text' && block.thought !== true && typeof block.text === 'string'
-        ? block.text
-        : '';
-    })
-    .join('');
+  return normalizeSentenceSpacing(
+    raw
+      .map((part) => {
+        if (!part || typeof part !== 'object') return '';
+        const block = part as { type?: unknown; text?: unknown; thought?: unknown };
+        return block.type === 'text' && block.thought !== true && typeof block.text === 'string'
+          ? block.text
+          : '';
+      })
+      .join(''),
+  );
 }

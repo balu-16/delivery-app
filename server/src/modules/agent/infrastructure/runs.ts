@@ -4,7 +4,7 @@ import type { Database, Json, TransactionContext } from '../../../platform/datab
 import type { AgentCard } from '../contracts/agent.js';
 import { assertAgentCommitAllowed, lockAgentThread, requireAgentPermission } from './security.js';
 import { countedTokenWindowStart } from './usage-cutoff.js';
-import { PROMPT_VERSION } from './prompts/system.base.v2.js';
+import { PROMPT_VERSION } from './prompts/system.base.v3.js';
 
 interface ExistingRun {
   id: string;

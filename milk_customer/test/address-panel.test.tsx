@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { Alert } from 'react-native';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { AddressPanel } from '../components/connected/AddressPanel';
 import { ApiError } from '../src/api/client';
@@ -325,8 +326,13 @@ test('clearing the search aborts details and ignores a late place response', asy
 test('location permission denied explains how to allow it', async () => {
   mockLocationStatus = 'denied';
   await openSearch();
+  const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(((_title: unknown, _message?: string, buttons?: Array<{ text?: string; onPress?: () => void }>) => {
+    buttons?.find(button => (button as { text?: string }).text === 'Continue')?.onPress?.();
+  }) as never);
   await fireEvent.press(screen.getByText('Use current location'));
   expect(await screen.findByText(/Allow location access in your phone settings/)).toBeTruthy();
+  expect(screen.getByText('Open Settings')).toBeTruthy();
+  alertSpy.mockRestore();
 });
 
 test('a pending address can be confirmed with GPS after the search selection', async () => {
@@ -339,6 +345,9 @@ test('a pending address can be confirmed with GPS after the search selection', a
   await fireEvent.changeText(screen.getByLabelText('Contact phone'), '9876543210');
   await fireEvent.press(screen.getByText('Save address'));
   expect(await screen.findByText('Confirm location')).toBeTruthy();
+  const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(((_title: unknown, _message?: string, buttons?: Array<{ text?: string; onPress?: () => void }>) => {
+    buttons?.find(button => (button as { text?: string }).text === 'Continue')?.onPress?.();
+  }) as never);
   await fireEvent.press(screen.getByText('Use current location'));
   expect(await screen.findByText(/Selected: Current location/)).toBeTruthy();
   await fireEvent.press(screen.getByText('Confirm location'));

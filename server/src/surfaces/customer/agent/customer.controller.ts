@@ -105,6 +105,15 @@ class MessageDto {
   @IsIn(['en', 'hi', 'te'])
   locale?: AgentLocale;
 }
+class TranscribeDto {
+  @ApiProperty({ maxLength: 6000000 })
+  @IsString()
+  @MaxLength(6000000)
+  audioBase64!: string;
+}
+class TranscribeViewDto {
+  @ApiProperty() text!: string;
+}
 class ResumeDto {
   @ApiProperty({ format: 'uuid' }) @IsUUID() draftId!: string;
   @ApiPropertyOptional({ format: 'uuid' }) @IsOptional() @IsUUID() clientActionId?: string;
@@ -148,6 +157,14 @@ export class CustomerAgentController {
   @ApiResponse({ status: 200, type: AgentConfigDto })
   config(@Query() query: LocaleQuery) {
     return this.agent.config(query.locale);
+  }
+
+  @Post('transcribe')
+  @HttpCode(200)
+  @ApiOperation({ operationId: 'customerAgentTranscribe' })
+  @ApiResponse({ status: 200, type: TranscribeViewDto })
+  transcribe(@CurrentPrincipal() principal: Principal, @Body() body: TranscribeDto) {
+    return this.agent.transcribe(principal.userId, body.audioBase64);
   }
 
   @Get('threads/current')

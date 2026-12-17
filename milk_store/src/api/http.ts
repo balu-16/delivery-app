@@ -16,6 +16,16 @@ export class ApiError extends Error {
   }
 }
 
+/** AF4: optional cross-origin API base (VITE_API_URL at build time).
+ *  Empty = same-origin. Cookie auth uses credentials:'include' either way. */
+function apiBase(): string {
+  const raw = (import.meta.env.VITE_API_URL as string | undefined)?.trim().replace(/\/+$/, '')
+  return raw ?? ''
+}
+function apiUrl(path: string): string {
+  return `${apiBase()}${path}`
+}
+
 let csrfToken: string | null = null
 
 /** The login/session bootstrap responses hand the CSRF token to the client. */
@@ -72,10 +82,10 @@ async function requestOnce<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path:
   const timer = setTimeout(() => controller.abort(), init?.timeoutMs ?? 20000)
   let response: Response
   try {
-    response = await fetch(path, {
+    response = await fetch(apiUrl(path), {
       method,
       headers,
-      credentials: 'same-origin',
+      credentials: 'include',
       body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
       signal: controller.signal,
     })

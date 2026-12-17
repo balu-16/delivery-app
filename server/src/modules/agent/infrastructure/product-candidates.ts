@@ -1,5 +1,10 @@
 import { hashCanonical } from '../../../common/idempotency/idempotency.js';
-import { normalizeProductText, phraseInText, type ExactCandidate } from './product-resolver.js';
+import {
+  isUnsaleableAvailability,
+  normalizeProductText,
+  phraseInText,
+  type ExactCandidate,
+} from './product-resolver.js';
 import { addRequestText, parseChoiceAnswer } from './choice-answer.js';
 
 /**
@@ -31,18 +36,20 @@ export interface CandidateWrite {
 
 /**
  * Validate a model-requested write against the server-resolved candidates
- * before entering the write transaction. Throws ITEM_UNAVAILABLE when the
- * variant was never resolved for this message or cannot be sold,
- * PRICE_CHANGED when the confirmed price moved, and INVALID_QUANTITY when
- * the request exceeds the candidate's limit.
+ * before entering the write transaction. Throws CANDIDATE_NOT_RESOLVED when
+ * the variant was never resolved for this message (the caller may resolve it
+ * from catalog truth or ask the customer to choose), ITEM_UNAVAILABLE when
+ * the matched variant genuinely cannot be sold, PRICE_CHANGED when the
+ * confirmed price moved, and INVALID_QUANTITY when the request exceeds the
+ * candidate's limit.
  */
 export function assertWriteCandidate(
   candidates: readonly ExactCandidate[] | undefined,
   input: CandidateWrite,
 ): ExactCandidate {
   const match = candidates?.find((candidate) => candidate.variantId === input.variantId);
-  if (!match || match.availability === 'OUT_OF_STOCK' || match.availability === 'UNAVAILABLE')
-    throw new Error('ITEM_UNAVAILABLE');
+  if (!match) throw new Error('CANDIDATE_NOT_RESOLVED');
+  if (isUnsaleableAvailability(match.availability)) throw new Error('ITEM_UNAVAILABLE');
   if (
     input.displayedUnitPricePaise !== undefined &&
     input.displayedUnitPricePaise !== match.sellingPaise
@@ -61,25 +68,42 @@ export function requestedAddQuantity(
   const request = addRequestText(message);
   if (request === null) return null;
   const terms = normalizeProductText(request).split(/,|\band\b/);
-  const phrase = normalizeProductText(chosen.phrase);
-  const matching = terms.filter((term) => phraseInText(phrase, term));
-  if (matching.length !== 1) throw new Error('CART_CHOICE_REQUIRED');
-  const item = matching[0]!;
-  const position = item.indexOf(phrase);
-  const answerText = item.slice(0, position) + ' ' + item.slice(position + phrase.length);
   const variants = candidates.filter(
     (candidate) =>
-      candidate.productId === chosen.productId &&
-      candidate.availability !== 'OUT_OF_STOCK' &&
-      candidate.availability !== 'UNAVAILABLE',
+      candidate.productId === chosen.productId && !isUnsaleableAvailability(candidate.availability),
   );
-  const answer = parseChoiceAnswer(
-    answerText,
-    variants.map((variant) => ({ variantId: variant.variantId, label: variant.variantName })),
-  );
-  if (answer?.variantId !== chosen.variantId || answer.quantity === null)
-    throw new Error('CART_CHOICE_REQUIRED');
-  return answer.quantity;
+  // VX8 audit: try the product phrase first, then progressively looser
+  // anchors (last name word, size label). Customers phrase follow-ups
+  // many ways ("add 2 packs of 500 ml milk" never contains "a2 milk");
+  // the first anchor that both matches exactly one term AND parses to
+  // the chosen variant + quantity wins. Otherwise the choice is asked.
+  const phraseOptions = [
+    ...new Set(
+      [
+        chosen.phrase,
+        chosen.name,
+        chosen.name.split(/\s+/).filter(Boolean).at(-1) ?? '',
+        chosen.variantName,
+      ]
+        .map(normalizeProductText)
+        .filter(Boolean),
+    ),
+  ];
+  for (const phrase of phraseOptions) {
+    const matching = terms.filter((term) => phraseInText(phrase, term));
+    if (matching.length !== 1) continue;
+    const item = matching[0]!;
+    const position = item.indexOf(phrase);
+    const answerText = item.slice(0, position) + ' ' + item.slice(position + phrase.length);
+    const answer = parseChoiceAnswer(
+      answerText,
+      variants.map((variant) => ({ variantId: variant.variantId, label: variant.variantName })),
+    );
+    if (answer?.variantId === chosen.variantId && answer.quantity !== null) {
+      return answer.quantity;
+    }
+  }
+  throw new Error('CART_CHOICE_REQUIRED');
 }
 
 /**

@@ -1,5 +1,6 @@
 import { jest } from '@jest/globals';
 import { OrderCodeService } from '../../../src/modules/orders/infrastructure/delivery-codes.js';
+import { FakeMaps } from '../../../src/adapters/maps/fake.js';
 import { LocalPrivateUploads } from '../../../src/adapters/storage/local-private.js';
 import { DeliveryPodMedia } from '../../../src/modules/dispatch/infrastructure/pod-media.js';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -266,7 +267,7 @@ beforeAll(async () => {
     taskRunner(db.db),
   );
   tasks = new DeliveryTasksFacade(deliveryTasks, actions);
-  tracking = new PostgresCustomerTracking(db.db, locations, eta, codes);
+  tracking = new PostgresCustomerTracking(db.db, locations, eta, codes, new FakeMaps([], 40));
   consumer = new OrderConfirmedConsumer(config, codes);
   for (const rider of [world.rider1, world.rider2, world.rider3])
     await new RedisRiderGeo(redis, geoNamespace).updateMember(

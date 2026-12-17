@@ -59,6 +59,8 @@ const envBaseSchema = z
     META_API_KEY: optional,
     META_BASE_URL: optional,
     META_MODEL: z.string().default('muse-ember-1.1'),
+    META_TRANSCRIBE_MODEL: z.string().default('muse-voice-transcribe-1.0'),
+    FFMPEG_PATH: optional,
     LANGSMITH_TRACING: z.enum(['true', 'false']).default('false'),
     LANGSMITH_API_KEY: optional,
     STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
@@ -112,7 +114,6 @@ const envBaseSchema = z
     S3_ENDPOINT: optional,
     CDN_BASE_URL: optional,
     // Retained for existing deployments; catalog prices are now shared across stores.
-    CATALOG_PREVIEW_STORE_ID: z.union([z.literal(''), z.string().uuid()]).default(''),
     SES_FROM_ADDRESS: optional,
     SMTP_URL: z.string().default('smtp://localhost:1025'),
     FCM_SERVICE_ACCOUNT_JSON_SECRET: optional,

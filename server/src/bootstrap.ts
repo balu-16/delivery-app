@@ -48,6 +48,13 @@ export async function createApplication(
     { logger: createNestLogger(logger), abortOnError: false },
   );
   const fastify = adapter.getInstance();
+  // The transcribe endpoint accepts base64 audio (up to the handler's own
+  // 4.5 MB decoded cap); raise only that route above the 1 MiB JSON default.
+  fastify.addHook('onRoute', (routeOptions) => {
+    if (routeOptions.url === '/v1/customer/agent/transcribe') {
+      routeOptions.bodyLimit = 6_000_000;
+    }
+  });
   fastify.server.headersTimeout = env.HTTP_HEADERS_TIMEOUT_MS;
   // Nest maps Fastify parser errors into the same global problem filter.
   const metrics = app.get(HttpMetrics);
