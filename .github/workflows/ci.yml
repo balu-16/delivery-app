@@ -51,6 +51,8 @@ jobs:
           set -o pipefail
           pnpm openapi:export 2>&1 | tee artifacts/openapi.log
           node scripts/verify-manifests.mjs 2>&1 | tee artifacts/openapi-manifests.log
+      - name: Exported OpenAPI documents are committed and unchanged
+        run: git diff --exit-code -- openapi/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -156,6 +158,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Typecheck
         run: pnpm exec tsc --noEmit
+      - name: Generated API types are in sync with server contract
+        run: |
+          pnpm api:generate
+          git diff --exit-code -- src/api/customer.generated.ts
       - name: Tests
         run: pnpm test
   partner:
