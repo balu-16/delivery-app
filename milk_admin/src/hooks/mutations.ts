@@ -2,6 +2,7 @@ import { useRef } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from '@/lib/toast'
 import { newIdempotencyKey } from '@/api/http'
+import { idempotentCall } from '@/api/mutation-key'
 import { rupeesToPaise, signedRupeesToPaise } from '@/api/money'
 import { pointsToPolygon } from '@/api/mapping'
 import * as apiStores from '@/api/stores'
@@ -173,13 +174,12 @@ export function useInventoryActions() {
   const { makeAction } = useActionRunner(inv)
   return {
     setShelfLife: makeAction<[string, number, string, string], unknown>(([categoryId, minSeconds, expectedVersion, reason]) => {
-      const key = newIdempotencyKey()
-      return apiInventory.shelfLifeSet(key, { categoryId, minSeconds, expectedVersion, reason })
+      const body = { categoryId, minSeconds, expectedVersion, reason }
+      return idempotentCall(`shelf-life:${categoryId}`, body, (key) => apiInventory.shelfLifeSet(key, body))
     }, () => 'Shelf-life policy saved'),
-    approveAdjustment: makeAction<[string], unknown>(([adjustmentId]) => {
-      const key = newIdempotencyKey()
-      return apiInventory.approveInventoryAdjustment(key, adjustmentId)
-    }, () => 'Adjustment approved'),
+    approveAdjustment: makeAction<[string], unknown>(([adjustmentId]) =>
+      idempotentCall(`approve-adjustment:${adjustmentId}`, { adjustmentId }, (key) => apiInventory.approveInventoryAdjustment(key, adjustmentId)),
+    () => 'Adjustment approved'),
   }
 }
 
@@ -200,22 +200,19 @@ export function useOrderActions() {
     release: makeAction<[string], unknown>(([id]) => apiOrders.setOrderHold(id, false, 'Hold released by admin'), () => 'Hold released'),
     cancel: makeAction<[string, string], unknown>(([id, reason]) => apiOrders.cancelOrder(id, reason), () => 'Order cancelled'),
     resetCode: makeAction<[string, string], unknown>(([id, reason]) => apiOrders.resetDeliveryCode(id, reason), () => 'Delivery code lock reset'),
-    reassign: makeAction<[string, string, string], unknown>(([id, riderId, reason]) => {
-      const key = newIdempotencyKey()
-      return apiOrders.assignRider(key, id, riderId, reason)
-    }, () => 'Rider reassigned'),
-    resolveAddress: makeAction<[string, string], unknown>(([id, reason]) => {
-      const key = newIdempotencyKey()
-      return apiOrders.resolveWrongAddress(key, id, reason)
-    }, () => 'Wrong-address report resolved'),
+    reassign: makeAction<[string, string, string], unknown>(([id, riderId, reason]) =>
+      idempotentCall(`order-reassign:${id}`, { id, riderId, reason }, (key) => apiOrders.assignRider(key, id, riderId, reason)),
+    () => 'Rider reassigned'),
+    resolveAddress: makeAction<[string, string], unknown>(([id, reason]) =>
+      idempotentCall(`order-wrong-address:${id}`, { id, reason }, (key) => apiOrders.resolveWrongAddress(key, id, reason)),
+    () => 'Wrong-address report resolved'),
     requestRefund: makeAction<[string, number, string], { approvalId: string }>(([id, amountRupees, reason]) => {
-      const key = newIdempotencyKey()
-      return apiOrders.requestOrderRefund(key, id, rupeesToPaise(amountRupees), reason)
+      const amountPaise = rupeesToPaise(amountRupees)
+      return idempotentCall(`order-refund-request:${id}`, { id, amountPaise, reason }, (key) => apiOrders.requestOrderRefund(key, id, amountPaise, reason))
     }, () => 'Refund requested — awaiting approval'),
-    requestRepair: makeAction<[string, 'CANCELLED' | 'EXPIRED', string], { approvalId: string }>(([id, state, reason]) => {
-      const key = newIdempotencyKey()
-      return apiOrders.requestOrderRepair(key, id, state, reason)
-    }, () => 'Repair request submitted — awaiting approval'),
+    requestRepair: makeAction<[string, 'CANCELLED' | 'EXPIRED', string], { approvalId: string }>(([id, state, reason]) =>
+      idempotentCall(`order-repair:${id}`, { id, state, reason }, (key) => apiOrders.requestOrderRepair(key, id, state, reason)),
+    () => 'Repair request submitted — awaiting approval'),
     approveOrderApproval: makeAction<[string], unknown>(([approvalId]) => apiOrders.approveOrderApproval(approvalId), () => 'Order approval executed'),
   }
 }
@@ -259,10 +256,9 @@ export function usePaymentActions() {
   }
   const { makeAction } = useActionRunner(inv)
   return {
-    retryInvoice: makeAction<[string, string], unknown>(([documentId, reason]) => {
-      const key = newIdempotencyKey()
-      return apiPayments.retryInvoiceRender(key, documentId, reason)
-    }, () => 'Invoice render retry queued'),
+    retryInvoice: makeAction<[string, string], unknown>(([documentId, reason]) =>
+      idempotentCall(`invoice-retry:${documentId}`, { documentId, reason }, (key) => apiPayments.retryInvoiceRender(key, documentId, reason)),
+    () => 'Invoice render retry queued'),
     walletAdjust: makeAction<[{ userId: string; bucket: 'cash' | 'promo'; direction: 'CREDIT' | 'DEBIT'; amountRupees: number; reason: string }], { approvalId: string }>(([input]) =>
       apiPayments.requestWalletAdjustment({
         userId: input.userId,
@@ -273,14 +269,12 @@ export function usePaymentActions() {
       }), () => 'Wallet adjustment requested — awaiting checker approval'),
     approveWalletAdjustment: makeAction<[string], unknown>(([approvalId]) => apiPayments.approveWalletAdjustment(approvalId), () => 'Wallet adjustment approved'),
     setReconciliationStatus: makeAction<[string, 'ACKNOWLEDGED' | 'DISMISSED' | 'ESCALATED' | 'RESOLVED' | 'REJECTED', string], unknown>(([id, decision, reason]) => apiPayments.reviewReconciliation(id, decision, reason), ([, decision]) => `Finding marked ${decision.toLowerCase()}`),
-    recordRefundEvidence: makeAction<[string, string, File], unknown>(([refundReference, paymentReference, file]) => {
-      const key = newIdempotencyKey()
-      return (async () => {
+    recordRefundEvidence: makeAction<[string, string, File], unknown>(([refundReference, paymentReference, file]) =>
+      idempotentCall(`refund-evidence:${refundReference}`, { refundReference, paymentReference, fileName: file.name, fileSize: file.size, fileType: file.type }, async (key) => {
         const target = await apiPayments.payoutEvidenceTarget(file.type || 'application/pdf', file.size)
         await apiCatalog.uploadToTarget(target, file)
         return apiPayments.markManualRefundPaid(key, refundReference, { paymentReference, evidenceMediaId: target.mediaId })
-      })()
-    }, () => 'Manual refund evidence recorded'),
+      }), () => 'Manual refund evidence recorded'),
   }
 }
 
@@ -301,30 +295,26 @@ export function usePayoutActions() {
     })(), () => 'Payout approved'),
     cancel: makeAction<[string], unknown>(([payoutId]) => apiPayouts.cancelPayout(payoutId), () => 'Payout cancelled'),
     addCorrection: makeAction<[string, number, string, string], { approvalId: string }>(([payoutId, deltaRupees, reason, reference]) => {
-      const key = newIdempotencyKey()
-      return apiPayouts.requestPayoutCorrection(key, payoutId, {
-        deltaPaise: signedRupeesToPaise(deltaRupees),
+      const deltaPaise = signedRupeesToPaise(deltaRupees)
+      return idempotentCall(`payout-correction:${payoutId}`, { payoutId, deltaPaise, reason, reference: reference || null }, (key) => apiPayouts.requestPayoutCorrection(key, payoutId, {
+        deltaPaise,
         reason,
         reference: reference || key,
-      })
+      }))
     }, () => 'Correction requested — awaiting approval'),
-    settleCorrection: makeAction<[string, string, File], { settled: boolean }>(([correctionId, paymentReference, file]) => {
-      const key = newIdempotencyKey()
-      return (async () => {
+    settleCorrection: makeAction<[string, string, File], { settled: boolean }>(([correctionId, paymentReference, file]) =>
+      idempotentCall(`payout-correction-settle:${correctionId}`, { correctionId, paymentReference, fileName: file.name, fileSize: file.size, fileType: file.type }, async (key) => {
         const target = await apiPayouts.evidenceTarget(file.type || 'application/pdf', file.size)
         await apiCatalog.uploadToTarget(target, file)
         return apiPayouts.settlePayoutCorrection(key, correctionId, { paymentReference, evidenceMediaId: target.mediaId })
-      })()
-    }, () => 'Correction settled'),
+      }), () => 'Correction settled'),
     /** Mark paid with evidence — recording a settlement does not transfer money. */
-    markPaid: makeAction<[string, string, File], { paid: boolean }>(([payoutId, paymentReference, file]) => {
-      const key = newIdempotencyKey()
-      return (async () => {
+    markPaid: makeAction<[string, string, File], { paid: boolean }>(([payoutId, paymentReference, file]) =>
+      idempotentCall(`payout-paid:${payoutId}`, { payoutId, paymentReference, fileName: file.name, fileSize: file.size, fileType: file.type }, async (key) => {
         const target = await apiPayouts.evidenceTarget(file.type || 'application/pdf', file.size)
         await apiCatalog.uploadToTarget(target, file)
         return apiPayouts.markPayoutPaid(key, payoutId, { paymentReference, evidenceMediaId: target.mediaId })
-      })()
-    }, () => 'Payout marked paid (evidence recorded)'),
+      }), () => 'Payout marked paid (evidence recorded)'),
   }
 }
 
@@ -340,14 +330,12 @@ export function useOfferActions() {
   }
   const { makeAction } = useActionRunner(inv)
   return {
-    addCoupon: makeAction<[apiOffers.CouponDraftInput], unknown>(([draft]) => {
-      const key = newIdempotencyKey()
-      return apiOffers.createCoupon(key, draft)
-    }, ([d]) => `Coupon ${d.code} created`),
-    updateCoupon: makeAction<[string, apiOffers.CouponPatchInput, string?], unknown>(([id, patch]) => {
-      const key = newIdempotencyKey()
-      return apiOffers.updateCoupon(key, id, patch)
-    }, ([, , code]) => (code ? `Coupon ${code} updated` : 'Coupon updated')),
+    addCoupon: makeAction<[apiOffers.CouponDraftInput], unknown>(([draft]) =>
+      idempotentCall(`coupon-create:${draft.code}`, draft, (key) => apiOffers.createCoupon(key, draft)),
+    ([d]) => `Coupon ${d.code} created`),
+    updateCoupon: makeAction<[string, apiOffers.CouponPatchInput, string?], unknown>(([id, patch]) =>
+      idempotentCall(`coupon-update:${id}`, patch, (key) => apiOffers.updateCoupon(key, id, patch)),
+    ([, , code]) => (code ? `Coupon ${code} updated` : 'Coupon updated')),
     // §3E C9: the idempotency key is bound to the prepared send intent and
     // reused verbatim when an ambiguous result is retried — never re-minted.
     addCampaign: makeAction<[apiOffers.CampaignCreateInput, string?], { id: string }>(([input, key]) => {
@@ -408,22 +396,20 @@ export function useSupportActions() {
   }
   const { makeAction } = useActionRunner(() => inv())
   return {
-    reply: makeAction<[string, string, boolean], { id: string }>(([ticketId, body, internal]) => {
-      const key = newIdempotencyKey()
-      return apiSupport.sendTicketMessage(key, ticketId, { body, internal })
-    }, ([, , internal]) => (internal ? 'Internal note added' : 'Response sent')),
+    reply: makeAction<[string, string, boolean], { id: string }>(([ticketId, body, internal]) =>
+      idempotentCall(`ticket-reply:${ticketId}`, { body, internal }, (key) => apiSupport.sendTicketMessage(key, ticketId, { body, internal })),
+    ([, , internal]) => (internal ? 'Internal note added' : 'Response sent')),
     setStatus: makeAction<[string, 'open' | 'in_progress' | 'resolved' | 'closed'], { updated: boolean }>(([ticketId, status]) => apiSupport.updateTicket(ticketId, { status }), ([, status]) => `Ticket marked ${status}`),
     saveCannedResponse: makeAction<[{ id?: string; label: string; body: string; active: boolean }], { id: string }>(([input]) => apiSupport.saveCannedResponse(input), () => 'Canned response saved'),
     moderate: makeAction<[string, boolean, string], { updated: boolean }>(([ratingId, hide, reason]) => apiSupport.moderateRating(ratingId, hide, reason), ([, hide]) => (hide ? 'Rating hidden' : 'Rating made visible')),
     /** Ticket refund — server may commit directly or return APPROVAL_REQUIRED. */
     requestTicketRefund: makeAction<[string, number, string], { status: 'COMMITTED' | 'APPROVAL_REQUIRED'; approvalId?: string; reference?: string }>(([ticketId, amountRupees, reason]) => {
-      const key = newIdempotencyKey()
-      return apiSupport.requestTicketRefund(ticketId, { amountPaise: rupeesToPaise(amountRupees), reason, idempotencyKey: key })
+      const amountPaise = rupeesToPaise(amountRupees)
+      return idempotentCall(`ticket-refund:${ticketId}`, { amountPaise, reason }, (key) => apiSupport.requestTicketRefund(ticketId, { amountPaise, reason, idempotencyKey: key }))
     }, () => 'Refund processed or sent for approval'),
-    executeTicketRefundApproval: makeAction<[string], unknown>(([approvalId]) => {
-      const key = newIdempotencyKey()
-      return apiSupport.executeTicketRefundApproval(key, approvalId)
-    }, () => 'Refund approval executed'),
+    executeTicketRefundApproval: makeAction<[string], unknown>(([approvalId]) =>
+      idempotentCall(`ticket-refund-approval:${approvalId}`, { approvalId }, (key) => apiSupport.executeTicketRefundApproval(key, approvalId)),
+    () => 'Refund approval executed'),
     /** Attachment upload: target → PUT (media id usable in messages). */
     uploadAttachment: makeAction<[string, File], { mediaId: string }>(([ticketId, file]) => (async () => {
       const target = await apiSupport.ticketUploadTarget(file.type || 'application/pdf', file.size)
@@ -443,10 +429,9 @@ export function useExportActions() {
   const { makeAction } = useActionRunner(inv)
   return {
     /** Create export (Idempotency-Key) — poll the jobs list; download via server URL. */
-    createJob: makeAction<[ReportKind, { storeId?: string; from?: string; to?: string }], { id: string }>(([kind, filters]) => {
-      const key = newIdempotencyKey()
-      return apiReports.createReportExport(key, kind, filters)
-    }, () => 'Export queued'),
+    createJob: makeAction<[ReportKind, { storeId?: string; from?: string; to?: string }], { id: string }>(([kind, filters]) =>
+      idempotentCall('report-export', { kind, filters }, (key) => apiReports.createReportExport(key, kind, filters)),
+    () => 'Export queued'),
     downloadJob: async (id: string): Promise<string> => apiReports.reportExportDownload(id),
   }
 }
