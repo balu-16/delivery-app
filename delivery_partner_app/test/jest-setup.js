@@ -1,5 +1,11 @@
 /* global jest */
 
+// WA3: findBy* queries default to a 1000ms asyncUtilTimeout, which expires
+// under full-suite load on contended machines (flaky onboarding-ui timeouts
+// that pass standalone). Give async queries a fair window; assertions unchanged.
+const { configure } = require('@testing-library/react-native');
+configure({ asyncUtilTimeout: 5000 });
+
 jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock'));
 
