@@ -118,7 +118,13 @@ export class OrderCompensationService {
     row: { id: string; wallet_promo_paise: string; wallet_cash_paise: string },
   ): Promise<void> {
     if (row.wallet_promo_paise === '0' && row.wallet_cash_paise === '0') return;
+    // WC3: a reinstated order was re-spent under `${id}:reinstate`
+    // (order-service reinstate path); reversing only the plain id left
+    // the reinstate debit permanently charged. reverseSpend is
+    // idempotent per reference and a no-op when no debits exist, so
+    // attempting both references is safe for never-reinstated orders.
     await this.wallet.reverseSpend(row.id, tx);
+    await this.wallet.reverseSpend(`${row.id}:reinstate`, tx);
   }
   private async releaseStock(tx: TransactionContext, orderId: string): Promise<void> {
     const held = await sql<{ state: string }>`SELECT state FROM inventory_reservations
