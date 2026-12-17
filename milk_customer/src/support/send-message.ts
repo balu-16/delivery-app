@@ -9,12 +9,18 @@ export async function sendSupportMessage(userId: string, token: string, body: st
   const fingerprint = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify({ticketId, body}));
   const stored = await AsyncStorage.getItem(storageKey);
   let key: string;
+  let parsed: {fingerprint?: unknown; key?: unknown} | null = null;
   if (stored) {
-    let parsed: {fingerprint?: unknown; key?: unknown};
-    try { parsed = JSON.parse(stored) as typeof parsed; } catch { throw new Error('SUPPORT_RECOVERY_REQUIRED'); }
-    if (parsed.fingerprint !== fingerprint || typeof parsed.key !== 'string' || !parsed.key) throw new Error('SUPPORT_RECOVERY_REQUIRED');
+    try { parsed = JSON.parse(stored) as {fingerprint?: unknown; key?: unknown}; } catch { parsed = null; }
+  }
+  if (parsed && parsed.fingerprint === fingerprint && typeof parsed.key === 'string' && parsed.key) {
+    // Same content as the interrupted attempt: reuse its key so the
+    // server dedupes instead of creating a duplicate.
     key = parsed.key;
   } else {
+    // New/edited content (or a corrupt slot): rotate to a fresh key. The
+    // previous attempt belongs to different content; trapping here made
+    // support sends fail closed forever after any edit (WA2).
     key = Crypto.randomUUID();
     await AsyncStorage.setItem(storageKey, JSON.stringify({fingerprint, key}));
   }
