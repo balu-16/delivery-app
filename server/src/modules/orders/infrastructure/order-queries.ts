@@ -5,29 +5,9 @@ import {
   type TransactionContext,
 } from '../../../platform/database/database.js';
 import { type CartService } from '../../cart/contracts/cart.js';
+import { ensureAddressChangeAllowed } from '../../serviceability/domain/address-change.js';
 import type { ReorderResult } from '../contracts/orders.js';
 import { PostgresOrderAggregate } from './postgres-orders.js';
-
-/**
- * Same-zone, fee-preserving, pre-PICKING address guard (GEO-03). Semantics
- * use the persisted order zone and delivery fee. The selected address is
- * read from the customer’s current address record.
- */
-export function ensureAddressChangeAllowed(value: {
-  status: string;
-  originalZoneId: string;
-  newZoneId: string;
-  originalDeliveryFeePaise: bigint;
-  newDeliveryFeePaise: bigint;
-}): void {
-  if (
-    !['PENDING_PAYMENT', 'CONFIRMED'].includes(value.status) ||
-    value.originalZoneId !== value.newZoneId ||
-    value.originalDeliveryFeePaise !== value.newDeliveryFeePaise
-  ) {
-    throw new Error('ADDRESS_CHANGE_NOT_ALLOWED');
-  }
-}
 
 /**
  * Customer order mutations beyond the lifecycle: the guarded address change
