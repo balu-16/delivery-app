@@ -37,6 +37,11 @@ test('shows plain-language narration and double-tap-to-stop guidance, never metr
   expect(screen.getByText('Searching for milk…')).toBeTruthy();
   expect(screen.getByText(/double-tap anywhere to stop/)).toBeTruthy();
   expect(screen.getByTestId('agent-action-edge-glow')).toBeTruthy();
+  // Horizon-lights: layered soft light strips on both display edges.
+  expect(screen.getByTestId('agent-action-edge-left-34')).toBeTruthy();
+  expect(screen.getByTestId('agent-action-edge-right-34')).toBeTruthy();
+  expect(screen.getByTestId('agent-action-edge-left-6')).toBeTruthy();
+  expect(screen.getByTestId('agent-action-edge-right-6')).toBeTruthy();
   expect(screen.queryByText(/rms:/)).toBeNull();
   expect(screen.queryByText(/\d+s (start|ack|err)/)).toBeNull();
 });

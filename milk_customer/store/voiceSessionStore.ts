@@ -37,8 +37,16 @@ export interface VoiceSessionState {
    * waking/thinking/speaking, stop while listening) instead of navigating.
    */
   interrupt: (() => void) | null;
+  /**
+   * Cow long-press (3s) handler registered by the current voice owner:
+   * starts a conversation exactly like the "Hey Milo" wake word.
+   */
+  wake: (() => void) | null;
   setVoiceState: (voiceState: VoiceState, interim?: string, active?: boolean) => void;
   setInterrupt: (interrupt: (() => void) | null) => void;
+  setWake: (wake: (() => void) | null) => void;
+  /** Clear the wake handler only if it is still the caller's. */
+  clearWake: (wake: (() => void) | null) => void;
   /** Clear the handler only if it is still the caller's (single-owner). */
   clearInterrupt: (interrupt: (() => void) | null) => void;
   reset: () => void;
@@ -55,11 +63,16 @@ export const useVoiceSessionStore = create<VoiceSessionState>((set, get) => ({
   active: false,
   interim: '',
   interrupt: null,
+  wake: null,
   setVoiceState: (voiceState, interim = '', active) =>
     set({ voiceState, interim, ...(active === undefined ? {} : { active }) }),
   setInterrupt: (interrupt) => set({ interrupt }),
   clearInterrupt: (interrupt) => {
     if (get().interrupt === interrupt) set({ interrupt: null });
   },
-  reset: () => set({ voiceState: 'idle', active: false, interim: '', interrupt: null }),
+  setWake: (wake) => set({ wake }),
+  clearWake: (wake) => {
+    if (get().wake === wake) set({ wake: null });
+  },
+  reset: () => set({ voiceState: 'idle', active: false, interim: '', interrupt: null, wake: null }),
 }));

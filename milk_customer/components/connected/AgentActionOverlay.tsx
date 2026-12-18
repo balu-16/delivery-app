@@ -15,6 +15,14 @@ import { colors, shadows } from '@/constants/theme';
  * a double tap anywhere stops the run, mirroring Skydive's override.
  * No metrics or debug text is ever rendered here.
  */
+/** Horizon-lights layers: widest faintest halo → narrow bright core. */
+const HORIZON_LAYERS = [
+  { width: 34, opacity: 0.1 },
+  { width: 22, opacity: 0.16 },
+  { width: 12, opacity: 0.26 },
+  { width: 6, opacity: 0.45 },
+];
+
 export function AgentActionOverlay() {
   const insets = useSafeAreaInsets();
   const localeStored = useCustomer((state) => state.profile?.locale);
@@ -92,8 +100,15 @@ export function AgentActionOverlay() {
       <Animated.View
         testID="agent-action-edge-glow"
         pointerEvents="none"
-        style={[styles.edgeGlow, { opacity: glowOpacity }]}
-      />
+        style={[styles.edgeGlowWrap, { opacity: glowOpacity }]}
+      >
+        {HORIZON_LAYERS.map((layer) => (
+          <View key={layer.width} pointerEvents="none" style={StyleSheet.absoluteFill}>
+            <View style={[styles.edgeStrip, { left: 0, width: layer.width, opacity: layer.opacity }]} testID={`agent-action-edge-left-${layer.width}`} />
+            <View style={[styles.edgeStrip, { right: 0, width: layer.width, opacity: layer.opacity }]} testID={`agent-action-edge-right-${layer.width}`} />
+          </View>
+        ))}
+      </Animated.View>
       {highlight ? (
         <View
           pointerEvents="none"
@@ -142,15 +157,21 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
   },
-  edgeGlow: {
+  edgeGlowWrap: {
     position: 'absolute',
-    top: 5,
-    right: 5,
-    bottom: 5,
-    left: 5,
-    borderWidth: 3,
-    borderColor: colors.green,
-    borderRadius: 20,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  // Horizon-lights style: layered soft light bars hugging the left/right
+  // display edges (widest = faintest) instead of a hard screen outline.
+  edgeStrip: {
+    position: 'absolute',
+    top: '6%',
+    bottom: '6%',
+    borderRadius: 999,
+    backgroundColor: colors.green,
   },
   highlight: {
     position: 'absolute',

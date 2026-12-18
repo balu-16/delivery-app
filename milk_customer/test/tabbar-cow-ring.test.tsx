@@ -115,6 +115,23 @@ test.each(['waking', 'listening', 'thinking', 'speaking'] as const)(
   },
 );
 
+test('cow long-press (3s) wakes Milo like the wake word when idle', async () => {
+  const wake = jest.fn();
+  useVoiceSessionStore.getState().setWake(wake);
+  await renderTabBar(0);
+  fireEvent(screen.getByTestId('center-cow-tab'), 'onLongPress');
+  expect(wake).toHaveBeenCalledTimes(1);
+});
+
+test('cow long-press is a no-op while a voice conversation is active', async () => {
+  const wake = jest.fn();
+  useVoiceSessionStore.getState().setVoiceState('listening', '', true);
+  useVoiceSessionStore.getState().setWake(wake);
+  await renderTabBar(0);
+  fireEvent(screen.getByTestId('center-cow-tab'), 'onLongPress');
+  expect(wake).not.toHaveBeenCalled();
+});
+
 test('VX8-4: ring is present from every tab position (all 5 tab screens share the TabBar)', async () => {
   useVoiceSessionStore.getState().setVoiceState('speaking', '', true);
   for (let index = 0; index < 5; index += 1) {

@@ -316,6 +316,17 @@ export class VoiceConversationController {
   private interimWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private standbyWatchdog: ReturnType<typeof setInterval> | null = null;
   private lastInterimAlternatives: string[] = [];
+  /** Ack time of the current/last recognizer session. A session that
+   *  stayed live >=4s proves recognizer health and resets the client-
+   *  error streak, so standby cannot get pinned at maximum settle. */
+  private sessionLiveAt = 0;
+  /** Last startRecognizerNow time — watchdog grace so a start whose ack
+   *  is merely in flight is not double-started by the next tick. */
+  private lastStartAt = 0;
+  /** Short final heard while `thinking` (user kept talking after a
+   *  mid-sentence pause). Flushed into dispatch on entering listening
+   *  so continuations ("…add" → "milk") are never dropped. */
+  private pendingUserText = '';
   private thinkingFillerTimer: ReturnType<typeof setTimeout> | null = null;
   private thinkingFillerIndex = 0;
   private readonly diagnosticsLog: string[] = [];
@@ -373,6 +384,12 @@ export class VoiceConversationController {
     }
     this.restartPending = false;
     this.errorRestarts = 0;
+    // Healthy-session decay: a session that lived >=4s since the last ack
+    // proves the recognizer is cycling normally — clear the client-error
+    // streak instead of pinning standby at the maximum settle delay.
+    const now = Date.now();
+    if (this.sessionLiveAt && now - this.sessionLiveAt >= 4000) this.clientErrorCount = 0;
+    this.sessionLiveAt = now;
     if (this.errorTimer) { clearTimeout(this.errorTimer); this.errorTimer = null; }
     this.diag('ack');
   }
@@ -426,6 +443,7 @@ export class VoiceConversationController {
   private startRecognizerNow(): void {
     if (!this.activeFlag) return;
     this.sessionLive = false;
+    this.lastStartAt = Date.now();
     // VX8-3: peak is per-session so the overlay shows this session's level.
     this.peakLevel = null;
     this.diag('start');
@@ -438,7 +456,7 @@ export class VoiceConversationController {
       // VX7/VX8-3: a silently-skipped native start (generation-superseded
       // post) leaves standby believing the mic is live. Reconcile every
       // 1500ms (was 4s — too slow to notice a dead wake listener).
-      if (this.activeFlag && this.currentState === 'standby' && !this.sessionLive && !this.restartPending) {
+      if (this.activeFlag && this.currentState === 'standby' && !this.sessionLive && !this.restartPending && Date.now() - this.lastStartAt > 1500) {
         this.diag('watchdog-restart');
         this.startRecognizerNow();
       }
@@ -531,6 +549,8 @@ export class VoiceConversationController {
     this.ttsErrorActive = false;
     this.lastInterim = '';
     this.lastInterimAlternatives = [];
+    this.pendingUserText = '';
+    this.sessionLiveAt = 0;
     this.sessionLive = false;
     this.activeFlag = false;
     this.queue = [];
@@ -566,6 +586,24 @@ export class VoiceConversationController {
       if (this.tryWakeFromCandidates([text, ...(alternatives ?? [])], 'final')) return;
       this.lastInterim = '';
       this.lastInterimAlternatives = [];
+      return;
+    }
+    if (this.currentState === 'thinking') {
+      // Mic stays live while thinking (see dispatchUserText): buffer SHORT
+      // finals so a user who paused mid-sentence ("can I add" … "milk")
+      // continues the same turn instead of being dropped. While TTS is
+      // sounding the recognizer would hear Milo itself — drop those.
+      if (this.speakingCurrent || this.queue.length) return;
+      if (!isFinal) {
+        this.lastInterim = text;
+        this.errorRestarts = 0;
+        return;
+      }
+      const continued = text.trim();
+      if (continued && continued.split(/\s+/).length <= 8) {
+        const joined = this.pendingUserText ? `${this.pendingUserText} ${continued}` : continued;
+        if (joined.length <= 80) this.pendingUserText = joined;
+      }
       return;
     }
     if (this.currentState !== 'listening') return;
@@ -646,6 +684,19 @@ export class VoiceConversationController {
       this.startRecognizerNow();
       return;
     }
+    if (
+      this.currentState === 'thinking' &&
+      !this.speakingCurrent && !this.queue.length
+    ) {
+      // Session ended on un-finalized interim speech while thinking:
+      // salvage a short continuation into the pending buffer.
+      const interim = this.lastInterim.trim();
+      this.lastInterim = '';
+      if (interim && !this.pendingUserText && interim.split(/\s+/).length <= 8) {
+        this.pendingUserText = interim;
+      }
+      return;
+    }
     if (this.currentState !== 'listening') return;
     // VX4: session ended with un-finalized interim speech — dispatch it
     // instead of discarding what the user just said.
@@ -697,7 +748,9 @@ export class VoiceConversationController {
         if (this.clientErrorLastAt > 0 && nowMs - this.clientErrorLastAt > 60000) this.clientErrorCount = 0;
         this.clientErrorLastAt = nowMs;
         this.clientErrorCount += 1;
-        const delay = this.clientErrorCount <= 1 ? 1000 : this.clientErrorCount === 2 ? 3000 : this.clientErrorCount === 3 ? 7000 : 15000;
+        // Capped at 3s: wake reliability beats churn protection — a 15s
+        // settle left standby deaf through repeated "Hey Milo" calls.
+        const delay = this.clientErrorCount <= 1 ? 1000 : this.clientErrorCount === 2 ? 2000 : 3000;
         this.diag(`client-streak:${this.clientErrorCount}`);
         this.deps.recognizer.stop();
         this.restartPending = true;
@@ -715,7 +768,6 @@ export class VoiceConversationController {
       return;
     }
     if (fastRestart && !terminal
-      && this.fastRestartStreak.length <= 10
       && (this.currentState === 'standby' || this.currentState === 'listening')
       && !this.restartPending) {
       this.fastRestartStreak.push(nowMs);
@@ -728,7 +780,7 @@ export class VoiceConversationController {
         if (this.activeFlag && (this.currentState === 'standby' || this.currentState === 'listening')) {
           this.startRecognizerNow();
         }
-      }, 0);
+      }, 250);
       return;
     }
     if (fastRestart && this.restartPending) return;
@@ -740,7 +792,9 @@ export class VoiceConversationController {
       // and the counter resets — quiet standby must survive indefinitely.
       // Start-ack (handleRecognizerStarted) resets the budget on health.
       const attempt = this.errorRestarts;
-      const delay = attempt >= 5 ? 15000 : Math.min(600 * 2 ** attempt, 5000);
+      // Capped at 3s (was 15s after 5 failures): long deaf windows in
+      // standby/listening are exactly the "called 10 times, heard once" bug.
+      const delay = Math.min(600 * 2 ** attempt, 3000);
       this.errorRestarts = attempt >= 5 ? 0 : attempt + 1;
       if (this.errorTimer) clearTimeout(this.errorTimer);
       this.restartPending = true;
@@ -799,20 +853,30 @@ export class VoiceConversationController {
     this.lastInterim = '';
     this.setState('listening');
     this.startRecognizerNow();
+    // Flush a continuation buffered during thinking (mid-sentence pause):
+    // dispatch it now so the owner's context flow can continue the task.
+    const pending = this.pendingUserText;
+    this.pendingUserText = '';
+    if (pending) this.dispatchUserText(pending);
   }
 
   private dispatchUserText(text: string): void {
-    this.deps.recognizer.stop();
+    // Keep the recognizer session LIVE while thinking so speech the user
+    // continues after a mid-sentence pause is captured (buffered in
+    // handleResult) instead of lost to a stopped mic. Finals heard while
+    // TTS sounds are dropped there (self-hear guard).
     this.noSpeechRestarts = 0;
     this.errorRestarts = 0;
     this.clientErrorCount = 0;
     this.lastInterim = '';
     this.lastInterimAlternatives = [];
+    this.pendingUserText = '';
     this.buffer = '';
     this.queue = [];
     this.turnCompleteFlag = false;
     this.setState('thinking');
     this.armThinkingFiller();
+    if (!this.sessionLive) this.startRecognizerNow();
     this.deps.onSend(text);
   }
 

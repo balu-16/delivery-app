@@ -214,6 +214,21 @@ export function VoiceOverlay() {
     const cowTapHandler = () => cowTapRef.current?.();
     cowTapHandlerRef.current = cowTapHandler;
     useVoiceSessionStore.getState().setInterrupt(cowTapHandler);
+    // Cow long-press (3s) = wake word: start a conversation exactly like
+    // "Hey Milo" (standby→wake; dead/error session revives first).
+    const cowWakeHandler = () => {
+      const c = controllerRef.current;
+      if (!c) return;
+      if (c.state === 'standby') { c.wake(); return; }
+      if (!c.active || c.state === 'idle' || c.state === 'error') {
+        c.stop();
+        c.startStandby();
+        c.wake();
+      }
+      // listening/thinking/speaking/waking: already in conversation.
+    };
+    cowWakeHandlerRef.current = cowWakeHandler;
+    useVoiceSessionStore.getState().setWake(cowWakeHandler);
     controllerRef.current = controller;
     controllerLangRef.current = localeRef.current;
     return controller;
@@ -270,6 +285,8 @@ export function VoiceOverlay() {
     // mid-conversation instead of interrupting.
     if (cowTapHandlerRef.current)
       useVoiceSessionStore.getState().setInterrupt(cowTapHandlerRef.current);
+    if (cowWakeHandlerRef.current)
+      useVoiceSessionStore.getState().setWake(cowWakeHandlerRef.current);
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const scheduleRetry = () => {
@@ -336,6 +353,8 @@ export function VoiceOverlay() {
     // This owner is gone — drop its cow-tap handler + session mirror.
     useVoiceSessionStore.getState().clearInterrupt(cowTapHandlerRef.current);
     cowTapHandlerRef.current = null;
+    useVoiceSessionStore.getState().clearWake(cowWakeHandlerRef.current);
+    cowWakeHandlerRef.current = null;
     useVoiceSessionStore.getState().reset();
   }, []);
 
@@ -369,6 +388,7 @@ export function VoiceOverlay() {
   const cowTapRef = useRef(pressOrb);
   useEffect(() => { cowTapRef.current = pressOrb; });
   const cowTapHandlerRef = useRef<(() => void) | null>(null);
+  const cowWakeHandlerRef = useRef<(() => void) | null>(null);
 
   if (onAgentPath) return null;
   const conversationActive = voiceState !== 'idle' && voiceState !== 'standby';

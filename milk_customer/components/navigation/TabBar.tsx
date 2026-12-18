@@ -68,6 +68,7 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
   // the cow while a conversation is active interrupts instead of navigating.
   const voiceState = useVoiceSessionStore((store) => store.voiceState);
   const interruptVoice = useVoiceSessionStore((store) => store.interrupt);
+  const wakeVoice = useVoiceSessionStore((store) => store.wake);
   const voiceActive = isVoiceConversationActive(voiceState);
   const agentRunning = useAgentUiStore((store) => store.running);
   const stopAgent = useAgentUiStore((store) => store.stop);
@@ -156,10 +157,20 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
               <PressableScale
                 key={route.key}
                 onPress={onPress}
+                onLongPress={() => {
+                  // Hold cow 3s = "Hey Milo": start listening exactly like
+                  // the wake word (no-op while a task/conversation runs).
+                  if (!agentRunning && !voiceActive) {
+                    selectionFeedback();
+                    wakeVoice?.();
+                  }
+                }}
+                delayLongPress={3000}
                 haptic="none"
                 style={styles.tab}
                 testID="center-cow-tab"
                 accessibilityLabel={agentRunning ? 'Stop Milo' : voiceActive ? 'Interrupt Milo' : 'My Dairy'}
+                accessibilityHint="Hold for 3 seconds to talk to Milo"
                 accessibilityRole="tab"
                 accessibilityState={{ selected: isActive }}
               >

@@ -165,7 +165,9 @@ describe('hands-free voice conversation', () => {
     controller.start();
     controller.handleResult('  order milk  ', true);
     expect(sent).toEqual(['order milk']);
-    expect(recognizer.stops).toBeGreaterThan(0);
+    // Mic stays live while thinking so mid-sentence continuations are
+    // captured instead of dropped (buffered in handleResult).
+    expect(recognizer.stops).toBe(0);
     expect(controller.state).toBe('thinking');
   });
 
@@ -838,7 +840,7 @@ describe('VX7 standby wake reliability + speakable style', () => {
     } finally { jest.useRealTimers(); }
   });
 
-  test('VX8 audit: fast-restart streak is capped, backoff takes over', () => {
+  test('VX8 audit: fast-restart never leaves a long deaf window in standby', () => {
     jest.useFakeTimers();
     try {
       const { recognizer, controller } = setup();
@@ -846,11 +848,11 @@ describe('VX7 standby wake reliability + speakable style', () => {
       const startsBefore = recognizer.starts.length;
       for (let i = 0; i < 40; i += 1) {
         controller.handleRecognizerError('no-speech');
-        jest.advanceTimersByTime(1);
+        jest.advanceTimersByTime(300);
       }
-      // 0ms fast path refuses after ~10 restarts in 5s; the rest ride the
-      // 600ms+ backoff, so starts stay bounded instead of spinning hot.
-      expect(recognizer.starts.length - startsBefore).toBeLessThanOrEqual(14);
+      // Wake reliability: no-speech cycles always fast-restart (~250ms)
+      // instead of falling into multi-second backoff after a streak cap.
+      expect(recognizer.starts.length - startsBefore).toBeGreaterThanOrEqual(35);
       expect(controller.state).toBe('standby');
     } finally { jest.useRealTimers(); }
   });
@@ -1019,29 +1021,30 @@ describe('VX7 standby wake reliability + speakable style', () => {
         controller.handleRecognizerStarted();
         controller.handleRecognizerError('client');
         controller.handleRecognizerEnd();
-        jest.advanceTimersByTime(3000);
+        jest.advanceTimersByTime(2999);
         expect(recognizer.starts.length).toBe(base + 2);
-        jest.advanceTimersByTime(4000);
+        jest.advanceTimersByTime(1);
         expect(recognizer.starts.length).toBe(base + 3);
         controller.handleRecognizerStarted();
         controller.handleRecognizerError('client');
         controller.handleRecognizerEnd();
-        jest.advanceTimersByTime(14999);
+        // Capped at 3s settle (wake reliability): the 4th error waits 3s,
+        // not 15s — standby must not stay deaf through repeated wake calls.
+        jest.advanceTimersByTime(2999);
         expect(recognizer.starts.length).toBe(base + 3);
         jest.advanceTimersByTime(1);
         expect(recognizer.starts.length).toBe(base + 4);
         controller.handleRecognizerStarted();
         controller.handleRecognizerError('client');
         controller.handleRecognizerEnd();
-        // Sustained cap: the 5th consecutive client error must wait the full
-        // 15s again — expiry of the first errors from a time window must not
-        // collapse the backoff back to 1s.
+        // Sustained cap: the 5th consecutive client error still waits the
+        // full 3s — backoff must not collapse back to 1s within a streak.
         jest.advanceTimersByTime(1000);
         expect(recognizer.starts.length).toBe(base + 4);
-        jest.advanceTimersByTime(14000);
+        jest.advanceTimersByTime(2000);
         expect(recognizer.starts.length).toBe(base + 5);
         // Decay: after a long healthy stretch, an isolated client error
-        // starts the backoff from 1s again instead of the stale 15s cap.
+        // starts the backoff from 1s again instead of the stale 3s cap.
         controller.handleRecognizerStarted();
         jest.advanceTimersByTime(61000);
         controller.handleRecognizerError('client');
@@ -1054,6 +1057,73 @@ describe('VX7 standby wake reliability + speakable style', () => {
         expect(controller.active).toBe(true);
         controller.stop();
       } finally { jest.useRealTimers(); }
+      });
+
+      test('client streak resets after a long-lived healthy session ack', () => {
+        jest.useFakeTimers();
+        try {
+          const { recognizer, controller } = setup();
+          controller.startStandby();
+          const base = recognizer.starts.length;
+          controller.handleRecognizerStarted();
+          controller.handleRecognizerError('client');
+          jest.advanceTimersByTime(1000);
+          expect(recognizer.starts.length).toBe(base + 1);
+          controller.handleRecognizerStarted();
+          controller.handleRecognizerError('client');
+          jest.advanceTimersByTime(2000);
+          expect(recognizer.starts.length).toBe(base + 2);
+          controller.handleRecognizerStarted();
+          // Session stays live 5s (>=4s healthy) — next ack resets streak.
+          jest.advanceTimersByTime(5000);
+          controller.handleRecognizerStarted();
+          controller.handleRecognizerError('client');
+          jest.advanceTimersByTime(999);
+          expect(recognizer.starts.length).toBe(base + 2);
+          jest.advanceTimersByTime(1);
+          expect(recognizer.starts.length).toBe(base + 3);
+          controller.stop();
+        } finally { jest.useRealTimers(); }
+      });
+
+      test('continuation heard while thinking is buffered and dispatched after turn completes', () => {
+        const { controller, sent } = setup();
+        controller.start();
+        expect(controller.state).toBe('listening');
+        controller.handleResult('can I add', true);
+        expect(sent).toEqual(['can I add']);
+        expect(controller.state).toBe('thinking');
+        controller.handleResult('milk to cart', true);
+        expect(sent).toEqual(['can I add']);
+        controller.handleAgentTurnComplete();
+        expect(sent).toEqual(['can I add', 'milk to cart']);
+        expect(controller.state).toBe('thinking');
+        controller.stop();
+      });
+
+      test('long speech while thinking is not buffered as a continuation', () => {
+        const { controller, sent } = setup();
+        controller.start();
+        controller.handleResult('add milk', true);
+        controller.handleResult('the television is showing the cricket match highlights from the stadium right now', true);
+        controller.handleAgentTurnComplete();
+        expect(sent).toEqual(['add milk']);
+        expect(controller.state).toBe('listening');
+        controller.stop();
+      });
+
+      test('finals heard while TTS is speaking are dropped, not buffered', () => {
+        const { controller, sent, speaker } = setup();
+        controller.start();
+        controller.handleResult('hello', true);
+        controller.handleAgentDelta('Some reply sentence.');
+        expect(controller.state).toBe('speaking');
+        controller.handleResult('milk', true);
+        speaker.finishCurrent();
+        controller.handleAgentTurnComplete();
+        expect(sent).toEqual(['hello']);
+        expect(controller.state).toBe('listening');
+        controller.stop();
       });
 
       test('client error while waking (TTS sounding) does not terminalize the session', () => {
