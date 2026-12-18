@@ -23,7 +23,7 @@ import { useMotionEnabled } from '@/hooks/useMotionEnabled';
 import { useCustomer } from '@/src/store/customer';
 import { useCartTargetStore } from '@/store/cartTargetStore';
 import { cowRingFor, isVoiceConversationActive, useVoiceSessionStore, type VoiceState } from '@/store/voiceSessionStore';
-import { useAgentUiStore } from '@/store/agentUiStore';
+import { measureNode, useAgentTarget, useAgentUiStore } from '@/store/agentUiStore';
 import { selectionFeedback } from '@/utils/haptics';
 import { measureInWindow } from '@/utils/layout';
 
@@ -48,6 +48,17 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
   const itemWidth = (barWidth - 12) / 5;
   const mascotY = useSharedValue(0);
   const cartRef = useRef<PressableInstance>(null);
+  // Screen-agent targets: every tab registers its live position + real
+  // press handler so the snapshot loop can navigate tabs visibly. The
+  // centre cow registers as tab.milo (measure-only; snapshots exclude it
+  // because tapping the cow means STOP, never navigation).
+  const tabNodeRefs = useRef(new Map<TabKey, unknown>());
+  const tabPressRefs = useRef(new Map<TabKey, () => void>());
+  useAgentTarget('tab.home', { measure: () => measureNode(tabNodeRefs.current.get('home')), activate: () => tabPressRefs.current.get('home')?.(), meta: { label: 'Home tab', kind: 'tab' } });
+  useAgentTarget('tab.products', { measure: () => measureNode(tabNodeRefs.current.get('products')), activate: () => tabPressRefs.current.get('products')?.(), meta: { label: 'Products tab', kind: 'tab' } });
+  useAgentTarget('tab.cart', { measure: () => measureNode(tabNodeRefs.current.get('cart')), activate: () => tabPressRefs.current.get('cart')?.(), meta: { label: 'Cart tab', kind: 'tab' } });
+  useAgentTarget('tab.profile', { measure: () => measureNode(tabNodeRefs.current.get('profile')), activate: () => tabPressRefs.current.get('profile')?.(), meta: { label: 'Profile tab', kind: 'tab' } });
+  useAgentTarget('tab.milo', { measure: () => measureNode(tabNodeRefs.current.get('my-dairy')), meta: { label: 'My Dairy (Milo) tab', kind: 'tab' } });
   const setTarget = useCartTargetStore((store) => store.setTarget);
   const count = useCustomer((store) =>
     store.cart?.lines.reduce((total, line) => total + Number(line.quantity), 0) ?? 0,
@@ -137,6 +148,8 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
             if (isCenter) hop();
             if (!isActive) navigateToTab(route.key);
           };
+          // Latest press handler for the screen-agent tab targets.
+          tabPressRefs.current.set(key, onPress);
 
           if (isCenter) {
             return (
@@ -151,6 +164,10 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
                 accessibilityState={{ selected: isActive }}
               >
                 <Animated.View
+                  ref={(node: unknown) => {
+                    if (node) tabNodeRefs.current.set(key, node);
+                    else tabNodeRefs.current.delete(key);
+                  }}
                   style={[
                     styles.mascotBubble,
                     isActive ? styles.mascotBubbleActive : null,
@@ -181,7 +198,11 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
               accessibilityState={{ selected: isActive }}
             >
               <View
-                ref={key === 'cart' ? cartRef : undefined}
+                ref={(node) => {
+                  if (key === 'cart') cartRef.current = node as PressableInstance | null;
+                  if (node) tabNodeRefs.current.set(key, node);
+                  else tabNodeRefs.current.delete(key);
+                }}
                 collapsable={false}
                 style={styles.iconWrap}
                 onLayout={key === 'cart' ? updateTarget : undefined}

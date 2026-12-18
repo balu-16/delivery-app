@@ -41,8 +41,8 @@ export default function SupportListPage() {
   const sending = useRef(false);
   const messageRef = useRef<ComponentRef<typeof TextInput>>(null);
   const sendRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget('support.message', { measure: () => measureNode(messageRef.current), focus: () => messageRef.current?.focus(), setText: (value) => setText(value.slice(0, 2000)) });
-  useAgentTarget('support.send', { measure: () => measureNode(sendRef.current) });
+  useAgentTarget('support.message', { measure: () => measureNode(messageRef.current), focus: () => messageRef.current?.focus(), setText: (value) => setText(value.slice(0, 2000)), meta: { label: 'Support message box', kind: 'input' } });
+  useAgentTarget('support.send', { measure: () => measureNode(sendRef.current), meta: { label: 'Send message button', kind: 'sensitive' } });
 
   const contentLocale = profile?.locale === 'hi' || profile?.locale === 'te' ? profile.locale : 'en';
   const fetchContent = useCallback(async () => {

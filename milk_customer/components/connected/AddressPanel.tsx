@@ -187,12 +187,12 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
   const phoneRef = useRef<ComponentRef<typeof TextInput>>(null);
   const saveRef = useRef<ComponentRef<typeof View>>(null);
   const panelActive = visible && adding;
-  useAgentTarget(panelActive ? 'address.contact' : '', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); } });
-  useAgentTarget(panelActive ? 'address.line1' : '', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); } });
-  useAgentTarget(panelActive ? 'address.line2' : '', { measure: () => measureNode(line2Ref.current), focus: () => line2Ref.current?.focus(), setText: (value) => { setLine2(value.slice(0, 200)); clearField('line2'); } });
-  useAgentTarget(panelActive ? 'address.pincode' : '', { measure: () => measureNode(pincodeRef.current), focus: () => pincodeRef.current?.focus(), setText: (value) => { setPincode(value.slice(0, 6)); clearField('pincode'); } });
-  useAgentTarget(panelActive ? 'address.phone' : '', { measure: () => measureNode(phoneRef.current), focus: () => phoneRef.current?.focus(), setText: (value) => { setPhone(indianPhoneInput(value.slice(0, 15))); clearField('phone'); } });
-  useAgentTarget(panelActive ? 'address.save' : '', { measure: () => measureNode(saveRef.current) });
+  useAgentTarget(panelActive ? 'address.contact' : '', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); }, meta: { label: 'Contact name field', kind: 'input' } });
+  useAgentTarget(panelActive ? 'address.line1' : '', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); }, meta: { label: 'Address line 1 field', kind: 'input' } });
+  useAgentTarget(panelActive ? 'address.line2' : '', { measure: () => measureNode(line2Ref.current), focus: () => line2Ref.current?.focus(), setText: (value) => { setLine2(value.slice(0, 200)); clearField('line2'); }, meta: { label: 'Address line 2 field', kind: 'input' } });
+  useAgentTarget(panelActive ? 'address.pincode' : '', { measure: () => measureNode(pincodeRef.current), focus: () => pincodeRef.current?.focus(), setText: (value) => { setPincode(value.slice(0, 6)); clearField('pincode'); }, meta: { label: 'PIN code field', kind: 'input' } });
+  useAgentTarget(panelActive ? 'address.phone' : '', { measure: () => measureNode(phoneRef.current), focus: () => phoneRef.current?.focus(), setText: (value) => { setPhone(indianPhoneInput(value.slice(0, 15))); clearField('phone'); }, meta: { label: 'Phone number field', kind: 'input' } });
+  useAgentTarget(panelActive ? 'address.save' : '', { measure: () => measureNode(saveRef.current), meta: { label: 'Save address button', kind: 'sensitive' } });
   const fieldError = (field: AddressField) => errors[field] ? <View><AppText accessibilityLiveRegion="polite" style={styles.error}>{errors[field]}</AppText>{errors[field]?.startsWith('Allow location') ? <Pressable accessibilityRole="button" accessibilityLabel="Open settings to allow location" onPress={() => { void Linking.openSettings().catch(() => undefined); }}><AppText style={styles.settingsLink}>Open Settings</AppText></Pressable> : null}</View> : null;
   const savedRefresh = useRefresh(async () => {
     const userId = profile?.userId;

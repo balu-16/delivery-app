@@ -10,6 +10,15 @@ export interface AgentTarget {
   submit?: () => void | Promise<void>;
   activate?: () => void | Promise<void>;
   focus?: () => void | Promise<void>;
+  /** Screen-agent snapshot metadata: human label + semantic kind
+   *  ('tab' | 'input' | 'button' | 'product' | 'card' | 'screen' |
+   *  'sensitive' | ...). Sensitive elements are never tapped by the agent. */
+  meta?: { label?: string; kind?: string };
+}
+
+/** Live registry entries (for screen snapshots). */
+export function listRegisteredTargets(): { id: string; target: AgentTarget }[] {
+  return [...targets.entries()].map(([id, target]) => ({ id, target }));
 }
 
 /** Measure any RN host node (View/TextInput/Pressable ref) on screen. */

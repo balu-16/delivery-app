@@ -33,6 +33,7 @@ jest.mock('../src/agent/client', () => ({
     create: jest.fn(),
     message: jest.fn(),
     action: jest.fn(),
+    screenStep: jest.fn(),
   },
 }));
 jest.mock('../src/agent/voice-native', () => ({
@@ -90,6 +91,9 @@ beforeEach(() => {
     onEvent({ event: 'message.delta', data: { text: 'Done. ' } } as never);
     onEvent({ event: 'message.delta', data: { text: 'Milk is in your cart.' } } as never);
   });
+  // Screen-agent loop: wake command becomes a task; the (mocked) model
+  // decides "done" immediately — no card conversation, no message stream.
+  jest.mocked(agentClient.screenStep).mockResolvedValue({ action: 'done', say: 'Milk is in your cart.' } as never);
 });
 
 // Unmount every render between tests: without this, test 1's live tree
@@ -103,21 +107,41 @@ afterEach(async () => {
   await act(async () => { await Promise.resolve(); });
 });
 
-test('VX5: Hey Milo on Home converses in place — command, agent turn, silent (no TTS), no navigation', async () => {
+test('VX5: Hey Milo on Home starts a screen task in place — silent (no TTS), no card, no navigation', async () => {
   await render(<VoiceOverlay />);
   await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
-  // Await the wake inside async act so the floating agent turn (runTurn)
-  // completes within this act scope — leaving it floating wedges React's
-  // act queue and the NEXT test's render never commits (VX6 test-3 bug).
+  // Await the wake inside async act so the floating screen task completes
+  // within this act scope — leaving it floating wedges React's act queue
+  // and the NEXT test's render never commits (VX6 test-3 bug).
   await act(async () => { mockHandlers.current?.onResult('Hey Milo add milk', true); });
   await act(async () => { await Promise.resolve(); });
-  // No speech-to-speech anymore: no greeting, no spoken reply deltas.
-  // Wake + STT command in, silent work, text answer on screen.
+  // No speech-to-speech anymore: no greeting, no spoken reply deltas, and
+  // no card conversation — the wake command becomes a screen-agent task.
   expect(mockSpoken).toEqual([]);
-  expect(agentClient.message).toHaveBeenCalledWith(
-    'thread-1', expect.any(String), 'add milk', 'en', expect.any(AbortSignal), expect.any(Function), undefined,
-  );
+  await waitFor(() => expect(agentClient.screenStep).toHaveBeenCalled());
+  expect(agentClient.screenStep).toHaveBeenCalledWith(expect.objectContaining({ task: 'add milk' }), expect.anything());
+  expect(agentClient.message).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByText('Milk is in your cart.')).toBeTruthy());
   expect(mockPush).not.toHaveBeenCalled();
+});
+
+test('asked question continues with the spoken answer as the next task', async () => {
+  jest.mocked(agentClient.screenStep)
+    .mockResolvedValueOnce({ action: 'ask', say: 'Which size — 500 g or 1 kg?' } as never)
+    .mockResolvedValue({ action: 'done', say: 'Curd added.' } as never);
+  await render(<VoiceOverlay />);
+  await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
+  await act(async () => { mockHandlers.current?.onResult('Hey Milo add curd', true); });
+  await waitFor(() => expect(screen.queryByText('Which size — 500 g or 1 kg?')).toBeTruthy(), { timeout: 8000 });
+  expect(agentClient.screenStep).toHaveBeenCalledTimes(1);
+  // Controller returned to listening after the ask: the answer utterance
+  // continues the same task with the answer appended.
+  await act(async () => { mockHandlers.current?.onResult('500 g', true); });
+  await waitFor(() => expect(agentClient.screenStep).toHaveBeenCalledTimes(2));
+  const secondTask = jest.mocked(agentClient.screenStep).mock.calls[1][0].task;
+  expect(secondTask).toContain('add curd');
+  expect(secondTask).toContain('user answered: 500 g');
+  await waitFor(() => expect(screen.queryByText('Curd added.')).toBeTruthy(), { timeout: 8000 });
 });
 
 test('VX5: without accepted consent the recognizer never starts', async () => {
@@ -164,7 +188,7 @@ test('voice metrics/diagnostics text is never rendered to users (standby or acti
     expect(screen.queryByText(/rms:/)).toBeNull();
     expect(screen.queryByText(/\d+s start/)).toBeNull();
     await act(async () => { mockHandlers.current?.onResult('Hey Milo add milk', true); });
-    await waitFor(() => expect(agentClient.message).toHaveBeenCalled());
+    await waitFor(() => expect(agentClient.screenStep).toHaveBeenCalled());
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByText(/rms:/)).toBeNull();
     expect(screen.queryByText(/\d+s (start|ack|err)/)).toBeNull();

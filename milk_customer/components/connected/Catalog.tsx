@@ -90,8 +90,8 @@ const ProductTile = memo(function ProductTile({ item, select, variantCount = 1, 
   const ref = useRef<PressableInstance>(null);
   const tileRef = useRef<ComponentRef<typeof View>>(null);
   const tileAgentIds = agentActive ? [...new Set([item.variantId, ...(agentVariantIds ?? [])])] : [];
-  useAgentTargets(tileAgentIds.map(id => `product:${id}`), { measure: () => measureNode(tileRef.current) });
-  useAgentTargets(tileAgentIds.map(id => `product:${id}.add`), { measure: () => measureNode(ref.current) });
+  useAgentTargets(tileAgentIds.map(id => `product:${id}`), { measure: () => measureNode(tileRef.current), meta: { label: item.name, kind: 'product' } });
+  useAgentTargets(tileAgentIds.map(id => `product:${id}.add`), { measure: () => measureNode(ref.current), meta: { label: `Add ${item.name} to cart`, kind: 'add-button' } });
   const { fly } = useFlyToCart();
   const quantity = useCustomer(s => Number(s.cart?.lines.find(l => l.variantId === item.variantId)?.quantity ?? 0));
   const add = useCustomer(s => s.updateCart);
@@ -271,8 +271,9 @@ export function Catalog({ home = false }: { home?: boolean }) {
     focus: () => searchInputRef.current?.focus(),
     setText: (value) => { setQuery(value); if (!value) { showAll(); setPreviewSearch(''); } },
     submit: () => { if (!searching) search(); },
+    meta: { label: 'Search products box', kind: 'input' },
   });
-  useAgentTarget(home ? 'home.offers' : '', { measure: () => measureNode(offersRef.current) });
+  useAgentTarget(home ? 'home.offers' : '', { measure: () => measureNode(offersRef.current), meta: { label: 'Offers for your cart banner', kind: 'button' } });
   // Pull-to-refresh revalidates the current view only: the active browse filter
   // with a forced network read, the addressed catalogue, or the preview.
   // Existing content stays visible and duplicate pulls share one refresh.

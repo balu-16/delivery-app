@@ -1,0 +1,86 @@
+import { listRegisteredTargets, type AgentTarget } from '@/store/agentUiStore';
+import type { UiRect } from '@/src/agent/ui-runner';
+
+/**
+ * Structured screen snapshot for the screen-state agent loop: the live
+ * route plus every registered visible element with its measured rect,
+ * a human label, a semantic kind, and which capabilities it supports.
+ * This is what the model "sees" each step (Phase 1; screenshots attach
+ * in Phase 2). Elements that cannot be measured right now are omitted —
+ * the model only ever receives targets it can act on.
+ */
+
+export interface ScreenSnapshotElement {
+  id: string;
+  label: string;
+  kind: string;
+  rect: UiRect;
+  hasActivate: boolean;
+  hasSetText: boolean;
+  hasSubmit: boolean;
+  hasFocus: boolean;
+}
+
+export interface ScreenSnapshot {
+  route: string;
+  elements: ScreenSnapshotElement[];
+}
+
+const MAX_ELEMENTS = 60;
+/** The centre cow is the stop control — never offered as a target. */
+const EXCLUDED_IDS = new Set(['tab.milo']);
+
+function inferKind(id: string, target: AgentTarget): string {
+  // Sensitive suffix always wins over meta — a mislabelled .save/.send
+  // element must never become tappable.
+  const lowerId = id.toLowerCase();
+  if (lowerId === 'address.save' || lowerId === 'support.send' || lowerId.endsWith('.save') || lowerId.endsWith('.send')) {
+    return 'sensitive';
+  }
+  if (target.meta?.kind) return target.meta.kind.trim().toLowerCase();
+  if (id.startsWith('tab.')) return 'tab';
+  if (id === 'cart.screen') return 'screen';
+  if (id.endsWith('.add')) return 'add-button';
+  if (id.startsWith('product:')) return 'product';
+  if (id.startsWith('orders')) return 'card';
+  if (target.setText) return 'input';
+  if (target.activate) return 'button';
+  return 'element';
+}
+
+function inferLabel(id: string, target: AgentTarget): string {
+  if (target.meta?.label) return target.meta.label;
+  return id;
+}
+
+export async function buildScreenSnapshot(route: string): Promise<ScreenSnapshot> {
+  const entries = listRegisteredTargets().filter(
+    (entry) => entry.id && !EXCLUDED_IDS.has(entry.id),
+  );
+  const measured = await Promise.all(
+    entries.map(async ({ id, target }): Promise<ScreenSnapshotElement | null> => {
+      let rect: UiRect | null = null;
+      try {
+        rect = await target.measure();
+      } catch {
+        rect = null;
+      }
+      if (!rect) return null;
+      return {
+        id,
+        label: inferLabel(id, target),
+        kind: inferKind(id, target),
+        rect,
+        hasActivate: Boolean(target.activate),
+        hasSetText: Boolean(target.setText),
+        hasSubmit: Boolean(target.submit),
+        hasFocus: Boolean(target.focus),
+      };
+    }),
+  );
+  const elements = measured
+    .filter((el): el is ScreenSnapshotElement => el !== null)
+    .sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x)
+    .slice(0, MAX_ELEMENTS);
+  return { route, elements };
+}

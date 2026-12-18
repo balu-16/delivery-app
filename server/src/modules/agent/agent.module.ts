@@ -33,6 +33,7 @@ import { AGENT_PRIVACY, type AgentPrivacy } from './contracts/privacy.js';
 import { CheckoutModule } from '../checkout/checkout.module.js';
 import { CHECKOUT, type CheckoutOperations } from '../checkout/contracts/checkout.js';
 import { AgentNudges } from './infrastructure/nudges.js';
+import { ScreenStepService } from './infrastructure/screen-step.js';
 import { DispatchModule } from '../dispatch/dispatch.module.js';
 import { CUSTOMER_TRACKING, type CustomerTracking } from '../dispatch/contracts/tasks.js';
 import { ServiceabilityModule } from '../serviceability/serviceability.module.js';
@@ -165,7 +166,12 @@ import { COUPONS, type CouponValidation } from '../coupons/contracts/coupons.js'
         return service;
       },
     },
+    {
+      provide: ScreenStepService,
+      useFactory: (config: ConfigService) => new ScreenStepService(config),
+      inject: [ConfigService],
+    },
   ],
-  exports: [AGENT_OPERATIONS],
+  exports: [AGENT_OPERATIONS, ScreenStepService],
 })
 export class AgentModule {}

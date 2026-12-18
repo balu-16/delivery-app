@@ -26,6 +26,7 @@ import {
   getSchemaPath,
 } from '@nestjs/swagger';
 import {
+  IsArray,
   IsIn,
   IsInt,
   IsObject,
@@ -46,6 +47,7 @@ import {
   type AgentLocale,
   type AgentOperations,
 } from '../../../modules/agent/contracts/agent.js';
+import { ScreenStepService } from '../../../modules/agent/infrastructure/screen-step.js';
 import { DomainErrorInterceptor } from '../../domain-errors.js';
 
 class LocaleQuery {
@@ -136,6 +138,36 @@ class ActionDto {
     unknown
   >;
 }
+class ScreenStepDto {
+  @ApiProperty({ minLength: 1, maxLength: 500 })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(500)
+  task!: string;
+  @ApiPropertyOptional({ enum: ['en', 'hi', 'te'] })
+  @IsOptional()
+  @IsIn(['en', 'hi', 'te'])
+  locale?: AgentLocale;
+  @ApiProperty({ type: 'object', additionalProperties: true })
+  @IsObject()
+  snapshot!: Record<string, unknown>;
+  @ApiPropertyOptional({ type: 'array', items: { type: 'object', additionalProperties: true } })
+  @IsOptional()
+  @IsArray()
+  history?: Record<string, unknown>[];
+}
+class ScreenDecisionDto {
+  @ApiProperty({ enum: ['tap', 'type', 'submit', 'navigate', 'scroll', 'ask', 'done'] })
+  action!: string;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  targetId?: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  text?: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  route?: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  say?: string | null;
+}
 class AgentConfigDto {
   @ApiProperty() enabled!: boolean;
   @ApiProperty({ type: [String] }) suggestedPrompts!: string[];
@@ -153,7 +185,10 @@ class AgentConfigDto {
 export class CustomerAgentController {
   private readonly logger = new Logger(CustomerAgentController.name);
 
-  constructor(@Inject(AGENT_OPERATIONS) private readonly agent: AgentOperations) {}
+  constructor(
+    @Inject(AGENT_OPERATIONS) private readonly agent: AgentOperations,
+    @Inject(ScreenStepService) private readonly screenStepService: ScreenStepService,
+  ) {}
 
   @Get('config')
   @ApiOperation({ operationId: 'customerAgentConfig' })
@@ -388,6 +423,19 @@ export class CustomerAgentController {
       body.payload,
       body.clientActionId,
     );
+  }
+
+  @Post('screen-step')
+  @HttpCode(200)
+  @ApiOperation({ operationId: 'customerAgentScreenStep' })
+  @ApiResponse({ status: 200, type: ScreenDecisionDto })
+  screenStep(@Body() body: ScreenStepDto) {
+    return this.screenStepService.decide({
+      task: body.task,
+      locale: body.locale,
+      snapshot: body.snapshot as never,
+      history: body.history as never,
+    });
   }
 
   @Post('messages/:messageId/feedback')

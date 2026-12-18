@@ -98,7 +98,7 @@ export default function Cart() {
   const locationNeeded = locationRequired && !!address && !address.point;
   const lastFocusRef = useRef(0);
   const cartScreenRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget('cart.screen', { measure: () => measureNode(cartScreenRef.current) });
+  useAgentTarget('cart.screen', { measure: () => measureNode(cartScreenRef.current), meta: { label: 'Cart screen', kind: 'screen' } });
   useEffect(() => { void refreshDeliverySettings().catch(() => undefined); }, [refreshDeliverySettings]);
   // Dedupe focus fetches: a silent revalidate is enough within 15s; pull-to-refresh still forces.
   // A pending placement also reconciles via placement-status on focus (no resubmit).
