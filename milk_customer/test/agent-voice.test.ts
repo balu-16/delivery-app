@@ -852,9 +852,11 @@ describe('VX7 standby wake reliability + speakable style', () => {
         controller.handleRecognizerError('no-speech');
         jest.advanceTimersByTime(300);
       }
-      // Wake reliability: no-speech cycles always fast-restart (~250ms)
-      // instead of falling into multi-second backoff after a streak cap.
-      expect(recognizer.starts.length - startsBefore).toBeGreaterThanOrEqual(35);
+      // Wake reliability with a reachable anti-spin cap: real no-speech
+      // cadence is seconds, so >12 instant cycles/5s is a broken-service
+      // loop — those ride the generic <=3s backoff instead of 250ms starts.
+      expect(recognizer.starts.length - startsBefore).toBeGreaterThanOrEqual(12);
+      expect(recognizer.starts.length - startsBefore).toBeLessThanOrEqual(32);
       expect(controller.state).toBe('standby');
     } finally { jest.useRealTimers(); }
   });

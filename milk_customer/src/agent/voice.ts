@@ -526,6 +526,9 @@ export class VoiceConversationController {
       if (wake) {
         this.clearInterimWakeTimer();
         this.diag(`wake:${via}`);
+        // A revised interim that shrinks back to bare "Hey Milo" must not
+        // discard an armed command remainder — keep the grace armed.
+        if (via === 'interim' && !remainder && this.wakePendingTimer) return true;
         if (via === 'interim' && remainder) {
           // One-breath command still arriving: keep the mic live 700ms so
           // the tail ("…add milk") is captured, then dispatch the latest
@@ -616,7 +619,18 @@ export class VoiceConversationController {
         const armedRemainder = this.wakePendingRemainder;
         this.wakePendingRemainder = '';
         const detected = detectWake(text, this.wakeWords);
-        this.beginGreeting(detected.wake ? detected.remainder : (armedRemainder ? `${armedRemainder} ${detected.remainder}`.trim() : detected.remainder));
+        if (detected.wake) {
+          this.beginGreeting(detected.remainder);
+        } else {
+          // Segmented finals may repeat the armed prefix ("add" + "add
+          // milk") — merge on word overlap instead of duplicating it.
+          const tail = detected.remainder;
+          const merged = !armedRemainder ? tail
+            : tail.startsWith(`${armedRemainder} `) ? tail
+            : armedRemainder.startsWith(`${tail} `) ? armedRemainder
+            : `${armedRemainder} ${tail}`.trim();
+          this.beginGreeting(merged);
+        }
         return;
       }
       if (this.tryWakeFromCandidates([text, ...(alternatives ?? [])], 'final')) return;
@@ -811,7 +825,7 @@ export class VoiceConversationController {
       return;
     }
     if (fastRestart && !terminal
-      && this.fastRestartStreak.length <= 25
+      && this.fastRestartStreak.length <= 12
       && (this.currentState === 'standby' || this.currentState === 'listening' || this.currentState === 'thinking')
       && !this.restartPending) {
       this.fastRestartStreak.push(nowMs);
