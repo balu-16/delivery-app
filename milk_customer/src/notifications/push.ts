@@ -20,6 +20,9 @@ const DEVICE_KEY = 'dairydirect.customer.push-device.v1';
  *  still granted), so OFF never sticks. Stores the userId who opted out. */
 const OPT_OUT_KEY = 'dairydirect.customer.push-optout.v1';
 let generation = 0;
+/** Last token the server confirmed registered — lets background syncs
+ *  skip redundant register calls while still retrying past failures. */
+let registeredTokenOk: string | null = null;
 let suspended = false;
 let queue: Promise<void> = Promise.resolve();
 
@@ -52,7 +55,12 @@ async function readDevice(): Promise<DeviceRecord | null> {
     const value = JSON.parse(raw) as DeviceRecord;
     if (typeof value.userId !== 'string' || !Array.isArray(value.tokens) || !value.tokens.length || value.tokens.some(token => typeof token !== 'string' || token.length < 16) || !value.tokens.includes(value.primary)) throw new Error('Invalid device record');
     return value;
-  } catch { throw new Error('Couldn’t read this device’s notification settings.'); }
+  } catch {
+    // Self-heal: a corrupt record can never be used or unregistered —
+    // delete it so syncs recover instead of erroring forever.
+    try { await SecureStore.deleteItemAsync(DEVICE_KEY); } catch { /* non-fatal */ }
+    return null;
+  }
 }
 async function unregister(token:string, sessionToken:string) {
   try { await customerDetailsApi.unregisterDevice(sessionToken,token); }
@@ -63,7 +71,10 @@ async function register(userId:string, nativeToken:string, expected:number, forc
   if (nativeToken.length < 16 || nativeToken.length > 4096 || /\s/.test(nativeToken)) throw new Error('Invalid device token');
   const previous = await readDevice();
   if (previous && previous.userId !== userId) throw new Error('Notification settings belong to another account.');
-  if (!force && previous?.primary === nativeToken && usePushStatus.getState().status === 'enabled') return;
+  if (!force && previous?.primary === nativeToken && registeredTokenOk === nativeToken) {
+    if (!suspended && expected === generation) setStatus('enabled');
+    return;
+  }
   const record:DeviceRecord = {userId,primary:nativeToken,tokens:[...new Set([...(previous?.tokens ?? []),nativeToken])]};
   // Save every potentially registered token before making the request, including ambiguous failures.
   await SecureStore.setItemAsync(DEVICE_KEY,JSON.stringify(record));
@@ -76,6 +87,7 @@ async function register(userId:string, nativeToken:string, expected:number, forc
     try { await unregister(oldToken,sessionToken); } catch { remaining.push(oldToken); }
   }
   await SecureStore.setItemAsync(DEVICE_KEY,JSON.stringify({...record,tokens:remaining}));
+  registeredTokenOk = nativeToken;
   if (!suspended && expected === generation) setStatus('enabled');
 }
 async function synchronize(userId:string, expected:number, askPermission:boolean) {
@@ -97,7 +109,6 @@ async function synchronize(userId:string, expected:number, askPermission:boolean
       // In-app opt-out (Profile settings) wins over a still-granted OS
       // permission on background syncs; an explicit Enable tap clears it.
       if (!askPermission && await readOptOut(userId)) {setStatus('available','Alerts are off on this device.');return;}
-      if (askPermission) await clearOptOut();
       // Always (re)register the current token: a previous record may exist
       // because register() saves locally BEFORE the server call, so a
       // failed registration would otherwise short-circuit to 'enabled'
@@ -105,7 +116,12 @@ async function synchronize(userId:string, expected:number, askPermission:boolean
       // status is already 'enabled'.
       const token = await Notifications.getDevicePushTokenAsync();
       if (token.type !== 'android' || typeof token.data !== 'string') throw new Error('No Android token');
-      await register(userId,token.data,expected,true);
+      await register(userId,token.data,expected,askPermission);
+      // Clear the in-app opt-out only AFTER registration succeeded — a
+      // failed explicit Enable must not silently lose the user's OFF.
+      if (askPermission && expected === generation) {
+        try { await clearOptOut(); } catch { try { await clearOptOut(); } catch { /* retry next enable */ } }
+      }
     } catch {
       if (!suspended && expected === generation) setStatus('error','Couldn’t enable delivery alerts.');
     }
@@ -126,6 +142,10 @@ export async function pushPermissionGranted(): Promise<boolean> {
   return (await pushPermissionState()).granted;
 }
 
+/** True when the user turned alerts off in Profile settings (persists
+ *  across launches until they explicitly turn them back on). */
+export function pushOptedOut(userId: string): Promise<boolean> { return readOptOut(userId); }
+
 /** Re-read OS permission + re-sync registration without prompting.
  *  Used by Profile notification settings on mount/focus so the toggle
  *  always reflects ground truth (e.g. changed in device Settings). */
@@ -136,20 +156,26 @@ export function enablePushNotifications(userId:string) { return synchronize(user
 export async function disablePushNotifications(userId:string) {
   if (Platform.OS !== 'android' || suspended) return;
   suspended = true;
+  let optedOut = false;
   try {
-    await serial(async () => {
+    optedOut = await serial(async () => {
+      // Persist OFF first: even if a later step fails, background syncs
+      // must not silently re-register. The no-record case still opts out
+      // so the settings toggle can never get stuck re-enabling.
+      await SecureStore.setItemAsync(OPT_OUT_KEY, userId);
       const saved = await readDevice();
-      if (!saved) return;
+      if (!saved) return true;
       if (saved.userId !== userId) throw new Error('Notification settings belong to another account.');
       const sessionToken = await accessToken();
       for (const token of saved.tokens) await unregister(token,sessionToken);
       await SecureStore.deleteItemAsync(DEVICE_KEY);
-      // Persist the in-app OFF so later launches don't re-register.
-      await SecureStore.setItemAsync(OPT_OUT_KEY, userId);
+      return true;
     });
+    registeredTokenOk = null;
     setStatus('available','Alerts are off on this device.');
   } catch {
-    setStatus('enabled','Couldn’t turn off delivery alerts.');
+    if (optedOut) setStatus('available','Alerts are off on this device.');
+    else setStatus('enabled','Couldn’t turn off delivery alerts.');
   } finally {suspended = false;}
 }
 
@@ -166,6 +192,7 @@ export async function unregisterPushBeforeSignOut(userId:string | undefined) {
       const sessionToken = await accessToken();
       for (const token of saved.tokens) await unregister(token,sessionToken);
       await SecureStore.deleteItemAsync(DEVICE_KEY);
+      registeredTokenOk = null;
     });
   } catch {
     suspended = false;

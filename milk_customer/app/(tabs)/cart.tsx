@@ -19,7 +19,7 @@ import { feeBandTotalPaise, lookupFeeBand } from '@/src/store/fees-cache';
 import { customerApi, type Coupon, type ServerCart } from '@/src/api/customer';
 import { accessToken } from '@/src/auth/session';
 import { ORDER_CONFIRMATION_WAIT, deriveCheckoutStatus, describePlacementOrder, isCheckoutLocked, placementOrderTitle } from '@/src/store/checkout-recovery';
-import { enablePushNotifications, usePushStatus } from '@/src/notifications/push';
+import { enablePushNotifications, pushOptedOut, usePushStatus } from '@/src/notifications/push';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import type { CartProduct } from '@/src/store/cart-sync';
 
@@ -162,7 +162,7 @@ export default function Cart() {
     const ok = await placeOrder();
     // Best moment to ask for notifications: right after the first order,
     // with a one-line explainer, then the SYSTEM dialog. Never cold-start.
-    if (ok && profile?.userId && pushStatus === 'available') {
+    if (ok && profile?.userId && pushStatus === 'available' && !(await pushOptedOut(profile.userId))) {
       const wantsAlerts = await confirmPermission({ title: 'Order placed', message: 'Get delivery alerts for this order? We will only message about your orders.', allowLabel: 'Allow', declineLabel: 'Not now', icon: 'notifications-outline' });
       if (wantsAlerts) void enablePushNotifications(profile.userId).catch(() => undefined);
     }

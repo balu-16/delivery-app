@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import { Linking } from 'react-native';
-import { enablePushNotifications, pushPermissionGranted, usePushStatus } from '@/src/notifications/push';
+import { enablePushNotifications, pushPermissionGranted, pushPermissionState, usePushStatus } from '@/src/notifications/push';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { requestVoiceAccess, voiceAccessGranted, voiceSupported } from '@/src/agent/voice-native';
 
@@ -69,7 +69,9 @@ export async function runPermissionsOnboarding(userId: string): Promise<void> {
       // instead of aborting the whole onboarding without persisting done.
       const osGranted = await pushPermissionGranted().catch(() => false);
       const settled = osGranted ? 'enabled' : await waitForPushSettled();
-      if (settled !== null) notificationsResolved = true;
+      // A transient 'error' (network/FCM at first launch) must not consume
+      // the done-flag permanently — onboarding retries next cold start.
+      if (settled !== null && settled !== 'error') notificationsResolved = true;
       if (settled === 'available') {
         const wants = await confirm(
           'Delivery alerts',
@@ -84,8 +86,10 @@ export async function runPermissionsOnboarding(userId: string): Promise<void> {
           // system dialog while token registration failed (network/FCM).
           // Permission granted must never be reported as "off" or nagged
           // toward Settings — registration retries on later launches.
-          const osGrantedNow = await pushPermissionGranted().catch(() => false);
-          if (!osGrantedNow && usePushStatus.getState().status !== 'enabled') {
+          const osNow = await pushPermissionState().catch(() => ({ granted: false, canAskAgain: true }));
+          // Only nag toward Settings when Android will no longer ask —
+          // a just-denied dialog with canAskAgain=true is not "off forever".
+          if (!osNow.granted && !osNow.canAskAgain && usePushStatus.getState().status !== 'enabled') {
             const open = await confirm(
               'Notifications are off',
               'Enable notifications in Settings so we can send delivery updates.',
