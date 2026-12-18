@@ -80,7 +80,12 @@ export async function runPermissionsOnboarding(userId: string): Promise<void> {
         );
         if (wants) {
           await enablePushNotifications(userId).catch(() => undefined);
-          if (usePushStatus.getState().status !== 'enabled') {
+          // Ground truth again: the user may have JUST granted in the
+          // system dialog while token registration failed (network/FCM).
+          // Permission granted must never be reported as "off" or nagged
+          // toward Settings — registration retries on later launches.
+          const osGrantedNow = await pushPermissionGranted().catch(() => false);
+          if (!osGrantedNow && usePushStatus.getState().status !== 'enabled') {
             const open = await confirm(
               'Notifications are off',
               'Enable notifications in Settings so we can send delivery updates.',

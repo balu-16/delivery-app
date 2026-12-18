@@ -15,12 +15,19 @@ function notificationsModule():NotificationsModule {
   return require('expo-notifications') as NotificationsModule;
 }
 const DEVICE_KEY = 'dairydirect.customer.push-device.v1';
+/** In-app opt-out: user turned alerts off in Profile settings. Without
+ *  this, the next launch's session sync re-registers (OS permission is
+ *  still granted), so OFF never sticks. Stores the userId who opted out. */
+const OPT_OUT_KEY = 'dairydirect.customer.push-optout.v1';
 let generation = 0;
 let suspended = false;
 let queue: Promise<void> = Promise.resolve();
 
 export const usePushStatus = create<{status:PushStatus; message:string}>()(() => ({status:'checking', message:''}));
 const setStatus = (status:PushStatus, message = '') => usePushStatus.setState({status,message});
+/** expo-notifications may report status:'granted' with granted derived
+ *  differently across versions — treat either signal as granted. */
+const permGranted = (p: { granted?: boolean; status?: string }) => p.granted === true || p.status === 'granted';
 function supported(): PushStatus | null {
   if (Platform.OS !== 'android') return 'unsupported';
   // Unlike executionEnvironment, appOwnership distinguishes Expo Go from a development build.
@@ -31,6 +38,12 @@ function serial<T>(work:() => Promise<T>):Promise<T> {
   const result = queue.then(work, work);
   queue = result.then(() => undefined, () => undefined);
   return result;
+}
+async function readOptOut(userId: string): Promise<boolean> {
+  try { return (await SecureStore.getItemAsync(OPT_OUT_KEY)) === userId; } catch { return false; }
+}
+async function clearOptOut(): Promise<void> {
+  try { await SecureStore.deleteItemAsync(OPT_OUT_KEY); } catch { /* non-fatal */ }
 }
 async function readDevice(): Promise<DeviceRecord | null> {
   const raw = await SecureStore.getItemAsync(DEVICE_KEY);
@@ -79,15 +92,17 @@ async function synchronize(userId:string, expected:number, askPermission:boolean
       // device record existed (e.g. token registration failing), so the
       // app kept re-asking even though the OS permission was granted.
       let permission = await Notifications.getPermissionsAsync();
-      if (!permission.granted && askPermission) permission = await Notifications.requestPermissionsAsync();
-      if (!permission.granted) {setStatus('available', permission.canAskAgain ? '' : 'Notifications are off — allow them in device Settings to receive alerts.');return;}
-      const saved = await readDevice();
-      if (!askPermission && saved?.userId === userId && saved.tokens.length) {
-        // Already registered on this device: confirm enabled without churn
-        // (token rotation listener keeps the record current).
-        setStatus('enabled');
-        return;
-      }
+      if (!permGranted(permission) && askPermission) permission = await Notifications.requestPermissionsAsync();
+      if (!permGranted(permission)) {setStatus('available', permission.canAskAgain ? '' : 'Notifications are off — allow them in device Settings to receive alerts.');return;}
+      // In-app opt-out (Profile settings) wins over a still-granted OS
+      // permission on background syncs; an explicit Enable tap clears it.
+      if (!askPermission && await readOptOut(userId)) {setStatus('available','Alerts are off on this device.');return;}
+      if (askPermission) await clearOptOut();
+      // Always (re)register the current token: a previous record may exist
+      // because register() saves locally BEFORE the server call, so a
+      // failed registration would otherwise short-circuit to 'enabled'
+      // forever and never reach the server. register() dedupes when the
+      // status is already 'enabled'.
       const token = await Notifications.getDevicePushTokenAsync();
       if (token.type !== 'android' || typeof token.data !== 'string') throw new Error('No Android token');
       await register(userId,token.data,expected,true);
@@ -99,12 +114,22 @@ async function synchronize(userId:string, expected:number, askPermission:boolean
 /** VX7-F: ground-truth OS notification permission (separate from the
  *  registration status machine) so onboarding never re-asks a user who
  *  already granted. Unsupported/Expo Go report granted=false. */
-export async function pushPermissionGranted(): Promise<boolean> {
-  if (supported()) return false;
+export async function pushPermissionState(): Promise<{ granted: boolean; canAskAgain: boolean }> {
+  if (supported()) return { granted: false, canAskAgain: false };
   try {
-    return (await notificationsModule().getPermissionsAsync()).granted;
-  } catch { return false; }
+    const permission = await notificationsModule().getPermissionsAsync();
+    return { granted: permGranted(permission), canAskAgain: permission.canAskAgain !== false };
+  } catch { return { granted: false, canAskAgain: true }; }
 }
+
+export async function pushPermissionGranted(): Promise<boolean> {
+  return (await pushPermissionState()).granted;
+}
+
+/** Re-read OS permission + re-sync registration without prompting.
+ *  Used by Profile notification settings on mount/focus so the toggle
+ *  always reflects ground truth (e.g. changed in device Settings). */
+export function refreshPushNotifications(userId: string) { return synchronize(userId, generation, false); }
 
 export function enablePushNotifications(userId:string) { return synchronize(userId,generation,true); }
 
@@ -119,8 +144,10 @@ export async function disablePushNotifications(userId:string) {
       const sessionToken = await accessToken();
       for (const token of saved.tokens) await unregister(token,sessionToken);
       await SecureStore.deleteItemAsync(DEVICE_KEY);
+      // Persist the in-app OFF so later launches don't re-register.
+      await SecureStore.setItemAsync(OPT_OUT_KEY, userId);
     });
-    setStatus('available');
+    setStatus('available','Alerts are off on this device.');
   } catch {
     setStatus('enabled','Couldn’t turn off delivery alerts.');
   } finally {suspended = false;}

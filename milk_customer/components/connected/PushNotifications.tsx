@@ -1,11 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import { router, type Href } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { View } from 'react-native';
+import { router, useFocusEffect, type Href } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { Linking, View } from 'react-native';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
 import { colors } from '@/constants/theme';
-import { disablePushNotifications, enablePushNotifications, startPushSession, usePushStatus } from '@/src/notifications/push';
+import { disablePushNotifications, enablePushNotifications, pushPermissionState, refreshPushNotifications, startPushSession, usePushStatus } from '@/src/notifications/push';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { useCustomer } from '@/src/store/customer';
 import { customerDetailsApi } from '@/src/api/customer';
@@ -56,6 +56,17 @@ export function PushSettings() {
   const [assistantAlerts, setAssistantAlerts] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [preferenceError, setPreferenceError] = useState('');
+  const [osState, setOsState] = useState<{ granted: boolean; canAskAgain: boolean } | null>(null);
+  // Ground truth on mount/focus: OS permission may have been granted or
+  // revoked in device Settings while away — never trust a stale status.
+  const refreshOs = useCallback(async () => {
+    if (!userId) return;
+    setOsState(await pushPermissionState().catch(() => null));
+    await refreshPushNotifications(userId).catch(() => undefined);
+    setOsState(await pushPermissionState().catch(() => null));
+  }, [userId]);
+  useEffect(() => { void refreshOs(); }, [refreshOs]);
+  useFocusEffect(useCallback(() => { void refreshOs(); }, [refreshOs]));
   useEffect(() => {
     let active = true;
     if (userId) void accessToken().then(token => customerDetailsApi.notificationPreferences(token)).then(preferences => {
@@ -64,10 +75,23 @@ export function PushSettings() {
     return () => { active = false; };
   }, [userId]);
   const enableAlerts = async () => {
-    // AF1: themed rationale before the system notification dialog.
-    const ok = await confirmPermission({ title: 'Delivery alerts', message: 'DairyDirect uses notifications to send order updates and delivery alerts to this device.', allowLabel: 'Allow alerts', declineLabel: 'Not now', icon: 'notifications-outline' });
-    if (ok && userId) void enablePushNotifications(userId);
+    if (!userId) return;
+    // Already granted at OS level (e.g. in-app OFF): the tap itself is
+    // consent — just enable, no rationale/system dialog needed.
+    if (!osState?.granted) {
+      // AF1: themed rationale before the system notification dialog.
+      const ok = await confirmPermission({ title: 'Delivery alerts', message: 'DairyDirect uses notifications to send order updates and delivery alerts to this device.', allowLabel: 'Allow alerts', declineLabel: 'Not now', icon: 'notifications-outline' });
+      if (!ok) return;
+    }
+    await enablePushNotifications(userId).catch(() => undefined);
+    void refreshOs();
   };
+  const turnOffAlerts = async () => {
+    if (!userId) return;
+    await disablePushNotifications(userId).catch(() => undefined);
+    void refreshOs();
+  };
+  const openOsSettings = () => { void Linking.openSettings().catch(() => undefined); };
   const toggleAssistant = async () => {
     if (assistantAlerts === null || saving) return;
     setSaving(true); setPreferenceError('');
@@ -77,5 +101,5 @@ export function PushSettings() {
     } catch { setPreferenceError('Couldn’t update assistant alerts.'); }
     finally { setSaving(false); }
   };
-  return <Card><View style={shared.row}><Ionicons name="notifications-outline" size={21} color={colors.green} /><View style={{flex:1}}><AppText style={shared.label}>Delivery alerts</AppText><AppText style={shared.muted}>{status === 'enabled' ? message || 'Alerts are on for this device.' : status === 'expo-go' ? 'Push alerts need an Android development build. Your inbox is available here.' : status === 'unsupported' ? 'Push alerts are available on Android. Your inbox is available here.' : status === 'busy' || status === 'checking' ? 'Checking this device…' : message || 'Get order updates on this device.'}</AppText></View></View>{(status === 'available' || status === 'error') && !!userId && <Button label={status === 'error' ? 'Try alerts again' : 'Enable delivery alerts'} size="sm" variant="soft" onPress={() => void enableAlerts()} />}{status === 'enabled' && !!userId && <Button label="Turn off alerts" size="sm" variant="soft" onPress={() => void disablePushNotifications(userId)} />}{assistantAlerts !== null && <Button label={assistantAlerts ? 'Turn off assistant alerts' : 'Turn on assistant alerts'} size="sm" variant="soft" disabled={saving} onPress={() => void toggleAssistant()} />}{!!preferenceError && <AppText style={shared.muted}>{preferenceError}</AppText>}</Card>;
+  return <Card><View style={shared.row}><Ionicons name="notifications-outline" size={21} color={colors.green} /><View style={{flex:1}}><AppText style={shared.label}>Delivery alerts</AppText><AppText style={shared.muted}>{status === 'enabled' ? message || 'Alerts are on for this device.' : status === 'expo-go' ? 'Push alerts need an Android development build. Your inbox is available here.' : status === 'unsupported' ? 'Push alerts are available on Android. Your inbox is available here.' : status === 'busy' || status === 'checking' ? 'Checking this device…' : message || 'Get order updates on this device.'}</AppText></View></View>{status === 'enabled' && !!userId && <Button label="Turn off alerts" size="sm" variant="soft" onPress={() => void turnOffAlerts()} />}{(status !== 'enabled' && (status === 'available' || status === 'error' || osState?.granted === true) && !!userId) && <Button label={osState && !osState.granted && !osState.canAskAgain ? 'Open notification Settings' : status === 'error' ? 'Try alerts again' : 'Turn on alerts'} size="sm" variant="soft" onPress={osState && !osState.granted && !osState.canAskAgain ? openOsSettings : () => void enableAlerts()} />}{assistantAlerts !== null && <Button label={assistantAlerts ? 'Turn off assistant alerts' : 'Turn on assistant alerts'} size="sm" variant="soft" disabled={saving} onPress={() => void toggleAssistant()} />}{!!preferenceError && <AppText style={shared.muted}>{preferenceError}</AppText>}</Card>;
 }
