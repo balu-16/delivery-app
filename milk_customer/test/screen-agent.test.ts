@@ -89,9 +89,12 @@ test('snapshot: live elements with labels/kinds/capabilities; cow + unmeasurable
     expect(save?.kind).toBe('sensitive');
     const tab = snapshot.elements.find((el) => el.id === 'tab.products');
     expect(tab).toMatchObject({ kind: 'tab', hasActivate: true });
-    // Sorted top-to-bottom.
-    const ys = snapshot.elements.map((el) => el.rect.y);
-    expect(ys).toEqual([...ys].sort((a, b) => a - b));
+    // Interactive elements first (each group top-to-bottom), measure-only last.
+    const interactiveYs = snapshot.elements
+      .filter((el) => el.hasActivate || el.hasSetText || el.hasSubmit)
+      .map((el) => el.rect.y);
+    expect(interactiveYs).toEqual([...interactiveYs].sort((a, b) => a - b));
+    expect(snapshot.elements[snapshot.elements.length - 1]?.id).toBe('card.plain');
   } finally { teardown(world); }
 });
 

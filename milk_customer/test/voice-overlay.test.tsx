@@ -161,6 +161,22 @@ test('failed task keeps context: the next utterance continues it instead of star
   await waitFor(() => expect(screen.queryByText('Apple added.')).toBeTruthy(), { timeout: 8000 });
 });
 
+test('fresh command after a failure is not composed into the failed task (no poisoning)', async () => {
+  jest.mocked(agentClient.screenStep)
+    .mockResolvedValueOnce({ action: 'done', say: 'I could not continue that safely. Please try again in chat.' } as never)
+    .mockResolvedValue({ action: 'done', say: 'Milk added.' } as never);
+  await render(<VoiceOverlay />);
+  await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
+  await act(async () => { mockHandlers.current?.onResult('Hey Milo could you please add', true); });
+  await waitFor(() => expect(screen.queryByText(/could not continue that safely/i)).toBeTruthy(), { timeout: 8000 });
+  // A new command must start clean, not be sent as an "answer" to the failure.
+  await act(async () => { mockHandlers.current?.onResult('add milk', true); });
+  await waitFor(() => expect(agentClient.screenStep).toHaveBeenCalledTimes(2));
+  const secondTask = jest.mocked(agentClient.screenStep).mock.calls[1][0].task;
+  expect(secondTask).toBe('add milk');
+  await waitFor(() => expect(screen.queryByText('Milk added.')).toBeTruthy(), { timeout: 8000 });
+});
+
 test('VX5: without accepted consent the recognizer never starts', async () => {
   jest.mocked(agentClient.consentStatus).mockResolvedValue({ accepted: false, version: '1' } as never);
   await render(<VoiceOverlay />);

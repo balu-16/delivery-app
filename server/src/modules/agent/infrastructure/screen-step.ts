@@ -71,7 +71,7 @@ const SYSTEM_PROMPT = [
   'App map: bottom tabs are tab.home, tab.products, tab.cart, tab.profile (the centre button opens Milo voice; open My Dairy with navigate /my-dairy). catalog.search is the product search box (Products tab); catalog.show-more and catalog.load-more reveal more products. product:<variantId> is a product tile (tap opens its size sheet); product:<variantId>.add is its + button. sheet.variant:<variantId> are size choices in the sheet; sheet.add adds the chosen size; sheet.details opens the product page. cart.screen is the cart page; cart:item:<variantId> rows with .plus/.minus steppers; cart.review reviews the order; cart.place-order places it (sensitive). cart.change-address opens the address picker. address.* fields and address.save (sensitive); address.card:<id> saved addresses; address.add-new opens the new-address form; address.place-search searches places. support.message is the ticket message box; support.send sends it (sensitive). orders.latest and orders:<id> are order cards (tap opens detail). home.offers is the offers banner. header.location opens addresses; header.notifications, header.profile buttons. profile.row:* and profile.shortcut:* are Profile rows/shortcuts (e.g. Help & Support, Addresses). product-detail.* are elements on the product detail page.',
   'Rules:',
   '- Copy element ids EXACTLY from the snapshot list. Never guess, construct, or shorten ids — an invented id ends the task.',
-  '- tap/type/submit require a targetId that EXISTS in the snapshot elements and (for type) hasSetText, (for submit) hasSubmit. Only tap elements with hasActivate=true; kind "screen" and measure-only cards are context, never tap targets. On Home there are no product tiles or search box — first tap tab.products.',
+  '- tap/type/submit require a targetId that EXISTS in the snapshot elements and (for type) hasSetText, (for submit) hasSubmit. Only tap elements with hasActivate=true; kind "screen" and measure-only cards are context, never tap targets. If the product you need is in the snapshot, tap its tile or its + button directly; only go to the Products tab and search when it is not visible.',
   '- navigate routes allowed: /home /products /cart /my-dairy /profile /agent and /orders/<orderId> when that order card is in the snapshot. /support and /addresses are NOT navigate targets.',
   '- NEVER tap an element whose kind is "sensitive" (Save, Send, Place order, payment). Instead reply action "ask" with targetId set and say asking the user to tap that button themselves to confirm.',
   '- If the snapshot has no element for the task (e.g. wallet or notifications pages), navigate to a tab route and continue from there.',
@@ -84,7 +84,39 @@ const SYSTEM_PROMPT = [
 ].join('\n');
 
 interface ChatModelLike {
-  invoke(messages: unknown[]): Promise<{ content: unknown }>;
+  invoke(messages: unknown[], options?: { signal?: AbortSignal }): Promise<{ content: unknown }>;
+}
+
+/** One-line error identity for logs: name + HTTP status + message (truncated). */
+function describeError(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown';
+  const candidate = error as { status?: unknown; response?: { status?: unknown } };
+  const status = candidate.status ?? candidate.response?.status;
+  const message = error.message.replace(/\s+/g, ' ').slice(0, 200);
+  return `${error.name} status=${typeof status === 'number' ? status : '-'} msg=${message}`;
+}
+
+/**
+ * Per-attempt budget enforcement: aborts the underlying request when the
+ * model supports signals and races a hard TimeoutError regardless, so a
+ * slow vision call can never eat the whole client step budget.
+ */
+async function invokeWithBudget(m: ChatModelLike, messages: unknown[], budgetMs: number) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      const error = new Error(`attempt budget ${budgetMs}ms exceeded`);
+      error.name = 'TimeoutError';
+      reject(error);
+    }, budgetMs);
+  });
+  try {
+    return await Promise.race([m.invoke(messages, { signal: controller.signal }), budget]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export class ScreenStepService {
@@ -108,7 +140,11 @@ export class ScreenStepService {
   }
 
   async decide(input: ScreenStepInput): Promise<ScreenDecision> {
-    const { task, snapshot, history, imageBase64 } = validateInput(input);
+    const { task, snapshot, history, imageBase64 } = validateInput(input, (reason) =>
+      this.logger.error(
+        `screen-step input-reject reason=${reason} route=${String((input.snapshot as { route?: unknown } | undefined)?.route ?? '-')}`,
+      ),
+    );
     const payload = JSON.stringify({
       task,
       locale: input.locale ?? 'en',
@@ -116,44 +152,76 @@ export class ScreenStepService {
       elements: snapshot.elements,
       history: history ?? [],
     });
-    const messages = [
-      new SystemMessage(SYSTEM_PROMPT),
-      new HumanMessage(
-        imageBase64
-          ? [
-              { type: 'text', text: payload },
-              { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
-            ]
-          : payload,
-      ),
-    ];
-    let raw: string | null;
+    const meta = `route=${snapshot.route} elements=${snapshot.elements.length} history=${history.length} imageBytes=${imageBase64 ? imageBase64.length : 0}`;
+    const textMessages = [new SystemMessage(SYSTEM_PROMPT), new HumanMessage(payload)];
+    const imageMessages = imageBase64
+      ? [
+          new SystemMessage(SYSTEM_PROMPT),
+          new HumanMessage([
+            { type: 'text', text: payload },
+            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } },
+          ]),
+        ]
+      : textMessages;
+    let raw: string | null = null;
+    let winningRole = 'none';
     try {
       const { model, fallback } = await this.models();
-      const attempt = async (m: ChatModelLike): Promise<string | null> => {
+      // Attempt ladder within the client's 60s step budget: a slow vision
+      // call must degrade to snapshot-only text (the snapshot is the real
+      // grounding) instead of failing the step. The fallback never
+      // receives images (vision support is not guaranteed there).
+      const attempts: Array<{
+        role: string;
+        m: ChatModelLike;
+        messages: unknown[];
+        budgetMs: number;
+      }> = imageBase64
+        ? [
+            { role: 'primary-image', m: model, messages: imageMessages, budgetMs: 25000 },
+            { role: 'primary-text', m: model, messages: textMessages, budgetMs: 15000 },
+            ...(fallback
+              ? [{ role: 'fallback-text', m: fallback, messages: textMessages, budgetMs: 15000 }]
+              : []),
+          ]
+        : [
+            { role: 'primary-text', m: model, messages: textMessages, budgetMs: 20000 },
+            ...(fallback
+              ? [{ role: 'fallback-text', m: fallback, messages: textMessages, budgetMs: 15000 }]
+              : []),
+          ];
+      for (const spec of attempts) {
+        const startedAt = Date.now();
         try {
-          return extractText((await m.invoke(messages)).content);
+          raw = extractText((await invokeWithBudget(spec.m, spec.messages, spec.budgetMs)).content);
+          if (raw && raw.trim()) {
+            winningRole = spec.role;
+            this.logger.log(
+              `screen-step ok role=${spec.role} ms=${Date.now() - startedAt} ${meta}`,
+            );
+            break;
+          }
+          this.logger.error(
+            `screen-step attempt empty role=${spec.role} ms=${Date.now() - startedAt} ${meta}`,
+          );
+          raw = null;
         } catch (error) {
           this.logger.error(
-            `screen-step model failed (${error instanceof Error ? error.name : 'unknown'})`,
+            `screen-step attempt failed role=${spec.role} err=${describeError(error)} ms=${Date.now() - startedAt} ${meta}`,
           );
-          return null;
+          raw = null;
         }
-      };
-      raw = await attempt(model);
-      if ((!raw || !raw.trim()) && fallback) {
-        // An empty/blank or failed primary reply tries the fallback
-        // instead of degrading straight to done-safe.
-        raw = await attempt(fallback);
       }
     } catch (error) {
-      this.logger.error(
-        `screen-step model failed (${error instanceof Error ? error.name : 'unknown'})`,
-      );
+      this.logger.error(`screen-step model-build failed err=${describeError(error)} ${meta}`);
       return { ...SAFE_DONE };
     }
     if (!raw) return { ...SAFE_DONE };
-    return validateDecision(parseJsonObject(raw), snapshot.elements);
+    const decision = validateDecision(parseJsonObject(raw), snapshot.elements, (reason) =>
+      this.logger.error(`screen-step decision-reject reason=${reason} role=${winningRole} ${meta}`),
+    );
+    this.logger.log(`screen-step decision action=${decision.action} role=${winningRole} ${meta}`);
+    return decision;
   }
 }
 
@@ -205,10 +273,21 @@ function sanitizeSay(raw: string | undefined): string | undefined {
 export function validateDecision(
   parsed: Record<string, unknown> | null,
   elements: ScreenElementInput[],
+  onReject?: (reason: string) => void,
 ): ScreenDecision {
-  if (!parsed) return { ...SAFE_DONE };
+  // Validation rejects become a clarification question (pill follow-up)
+  // instead of the indistinguishable safe-fail — the user just answers.
+  const reject = (reason: string, say: string): ScreenDecision => {
+    onReject?.(reason);
+    return { action: 'ask', say };
+  };
+  if (!parsed) {
+    onReject?.('unparseable');
+    return { ...SAFE_DONE };
+  }
   const action = typeof parsed.action === 'string' ? parsed.action : '';
-  if (!ACTIONS.has(action)) return { ...SAFE_DONE };
+  if (!ACTIONS.has(action))
+    return reject('unknown-action', 'I did not understand that. Please tell me again.');
   const say = sanitizeSay(typeof parsed.say === 'string' ? parsed.say : undefined);
   // Sensitive-wins map: if duplicate ids ever reach validation, the
   // sensitive entry governs (never let a plain twin shadow it).
@@ -231,7 +310,7 @@ export function validateDecision(
     if (orderMatch && byId.has(`orders:${orderMatch[1]}`)) {
       return { action: 'navigate', route, ...(say ? { say } : {}) };
     }
-    return { ...SAFE_DONE };
+    return reject('route-not-allowed', 'Where would you like me to go?');
   }
 
   if (action === 'ask') {
@@ -256,7 +335,7 @@ export function validateDecision(
   // tap | type | submit need a real snapshot element.
   const targetId = typeof parsed.targetId === 'string' ? parsed.targetId : '';
   const element = byId.get(targetId);
-  if (!element) return { ...SAFE_DONE };
+  if (!element) return reject('element-missing', 'Which one would you like me to use?');
 
   if (element.kind.trim().toLowerCase() === 'sensitive') {
     return {
@@ -267,50 +346,56 @@ export function validateDecision(
   }
 
   if (action === 'type') {
-    if (!element.hasSetText) return { ...SAFE_DONE };
+    if (!element.hasSetText)
+      return reject('type-no-settext', 'Which one would you like me to use?');
     const text = typeof parsed.text === 'string' ? parsed.text : '';
-    if (!text.trim()) return { ...SAFE_DONE };
+    if (!text.trim()) return reject('type-empty', 'What would you like me to write?');
     return { action: 'type', targetId, text: text.slice(0, 1000), ...(say ? { say } : {}) };
   }
   if (action === 'submit') {
-    if (!element.hasSubmit) return { ...SAFE_DONE };
+    if (!element.hasSubmit)
+      return reject('submit-no-submit', 'Which one would you like me to use?');
     return { action: 'submit', targetId, ...(say ? { say } : {}) };
   }
   // tap
-  if (!element.hasActivate) return { ...SAFE_DONE };
+  if (!element.hasActivate) return reject('tap-no-activate', 'Which one would you like me to use?');
   return { action: 'tap', targetId, ...(say ? { say } : {}) };
 }
 
-function validateInput(input: ScreenStepInput): {
+function validateInput(
+  input: ScreenStepInput,
+  onReject?: (reason: string) => void,
+): {
   task: string;
   snapshot: { route: string; elements: ScreenElementInput[] };
   history: ScreenHistoryEntry[];
   imageBase64?: string;
 } {
-  const bad = (): never => {
+  const bad = (reason: string): never => {
+    onReject?.(reason);
     throw new BadRequestException('SCREEN_STEP_INVALID_INPUT');
   };
-  if (!input || typeof input !== 'object') bad();
+  if (!input || typeof input !== 'object') bad('no-input');
   const task = typeof input.task === 'string' ? input.task.trim() : '';
-  if (!task || task.length > 500) bad();
+  if (!task || task.length > 500) bad('task');
   const snapshot = input.snapshot as { route?: unknown; elements?: unknown } | undefined;
-  if (!snapshot || typeof snapshot !== 'object') bad();
+  if (!snapshot || typeof snapshot !== 'object') bad('snapshot');
   const route =
     typeof snapshot!.route === 'string' &&
     snapshot!.route.length >= 1 &&
     snapshot!.route.length <= 128
       ? snapshot!.route
-      : bad();
+      : bad('route');
   if (
     input.locale !== undefined &&
     input.locale !== 'en' &&
     input.locale !== 'hi' &&
     input.locale !== 'te'
   )
-    bad();
-  if (!Array.isArray(snapshot!.elements) || snapshot!.elements.length > 80) bad();
+    bad('locale');
+  if (!Array.isArray(snapshot!.elements) || snapshot!.elements.length > 80) bad('elements-count');
   const elements = (snapshot!.elements as unknown[]).map((raw) => {
-    if (!raw || typeof raw !== 'object') bad();
+    if (!raw || typeof raw !== 'object') bad('element');
     const el = raw as Record<string, unknown>;
     const rect = el.rect as Record<string, unknown> | undefined;
     if (
@@ -331,7 +416,7 @@ function validateInput(input: ScreenStepInput): {
       (rect.width as number) < 0 ||
       (rect.height as number) < 0
     ) {
-      bad();
+      bad('element-fields');
     }
     return {
       id: el.id as string,
@@ -351,17 +436,17 @@ function validateInput(input: ScreenStepInput): {
   });
   const seenIds = new Set<string>();
   for (const element of elements) {
-    if (seenIds.has(element.id)) bad();
+    if (seenIds.has(element.id)) bad('duplicate-id');
     seenIds.add(element.id);
   }
-  if (input.history !== undefined && !Array.isArray(input.history)) bad();
+  if (input.history !== undefined && !Array.isArray(input.history)) bad('history');
   const rawHistory = Array.isArray(input.history) ? input.history : [];
-  if (rawHistory.length > 20) bad();
+  if (rawHistory.length > 20) bad('history-length');
   const history = rawHistory.map((raw) => {
-    if (!raw || typeof raw !== 'object') bad();
+    if (!raw || typeof raw !== 'object') bad('history-entry');
     const entry = raw as unknown as Record<string, unknown>;
     const str = (v: unknown, max: number): string | undefined => {
-      if (typeof v === 'string' && v.length > max) bad();
+      if (typeof v === 'string' && v.length > max) bad('history-field');
       return typeof v === 'string' ? v : undefined;
     };
     return {
@@ -382,7 +467,7 @@ function validateInput(input: ScreenStepInput): {
       img.length % 4 !== 0 ||
       !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(img)
     ) {
-      bad();
+      bad('image');
     }
     imageBase64 = img;
   }

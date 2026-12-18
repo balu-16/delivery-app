@@ -68,9 +68,10 @@ describe('validateDecision', () => {
     });
   });
 
-  test('unknown targetId degrades to done-safe, never a guessed tap', () => {
+  test('unknown targetId degrades to a clarification ask, never a guessed tap', () => {
     const decision = validateDecision({ action: 'tap', targetId: 'product:nope' }, elements);
-    expect(decision.action).toBe('done');
+    expect(decision.action).toBe('ask');
+    expect(decision.say).toBe('Which one would you like me to use?');
   });
 
   test('tapping a sensitive element converts to ask (human taps it)', () => {
@@ -87,10 +88,10 @@ describe('validateDecision', () => {
     ).toBe('type');
     expect(
       validateDecision({ action: 'type', targetId: 'catalog.search', text: '  ' }, elements).action,
-    ).toBe('done');
+    ).toBe('ask');
     expect(
       validateDecision({ action: 'type', targetId: 'tab.products', text: 'x' }, elements).action,
-    ).toBe('done');
+    ).toBe('ask');
   });
 
   test('navigate routes are allow-listed (static + snapshot orders only)', () => {
@@ -102,23 +103,23 @@ describe('validateDecision', () => {
     ).toBe('navigate');
     expect(
       validateDecision({ action: 'navigate', route: '/orders/unknown-9' }, elements).action,
-    ).toBe('done');
+    ).toBe('ask');
     expect(
       validateDecision({ action: 'navigate', route: 'https://evil.example' }, elements).action,
-    ).toBe('done');
+    ).toBe('ask');
     // Visible-flow rule: no jump-cutting straight to support/addresses.
     expect(validateDecision({ action: 'navigate', route: '/support' }, elements).action).toBe(
-      'done',
+      'ask',
     );
     expect(validateDecision({ action: 'navigate', route: '/addresses' }, elements).action).toBe(
-      'done',
+      'ask',
     );
   });
 
-  test('null / malformed decisions degrade to done-safe', () => {
+  test('null decisions degrade to done-safe; unknown actions ask for clarification', () => {
     expect(validateDecision(null, elements).action).toBe('done');
-    expect(validateDecision({ action: 'explode' }, elements).action).toBe('done');
-    expect(validateDecision({}, elements).action).toBe('done');
+    expect(validateDecision({ action: 'explode' }, elements).action).toBe('ask');
+    expect(validateDecision({}, elements).action).toBe('ask');
   });
 
   test('sensitive guard is case/whitespace-insensitive and wins over a plain duplicate', () => {
@@ -172,6 +173,24 @@ describe('ScreenStepService.decide', () => {
     };
     const decision = await new ScreenStepService(stubConfig, { model: failing }).decide(input);
     expect(decision.action).toBe('done');
+  });
+
+  test('image attempt failure retries primary snapshot-only (no image to fallback)', async () => {
+    const seenContents: unknown[] = [];
+    const flakyVision = {
+      invoke: async (messages: { content: unknown }[]) => {
+        seenContents.push(messages[1]!.content);
+        if (Array.isArray(messages[1]!.content)) throw new Error('vision upstream down');
+        return { content: '{"action":"tap","targetId":"tab.products"}' };
+      },
+    };
+    const svc = new ScreenStepService(stubConfig, { model: flakyVision });
+    const jpeg = Buffer.alloc(300, 7).toString('base64');
+    const decision = await svc.decide({ ...input, imageBase64: jpeg });
+    expect(decision.action).toBe('tap');
+    expect(seenContents).toHaveLength(2);
+    expect(Array.isArray(seenContents[0])).toBe(true);
+    expect(typeof seenContents[1]).toBe('string');
   });
 
   test('malformed snapshot input is rejected with BadRequest before any model call', async () => {

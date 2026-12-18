@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { AppState, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View, type GestureResponderEvent, type PressableInstance } from 'react-native';
-import { router, type Href } from 'expo-router';
+import { router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CardListSkeleton, ProductGridSkeleton } from '@/components/animations/Skeleton';
 import { PressableScale } from '@/components/animations/PressableScale';
@@ -132,6 +132,11 @@ function SheetVariantChip({ variantId, text, chooseLabel, active, disabled, onCh
 }
 
 export function Catalog({ home = false }: { home?: boolean }) {
+  const pathname = usePathname();
+  // Only the ACTIVE screen's instance registers agent targets/tiles, so
+  // Home products are tappable on Home and Products tiles on Products —
+  // the retained pager sibling never overwrites the visible instance.
+  const screenActive = !pathname ? true : home ? (pathname === '/' || pathname === '/home') : pathname.startsWith('/products');
   const insets = useSafeAreaInsets();
   const profile = useCustomer(s => s.profile);
   const addresses = useCustomer(s => s.addresses);
@@ -279,7 +284,7 @@ export function Catalog({ home = false }: { home?: boolean }) {
   const headerBellRef = useRef<ComponentRef<typeof Pressable>>(null);
   const headerProfileRef = useRef<ComponentRef<typeof Pressable>>(null);
   const headerLocationRef = useRef<ComponentRef<typeof PressableScale>>(null);
-  useAgentTarget(home ? '' : 'catalog.search', {
+  useAgentTarget(screenActive && !home ? 'catalog.search' : '', {
     measure: () => measureNode(searchInputRef.current),
     focus: () => searchInputRef.current?.focus(),
     setText: (value) => { setQuery(value); if (!value) { showAll(); setPreviewSearch(''); } },
@@ -288,15 +293,15 @@ export function Catalog({ home = false }: { home?: boolean }) {
   });
   const showMoreRef = useRef<ComponentRef<typeof View>>(null);
   const loadMoreRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget(home ? '' : 'catalog.show-more', { measure: () => measureNode(showMoreRef.current), activate: () => { if (!expanded && groups.length > INITIAL_GROUPS) setExpanded(true); }, meta: { label: 'Show more products button', kind: 'button' } });
-  useAgentTarget(home ? '' : 'catalog.load-more', { measure: () => measureNode(loadMoreRef.current), activate: () => { if (searching) return; if (selectedAddress && currentResults?.nextCursor) void browse(currentResults.kind, currentResults.key, currentResults.nextCursor ?? undefined); else if (!currentResults && cursor) void loadCatalog(cursor); }, meta: { label: 'Load more products button', kind: 'button' } });
-  useAgentTarget(home ? 'home.offers' : '', { measure: () => measureNode(offersRef.current), activate: () => { const href = offerItem?.state === 'VISIBLE' ? (mapDestination(offerItem.destination) ?? '/cart' as Href) : '/cart' as Href; router.push(href); }, meta: { label: 'Offers for your cart banner', kind: 'button' } });
+  useAgentTarget(screenActive && !home ? 'catalog.show-more' : '', { measure: () => measureNode(showMoreRef.current), activate: () => { if (!expanded && groups.length > INITIAL_GROUPS) setExpanded(true); }, meta: { label: 'Show more products button', kind: 'button' } });
+  useAgentTarget(screenActive && !home ? 'catalog.load-more' : '', { measure: () => measureNode(loadMoreRef.current), activate: () => { if (searching) return; if (selectedAddress && currentResults?.nextCursor) void browse(currentResults.kind, currentResults.key, currentResults.nextCursor ?? undefined); else if (!currentResults && cursor) void loadCatalog(cursor); }, meta: { label: 'Load more products button', kind: 'button' } });
+  useAgentTarget(home && screenActive ? 'home.offers' : '', { measure: () => measureNode(offersRef.current), activate: () => { const href = offerItem?.state === 'VISIBLE' ? (mapDestination(offerItem.destination) ?? '/cart' as Href) : '/cart' as Href; router.push(href); }, meta: { label: 'Offers for your cart banner', kind: 'button' } });
   useAgentTarget(selected ? 'sheet.add' : '', { measure: () => measureNode(sheetAddRef.current), activate: () => { if (!selected || ('availability' in selected && selected.availability === 'OUT_OF_STOCK') || pendingPlacement) return; void useCustomer.getState().updateCart(selected.variantId, 1, selected); setSelection(null); }, meta: { label: 'Add to cart button', kind: 'button' } });
   useAgentTarget(selected ? 'sheet.details' : '', { measure: () => measureNode(sheetDetailsRef.current), activate: () => { if (!selected) return; const prodId = selected.productId; const varId = selected.variantId; setSelection(null); router.push({ pathname: '/product/[id]', params: { id: prodId, variantId: varId } }); }, meta: { label: 'View product details button', kind: 'button' } });
-  useAgentTarget(home ? 'header.chat' : '', { measure: () => measureNode(headerChatRef.current), activate: () => router.push('/agent' as Href), meta: { label: 'Chat with Milo button', kind: 'button' } });
-  useAgentTarget(home ? '' : 'header.notifications', { measure: () => measureNode(headerBellRef.current), activate: () => { void loadNotifications(); router.push('/notifications'); }, meta: { label: 'Notifications button', kind: 'button' } });
-  useAgentTarget(home ? '' : 'header.profile', { measure: () => measureNode(headerProfileRef.current), activate: () => router.push('/profile'), meta: { label: 'Profile button', kind: 'button' } });
-  useAgentTarget(home ? '' : 'header.location', { measure: () => measureNode(headerLocationRef.current), activate: () => setAddressOpen(true), meta: { label: 'Delivery address selector', kind: 'button' } });
+  useAgentTarget(screenActive ? 'header.chat' : '', { measure: () => measureNode(headerChatRef.current), activate: () => router.push('/agent' as Href), meta: { label: 'Chat with Milo button', kind: 'button' } });
+  useAgentTarget(screenActive ? 'header.notifications' : '', { measure: () => measureNode(headerBellRef.current), activate: () => { void loadNotifications(); router.push('/notifications'); }, meta: { label: 'Notifications button', kind: 'button' } });
+  useAgentTarget(screenActive ? 'header.profile' : '', { measure: () => measureNode(headerProfileRef.current), activate: () => router.push('/profile'), meta: { label: 'Profile button', kind: 'button' } });
+  useAgentTarget(screenActive ? 'header.location' : '', { measure: () => measureNode(headerLocationRef.current), activate: () => setAddressOpen(true), meta: { label: 'Delivery address selector', kind: 'button' } });
   // Pull-to-refresh revalidates the current view only: the active browse filter
   // with a forced network read, the addressed catalogue, or the preview.
   // Existing content stays visible and duplicate pulls share one refresh.
@@ -359,7 +364,7 @@ export function Catalog({ home = false }: { home?: boolean }) {
     }
     return { ...base, variants: [...byVariant.values()] };
   }, [selected, groups, preview]);
-  const renderTile = useCallback(({ item: group }: { item: ProductGroup }) => <ProductTile item={group.representative} select={selectProduct} variantCount={group.variants.length} baseName={group.baseName} groupProductIds={group.variants.map(v => v.productId)} agentVariantIds={group.variants.map(v => v.variantId)} agentVariantItems={group.variants} agentActive={!home} />, [selectProduct, home]);
+  const renderTile = useCallback(({ item: group }: { item: ProductGroup }) => <ProductTile item={group.representative} select={selectProduct} variantCount={group.variants.length} baseName={group.baseName} groupProductIds={group.variants.map(v => v.productId)} agentVariantIds={group.variants.map(v => v.variantId)} agentVariantItems={group.variants} agentActive={screenActive} />, [selectProduct, home, screenActive]);
   const gridLoading = freshBrowsePending || (shown.length === 0 && (catalogPending || (usePreview && previewLoading)));
   const gridFailed = !gridLoading && shown.length === 0 && catalogFailed;
   return <Screen><FlatList style={{flex:1}} data={visibleGroups} keyExtractor={(group: ProductGroup) => group.productId} numColumns={2} columnWrapperStyle={styles.row} renderItem={renderTile}

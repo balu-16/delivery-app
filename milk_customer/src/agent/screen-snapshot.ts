@@ -81,7 +81,14 @@ export async function buildScreenSnapshot(route: string): Promise<ScreenSnapshot
   );
   const elements = measured
     .filter((el): el is ScreenSnapshotElement => el !== null)
-    .sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x)
+    // Interactive elements first (tabs, search, fields, buttons), then
+    // visual order — the 80-element cap must never truncate away the
+    // controls a task needs in favour of lower-priority cards.
+    .sort((a, b) => {
+      const ai = a.hasActivate || a.hasSetText || a.hasSubmit ? 0 : 1;
+      const bi = b.hasActivate || b.hasSetText || b.hasSubmit ? 0 : 1;
+      return ai - bi || a.rect.y - b.rect.y || a.rect.x - b.rect.x;
+    })
     .slice(0, MAX_ELEMENTS);
   return { route, elements };
 }

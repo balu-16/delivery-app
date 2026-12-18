@@ -42,7 +42,7 @@ jest.mock('../components/connected/PushNotifications', () => ({PushSettings: () 
 jest.mock('../components/connected/useProductPhoto', () => ({useProductPhoto: () => ({source:null,illustrative:false,onError:jest.fn()})}));
 jest.mock('expo-image', () => ({ Image: () => null }));
 jest.mock('expo-linear-gradient', () => { const React = require('react'); const {View} = require('react-native'); return {LinearGradient: ({children}: {children:React.ReactNode}) => React.createElement(View,null,children)}; });
-jest.mock('expo-router', () => ({ router: {push:jest.fn()} }));
+jest.mock('expo-router', () => ({ router: {push:jest.fn()}, usePathname: () => '/home' }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top:0, bottom:0 }) }));
 
 function item(slot: AppContentItem['slot'], state: AppContentItem['state'], title: string): AppContentItem {

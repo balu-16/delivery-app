@@ -103,12 +103,17 @@ export function VoiceOverlay() {
       else controller.interrupt();
     };
     void (async () => {
-      // Continue a recent asked/failed/paused task with this utterance;
-      // stale context (>2 min) is discarded so unrelated commands stay fresh.
+      // Continue a recent asked/paused task with this utterance; stale
+      // context (>2 min) is discarded. Failed-task context is one-shot
+      // and yields to a fresh command (leading command verb) — one
+      // failure must never poison every later request.
       const prior = screenContextRef.current;
       const fresh = Boolean(prior && prior.at && Date.now() - prior.at <= 120000);
-      let task = fresh ? `${prior!.task} — user answered: ${text}` : text;
-      let initialHistory: ScreenHistoryEntry[] = fresh ? prior!.history : [];
+      const looksFreshCommand = /^(add|buy|order|show|track|open|raise|place|check|get|remove|change|set)\b/i.test(text.trim());
+      const usePrior = fresh && !(prior!.fromFailed && looksFreshCommand);
+      const priorFromFailed = usePrior && Boolean(prior!.fromFailed);
+      let task = usePrior ? `${prior!.task} — user answered: ${text}` : text;
+      let initialHistory: ScreenHistoryEntry[] = usePrior ? prior!.history : [];
       screenContextRef.current = null;
       let abort = new AbortController();
       abortRef.current = abort;
@@ -142,11 +147,15 @@ export function VoiceOverlay() {
             settleController('interrupt');
             return;
           }
-          if (result.status === 'asked' || result.status === 'failed' || result.status === 'awaiting-user') {
-            // Keep the thread: a follow-up utterance (the user finishing
-            // their sentence, answering a question, retrying) continues
-            // THIS task with its history instead of starting over.
+          if (result.status === 'asked' || result.status === 'awaiting-user') {
+            // Keep the thread: the agent asked (or waits for the user's
+            // own tap) — the next utterance is its answer.
             screenContextRef.current = { task, history: result.history, at: Date.now() };
+          } else if (result.status === 'failed' && !priorFromFailed) {
+            // One-shot rescue chance for a fragmented task ("could you
+            // please add" → "Apple to cart"); a second failure clears
+            // context permanently instead of poisoning later requests.
+            screenContextRef.current = { task, history: result.history, at: Date.now(), fromFailed: true };
           } else {
             screenContextRef.current = null;
           }

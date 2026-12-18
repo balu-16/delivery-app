@@ -57,6 +57,11 @@ export interface ScreenContext {
   history: ScreenHistoryEntry[];
   /** Epoch ms when stored — continuation only applies within ~2 minutes. */
   at?: number;
+  /** Stored because the task FAILED (not because the agent asked a
+   *  question). One-shot: a continuation may rescue it once; a fresh
+   *  command bypasses it, and a second failure clears it for good —
+   *  failed context must never poison every later request. */
+  fromFailed?: boolean;
 }
 
 const ACTIONS = new Set<string>(['tap', 'type', 'submit', 'navigate', 'scroll', 'ask', 'done']);
