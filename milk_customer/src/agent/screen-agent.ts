@@ -1,5 +1,5 @@
 import { useAgentUiStore } from '@/store/agentUiStore';
-import type { UiStep } from '@/src/agent/ui-runner';
+import type { UiRect, UiStep } from '@/src/agent/ui-runner';
 import { buildScreenSnapshot, type ScreenSnapshot, type ScreenSnapshotElement } from './screen-snapshot';
 
 /**
@@ -55,11 +55,13 @@ export interface ScreenAgentResult {
 export interface ScreenContext {
   task: string;
   history: ScreenHistoryEntry[];
+  /** Epoch ms when stored — continuation only applies within ~2 minutes. */
+  at?: number;
 }
 
 const ACTIONS = new Set<string>(['tap', 'type', 'submit', 'navigate', 'scroll', 'ask', 'done']);
 
-const STATIC_ROUTES = new Set(['/home', '/products', '/cart', '/my-dairy', '/profile', '/support', '/addresses', '/agent']);
+const STATIC_ROUTES = new Set(['/home', '/products', '/cart', '/my-dairy', '/profile', '/agent']);
 
 function isAllowedRoute(route: string, snapshot: ScreenSnapshot): boolean {
   const clean = route.split('?')[0];
@@ -144,10 +146,24 @@ export async function runScreenAgent(opts: {
     if (opts.signal.aborted) return { status: 'cancelled', history };
     opts.signal.addEventListener('abort', stopOnAbort, { once: true });
   }
+  // Persistent working UI: AgentActionOverlay (dot, edge glow, pill,
+  // double-tap catcher) renders only while `running` is true, but each
+  // plan ends (running=false) while the model thinks for seconds. Keep
+  // running=true + last narration + parked cursor across the whole loop
+  // so the user always sees Milo working — and can always stop it.
+  const persist = (say?: string, rect?: UiRect) => {
+    useAgentUiStore.setState((prev) => ({
+      running: true,
+      narration: say ?? (prev.narration || 'Milo is working — please wait…'),
+      cursor: rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : prev.cursor,
+    }));
+  };
   try {
-    return await runScreenLoop(opts, history, maxSteps, runPlan);
+    persist('Looking at your screen…');
+    return await runScreenLoop(opts, history, maxSteps, runPlan, persist);
   } finally {
     opts.signal?.removeEventListener('abort', stopOnAbort);
+    useAgentUiStore.setState({ running: false, narration: '', cursor: null, highlight: null });
   }
 }
 
@@ -163,22 +179,37 @@ async function runScreenLoop(
   history: ScreenHistoryEntry[],
   maxSteps: number,
   runPlan: (steps: UiStep[]) => Promise<{ status: string }>,
+  persist: (say?: string, rect?: UiRect) => void,
 ): Promise<ScreenAgentResult> {
+  // User stop (double-tap / cow / Stop button) during a model wait sets
+  // running=false with no plan active — detect it so persist() at the
+  // next iteration cannot resurrect a stopped loop.
+  let expectRunning = true;
+  const userStopped = () => expectRunning && !useAgentUiStore.getState().running;
+  const keepWorking = (say?: string, rect?: UiRect) => {
+    expectRunning = true;
+    persist(say, rect);
+  };
+  keepWorking();
   const opening = await runPlan([{ kind: 'narrate', text: 'Looking at your screen…' }]);
   if (opening.status === 'cancelled' || opts.signal?.aborted) {
     return { status: 'cancelled', history };
   }
+  // The opening plan's completion set running=false (normal) — re-assert
+  // working state so the stop detector only fires on a REAL user stop.
+  keepWorking('Looking at your screen…');
 
   for (let step = 0; step < maxSteps; step += 1) {
-    if (opts.signal?.aborted) return { status: 'cancelled', history };
+    if (opts.signal?.aborted || userStopped()) return { status: 'cancelled', history };
+    keepWorking();
     const snapshot = await buildScreenSnapshot(opts.getRoute());
-    if (opts.signal?.aborted) return { status: 'cancelled', history };
+    if (opts.signal?.aborted || userStopped()) return { status: 'cancelled', history };
     // Phase 2: attach a screenshot for visual verification when capture
     // is available. Any capture failure degrades to snapshot-only.
     const imageBase64 = opts.captureImage
       ? (await opts.captureImage().catch(() => null)) ?? undefined
       : undefined;
-    if (opts.signal?.aborted) return { status: 'cancelled', history };
+    if (opts.signal?.aborted || userStopped()) return { status: 'cancelled', history };
     let decision: ScreenDecision;
     try {
       decision = await opts.stepApi({
@@ -190,10 +221,10 @@ async function runScreenLoop(
         signal: opts.signal,
       });
     } catch {
-      if (opts.signal?.aborted) return { status: 'cancelled', history };
+      if (opts.signal?.aborted || userStopped()) return { status: 'cancelled', history };
       return { status: 'failed', say: 'I could not reach the assistant. Please try again.', history };
     }
-    if (opts.signal?.aborted) return { status: 'cancelled', history };
+    if (opts.signal?.aborted || userStopped()) return { status: 'cancelled', history };
     if (!decision || !ACTIONS.has(decision.action)) {
       history.push({ action: String(decision?.action ?? 'invalid'), result: 'invalid-decision' });
       return { status: 'failed', say: 'I could not continue that safely. Please try again in chat.', history };
@@ -235,6 +266,7 @@ async function runScreenLoop(
       ]);
       history.push({ action: 'navigate', route, result: report.status === 'completed' ? 'ok' : report.status });
       if (report.status === 'cancelled' || opts.signal?.aborted) return { status: 'cancelled', history };
+      keepWorking(decision.say);
       continue;
     }
 
@@ -248,6 +280,7 @@ async function runScreenLoop(
       ]);
       history.push({ action: 'scroll', result: report.status === 'cancelled' ? 'cancelled' : 'unsupported' });
       if (report.status === 'cancelled' || opts.signal?.aborted) return { status: 'cancelled', history };
+      keepWorking(decision.say);
       continue;
     }
 
@@ -267,7 +300,11 @@ async function runScreenLoop(
       const report = await runPlan([{ kind: 'narrate', text: say }]);
       history.push({ action: 'done', result: 'ok' });
       if (report.status === 'cancelled' || opts.signal?.aborted) return { status: 'cancelled', history };
-      return { status: 'done', say, history };
+      // Server done-safe replies ("could not continue safely…") are
+      // failures wearing a done costume — surface them as failed so the
+      // caller keeps the task context for the user's follow-up utterance.
+      const safeFail = /could not (continue that safely|reach the assistant|finish that)/i.test(say);
+      return { status: safeFail ? 'failed' : 'done', say, history };
     }
 
     // tap | type | submit — element must exist in the fresh snapshot.
@@ -287,6 +324,7 @@ async function runScreenLoop(
       result: report.status === 'completed' ? 'ok' : report.status,
     });
     if (report.status === 'cancelled' || opts.signal?.aborted) return { status: 'cancelled', history };
+    keepWorking(decision.say, element.rect);
     // Failed steps loop back: the model sees the failure in history and
     // the next snapshot, and can choose differently (bounded by maxSteps).
   }

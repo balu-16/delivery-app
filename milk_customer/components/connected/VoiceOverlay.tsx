@@ -62,6 +62,7 @@ export function VoiceOverlay() {
   const runGenerationRef = useRef(0);
   const screenBusyRef = useRef(false);
   const screenContextRef = useRef<ScreenContext | null>(null);
+  const pendingUtteranceRef = useRef('');
   const controllerLangRef = useRef<string | null>(null);
   const localeRef = useRef(locale);
   const stringsRef = useRef(t);
@@ -80,15 +81,17 @@ export function VoiceOverlay() {
   const onAgentPath = pathname === '/agent' || pathname.startsWith('/agent/');
 
   const startOrContinueScreenTask = (text: string) => {
-    if (screenBusyRef.current) return;
+    if (screenBusyRef.current) {
+      // Speech while a task runs (e.g. the user paused mid-sentence and
+      // kept talking): queue it into the continuation instead of dropping.
+      pendingUtteranceRef.current = pendingUtteranceRef.current
+        ? `${pendingUtteranceRef.current} ${text}`
+        : text;
+      return;
+    }
     screenBusyRef.current = true;
     const myGeneration = ++runGenerationRef.current;
-    abortRef.current?.abort();
-    const abort = new AbortController();
-    abortRef.current = abort;
-    const prior = screenContextRef.current;
-    const task = prior ? `${prior.task} — user answered: ${text}` : text;
-    const initialHistory: ScreenHistoryEntry[] = prior?.history ?? [];
+    pendingUtteranceRef.current = '';
     // Settle the voice controller after a loop: if backgrounding stopped
     // it meanwhile (no longer active), restart standby explicitly —
     // interrupt()/handleAgentTurnComplete() no-op on a stopped controller.
@@ -100,48 +103,62 @@ export function VoiceOverlay() {
       else controller.interrupt();
     };
     void (async () => {
+      // Continue a recent asked/failed/paused task with this utterance;
+      // stale context (>2 min) is discarded so unrelated commands stay fresh.
+      const prior = screenContextRef.current;
+      const fresh = Boolean(prior && prior.at && Date.now() - prior.at <= 120000);
+      let task = fresh ? `${prior!.task} — user answered: ${text}` : text;
+      let initialHistory: ScreenHistoryEntry[] = fresh ? prior!.history : [];
+      screenContextRef.current = null;
+      let abort = new AbortController();
+      abortRef.current = abort;
       try {
-        const result = await runScreenAgent({
-          task,
-          locale: localeRef.current,
-          getRoute: () => pathnameRef.current,
-          captureImage: () => captureScreenJpegBase64(),
-          signal: abort.signal,
-          initialHistory,
-          stepApi: async (req) => {
-            const decision = await agentClient.screenStep({
-              task: req.task,
-              locale: req.locale as AgentLocale,
-              snapshot: req.snapshot,
-              history: req.history,
-              imageBase64: req.imageBase64,
-            }, req.signal);
-            return decision as never;
-          },
-        });
-        // A stale loop (stopped + superseded by a successor task) must
-        // never touch context, notice, store, or controller.
-        if (myGeneration !== runGenerationRef.current) return;
-        if (abort.signal.aborted || result.status === 'cancelled') {
-          screenContextRef.current = null;
-          useAgentUiStore.getState().stop();
-          settleController('interrupt');
-          return;
-        }
-        if (result.status === 'asked') {
-          screenContextRef.current = { task, history: result.history };
+        for (;;) {
+          const result = await runScreenAgent({
+            task,
+            locale: localeRef.current,
+            getRoute: () => pathnameRef.current,
+            captureImage: () => captureScreenJpegBase64(),
+            signal: abort.signal,
+            initialHistory,
+            stepApi: async (req) => {
+              const decision = await agentClient.screenStep({
+                task: req.task,
+                locale: req.locale as AgentLocale,
+                snapshot: req.snapshot,
+                history: req.history,
+                imageBase64: req.imageBase64,
+              }, req.signal);
+              return decision as never;
+            },
+          });
+          // A stale loop (stopped + superseded by a successor task) must
+          // never touch context, notice, store, or controller.
+          if (myGeneration !== runGenerationRef.current) return;
+          if (abort.signal.aborted || result.status === 'cancelled') {
+            screenContextRef.current = null;
+            pendingUtteranceRef.current = '';
+            useAgentUiStore.getState().stop();
+            settleController('interrupt');
+            return;
+          }
+          if (result.status === 'asked' || result.status === 'failed' || result.status === 'awaiting-user') {
+            // Keep the thread: a follow-up utterance (the user finishing
+            // their sentence, answering a question, retrying) continues
+            // THIS task with its history instead of starting over.
+            screenContextRef.current = { task, history: result.history, at: Date.now() };
+          } else {
+            screenContextRef.current = null;
+          }
           if (result.say) setNotice(result.say);
-          settleController('complete');
-          return;
-        }
-        screenContextRef.current = null;
-        if (result.say) setNotice(result.say);
-        if (result.status === 'done') {
-          settleController('complete');
-        } else {
-          // awaiting-user (human taps the sensitive button) or failed:
-          // return to listening so the next spoken command starts fresh.
-          settleController('interrupt');
+          settleController(result.status === 'done' || result.status === 'asked' ? 'complete' : 'interrupt');
+          const pending = pendingUtteranceRef.current;
+          pendingUtteranceRef.current = '';
+          if (!pending) return;
+          task = `${task} — user then said: ${pending}`;
+          initialHistory = result.history;
+          abort = new AbortController();
+          abortRef.current = abort;
         }
       } catch {
         if (myGeneration !== runGenerationRef.current) return;
@@ -355,7 +372,7 @@ export function VoiceOverlay() {
 
   if (onAgentPath) return null;
   const conversationActive = voiceState !== 'idle' && voiceState !== 'standby';
-  const showInterimPill = conversationActive && !agentRunning && !screenBusyRef.current;
+  const showInterimPill = conversationActive && !agentRunning && !screenBusyRef.current && !notice;
   return (
     <View pointerEvents="box-none" style={styles.root}>
       {/* No floating orb over tab screens — live state is the ring around

@@ -106,6 +106,13 @@ describe('validateDecision', () => {
     expect(
       validateDecision({ action: 'navigate', route: 'https://evil.example' }, elements).action,
     ).toBe('done');
+    // Visible-flow rule: no jump-cutting straight to support/addresses.
+    expect(validateDecision({ action: 'navigate', route: '/support' }, elements).action).toBe(
+      'done',
+    );
+    expect(validateDecision({ action: 'navigate', route: '/addresses' }, elements).action).toBe(
+      'done',
+    );
   });
 
   test('null / malformed decisions degrade to done-safe', () => {

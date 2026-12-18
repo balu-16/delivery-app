@@ -86,12 +86,12 @@ function isDiscounted(item: DisplayItem): boolean {
 function Price({ item }: { item: DisplayItem }) {
   return <View><View style={styles.prices}><AppText style={styles.price}>{formatPaise(item.sellingPaise)}</AppText>{isDiscounted(item) && <AppText style={styles.mrp}>{formatPaise(item.mrpPaise)}</AppText>}</View>{isDiscounted(item) && item.discountPercent > 0 && <AppText style={styles.discount}>{item.discountPercent}% off</AppText>}</View>;
 }
-const ProductTile = memo(function ProductTile({ item, select, variantCount = 1, baseName, groupProductIds, agentVariantIds, agentActive }: { item: DisplayItem; select: (item: DisplayItem) => void; variantCount?: number; baseName?: string; groupProductIds?: string[]; agentVariantIds?: string[]; agentActive?: boolean }) {
+const ProductTile = memo(function ProductTile({ item, select, variantCount = 1, baseName, groupProductIds, agentVariantIds, agentVariantItems, agentActive }: { item: DisplayItem; select: (item: DisplayItem) => void; variantCount?: number; baseName?: string; groupProductIds?: string[]; agentVariantIds?: string[]; agentVariantItems?: DisplayItem[]; agentActive?: boolean }) {
   const ref = useRef<PressableInstance>(null);
   const tileRef = useRef<ComponentRef<typeof View>>(null);
   const tileAgentIds = agentActive ? [...new Set([item.variantId, ...(agentVariantIds ?? [])])] : [];
-  useAgentTargets(tileAgentIds.map(id => `product:${id}`), { measure: () => measureNode(tileRef.current), meta: { label: item.name, kind: 'product' } });
-  useAgentTargets(tileAgentIds.map(id => `product:${id}.add`), { measure: () => measureNode(ref.current), meta: { label: `Add ${item.name} to cart`, kind: 'add-button' } });
+  useAgentTargets(tileAgentIds.map(id => `product:${id}`), { measure: () => measureNode(tileRef.current), activate: () => select(item), meta: { label: item.name, kind: 'product' } });
+  useAgentTargets(tileAgentIds.map(id => `product:${id}.add`), (id) => { const vid = id.slice('product:'.length, -'.add'.length); const targetItem = agentVariantItems?.find(v => v.variantId === vid) ?? item; return { measure: () => measureNode(ref.current), activate: () => { if (!disabled && !('availability' in targetItem && targetItem.availability === 'OUT_OF_STOCK')) void add(targetItem.variantId, 1, targetItem); }, meta: { label: `Add ${targetItem.name} to cart`, kind: 'add-button' } }; });
   const { fly } = useFlyToCart();
   const quantity = useCustomer(s => Number(s.cart?.lines.find(l => l.variantId === item.variantId)?.quantity ?? 0));
   const add = useCustomer(s => s.updateCart);
@@ -278,6 +278,7 @@ export function Catalog({ home = false }: { home?: boolean }) {
   const headerChatRef = useRef<ComponentRef<typeof Pressable>>(null);
   const headerBellRef = useRef<ComponentRef<typeof Pressable>>(null);
   const headerProfileRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const headerLocationRef = useRef<ComponentRef<typeof PressableScale>>(null);
   useAgentTarget(home ? '' : 'catalog.search', {
     measure: () => measureNode(searchInputRef.current),
     focus: () => searchInputRef.current?.focus(),
@@ -285,12 +286,17 @@ export function Catalog({ home = false }: { home?: boolean }) {
     submit: () => { if (!searching) search(); },
     meta: { label: 'Search products box', kind: 'input' },
   });
-  useAgentTarget(home ? 'home.offers' : '', { measure: () => measureNode(offersRef.current), meta: { label: 'Offers for your cart banner', kind: 'button' } });
+  const showMoreRef = useRef<ComponentRef<typeof View>>(null);
+  const loadMoreRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget(home ? '' : 'catalog.show-more', { measure: () => measureNode(showMoreRef.current), activate: () => { if (!expanded && groups.length > INITIAL_GROUPS) setExpanded(true); }, meta: { label: 'Show more products button', kind: 'button' } });
+  useAgentTarget(home ? '' : 'catalog.load-more', { measure: () => measureNode(loadMoreRef.current), activate: () => { if (searching) return; if (selectedAddress && currentResults?.nextCursor) void browse(currentResults.kind, currentResults.key, currentResults.nextCursor ?? undefined); else if (!currentResults && cursor) void loadCatalog(cursor); }, meta: { label: 'Load more products button', kind: 'button' } });
+  useAgentTarget(home ? 'home.offers' : '', { measure: () => measureNode(offersRef.current), activate: () => { const href = offerItem?.state === 'VISIBLE' ? (mapDestination(offerItem.destination) ?? '/cart' as Href) : '/cart' as Href; router.push(href); }, meta: { label: 'Offers for your cart banner', kind: 'button' } });
   useAgentTarget(selected ? 'sheet.add' : '', { measure: () => measureNode(sheetAddRef.current), activate: () => { if (!selected || ('availability' in selected && selected.availability === 'OUT_OF_STOCK') || pendingPlacement) return; void useCustomer.getState().updateCart(selected.variantId, 1, selected); setSelection(null); }, meta: { label: 'Add to cart button', kind: 'button' } });
   useAgentTarget(selected ? 'sheet.details' : '', { measure: () => measureNode(sheetDetailsRef.current), activate: () => { if (!selected) return; const prodId = selected.productId; const varId = selected.variantId; setSelection(null); router.push({ pathname: '/product/[id]', params: { id: prodId, variantId: varId } }); }, meta: { label: 'View product details button', kind: 'button' } });
   useAgentTarget(home ? 'header.chat' : '', { measure: () => measureNode(headerChatRef.current), activate: () => router.push('/agent' as Href), meta: { label: 'Chat with Milo button', kind: 'button' } });
   useAgentTarget(home ? '' : 'header.notifications', { measure: () => measureNode(headerBellRef.current), activate: () => { void loadNotifications(); router.push('/notifications'); }, meta: { label: 'Notifications button', kind: 'button' } });
   useAgentTarget(home ? '' : 'header.profile', { measure: () => measureNode(headerProfileRef.current), activate: () => router.push('/profile'), meta: { label: 'Profile button', kind: 'button' } });
+  useAgentTarget(home ? '' : 'header.location', { measure: () => measureNode(headerLocationRef.current), activate: () => setAddressOpen(true), meta: { label: 'Delivery address selector', kind: 'button' } });
   // Pull-to-refresh revalidates the current view only: the active browse filter
   // with a forced network read, the addressed catalogue, or the preview.
   // Existing content stays visible and duplicate pulls share one refresh.
@@ -353,14 +359,14 @@ export function Catalog({ home = false }: { home?: boolean }) {
     }
     return { ...base, variants: [...byVariant.values()] };
   }, [selected, groups, preview]);
-  const renderTile = useCallback(({ item: group }: { item: ProductGroup }) => <ProductTile item={group.representative} select={selectProduct} variantCount={group.variants.length} baseName={group.baseName} groupProductIds={group.variants.map(v => v.productId)} agentVariantIds={group.variants.map(v => v.variantId)} agentActive={!home} />, [selectProduct, home]);
+  const renderTile = useCallback(({ item: group }: { item: ProductGroup }) => <ProductTile item={group.representative} select={selectProduct} variantCount={group.variants.length} baseName={group.baseName} groupProductIds={group.variants.map(v => v.productId)} agentVariantIds={group.variants.map(v => v.variantId)} agentVariantItems={group.variants} agentActive={!home} />, [selectProduct, home]);
   const gridLoading = freshBrowsePending || (shown.length === 0 && (catalogPending || (usePreview && previewLoading)));
   const gridFailed = !gridLoading && shown.length === 0 && catalogFailed;
   return <Screen><FlatList style={{flex:1}} data={visibleGroups} keyExtractor={(group: ProductGroup) => group.productId} numColumns={2} columnWrapperStyle={styles.row} renderItem={renderTile}
     contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
     refreshControl={<RefreshControl refreshing={catalogRefreshing} onRefresh={() => void onCatalogRefresh()} tintColor={colors.green} />}
     ListHeaderComponent={<View style={{gap:12}}>
-    <View style={styles.header}><PressableScale onPress={() => setAddressOpen(true)} style={styles.location}><Ionicons name="location" color={colors.green} size={17} /><AppText style={styles.locationText} numberOfLines={1}>{selectedAddressValue?.line1 ?? 'Select delivery address'}</AppText><Ionicons name="chevron-down" color={colors.green} size={15} /></PressableScale><View style={shared.row}>{home && assistantEnabled && <Pressable ref={headerChatRef} onPress={() => router.push('/agent' as Href)} accessibilityRole="button" accessibilityLabel={agentStrings(profile?.locale).title} hitSlop={10}><Ionicons name="chatbubble-ellipses-outline" size={24} color={colors.brownDark} /></Pressable>}<Pressable ref={headerBellRef} onPress={() => {void loadNotifications(); router.push('/notifications');}} accessibilityRole="button" accessibilityLabel="Notifications"><Ionicons name="notifications-outline" size={24} color={colors.brownDark} /></Pressable><Pressable ref={headerProfileRef} onPress={() => router.push('/profile')} accessibilityRole="button" accessibilityLabel="Profile"><Ionicons name="person-circle-outline" size={27} color={colors.brownDark} /></Pressable></View></View>
+    <View style={styles.header}><PressableScale ref={headerLocationRef} onPress={() => setAddressOpen(true)} style={styles.location}><Ionicons name="location" color={colors.green} size={17} /><AppText style={styles.locationText} numberOfLines={1}>{selectedAddressValue?.line1 ?? 'Select delivery address'}</AppText><Ionicons name="chevron-down" color={colors.green} size={15} /></PressableScale><View style={shared.row}>{home && assistantEnabled && <Pressable ref={headerChatRef} onPress={() => router.push('/agent' as Href)} accessibilityRole="button" accessibilityLabel={agentStrings(profile?.locale).title} hitSlop={10}><Ionicons name="chatbubble-ellipses-outline" size={24} color={colors.brownDark} /></Pressable>}<Pressable ref={headerBellRef} onPress={() => {void loadNotifications(); router.push('/notifications');}} accessibilityRole="button" accessibilityLabel="Notifications"><Ionicons name="notifications-outline" size={24} color={colors.brownDark} /></Pressable><Pressable ref={headerProfileRef} onPress={() => router.push('/profile')} accessibilityRole="button" accessibilityLabel="Profile"><Ionicons name="person-circle-outline" size={27} color={colors.brownDark} /></Pressable></View></View>
     <ErrorBanner />
     {error?.includes('Price changed. Review your cart.') && <Button label="Go to cart" size="sm" variant="soft" onPress={() => router.push('/cart')} />}
     {error?.includes('Price changed. Review your cart.') && <Button label="Refresh products" size="sm" variant="soft" onPress={() => {showAll();setPreviewAttempt(value => value+1);if (selectedAddress) void loadCatalog();}} />}
@@ -385,7 +391,7 @@ export function Catalog({ home = false }: { home?: boolean }) {
       : gridFailed ? <View style={{gap:8}}><AppText style={shared.muted}>Couldn’t load products.</AppText><Button label="Try again" variant="soft" size="sm" onPress={() => {void loadCatalog();setPreviewAttempt(value => value+1);}} /></View>
       : browseFailedKind && currentResults?.kind === browseFailedKind ? <View style={{gap:8}}><AppText style={shared.muted}>{searchError || 'Couldn’t load products.'}</AppText><Button label="Try again" variant="soft" size="sm" onPress={() => void browse(currentResults.kind, currentResults.key)} /></View>
       : <AppText style={shared.muted}>{!selectedAddress && previewError ? 'Couldn’t load the product preview.' : !selectedAddress && previewSearch ? 'No matching products in the preview.' : currentResults?.kind === 'favorites' ? 'No favorites available at this address yet.' : 'No products available here right now.'}</AppText>}
-    ListFooterComponent={<View style={{gap:10}}>{!expanded && groups.length > INITIAL_GROUPS ? <Button label={`Show more (${groups.length - INITIAL_GROUPS} more)`} variant="soft" onPress={() => setExpanded(true)} /> : null}{selectedAddress && (currentResults?.nextCursor ? <Button label="Load more" variant="soft" loading={searching} onPress={() => void browse(currentResults.kind,currentResults.key,currentResults.nextCursor ?? undefined)} /> : !currentResults && cursor ? <Button label="Load more" variant="soft" onPress={() => void loadCatalog(cursor)} /> : <></>) || <></>}</View>}
+    ListFooterComponent={<View style={{gap:10}}>{!expanded && groups.length > INITIAL_GROUPS ? <View ref={showMoreRef}><Button label={`Show more (${groups.length - INITIAL_GROUPS} more)`} variant="soft" onPress={() => setExpanded(true)} /></View> : null}{selectedAddress && (currentResults?.nextCursor ? <View ref={loadMoreRef}><Button label="Load more" variant="soft" loading={searching} onPress={() => void browse(currentResults.kind,currentResults.key,currentResults.nextCursor ?? undefined)} /></View> : !currentResults && cursor ? <View ref={loadMoreRef}><Button label="Load more" variant="soft" onPress={() => void loadCatalog(cursor)} /></View> : <></>) || <></>}</View>}
   /><AddressPanel visible={addressOpen} onClose={() => setAddressOpen(false)} /><BottomSheet visible={!!selected} onClose={() => setSelection(null)} title={selectedGroup?.baseName ?? selected?.name} subtitle={selected ? quantityLabelOf(selected) : undefined} refreshControl={
       <RefreshControl refreshing={productRefresh.refreshing} onRefresh={() => void productRefresh.onRefresh()} tintColor={colors.green} />
     }>{selected && <View style={{gap:12}}>

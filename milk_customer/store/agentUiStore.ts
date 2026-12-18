@@ -137,10 +137,10 @@ export function useAgentTarget(id: string, target: AgentTarget): void {
 }
 
 /** Register one element under several ids (e.g. every variant of a tile). */
-export function useAgentTargets(ids: string[], target: AgentTarget): void {
+export function useAgentTargets(ids: string[], target: AgentTarget | ((id: string) => AgentTarget)): void {
   const registerTarget = useAgentUiStore((state) => state.registerTarget);
   useEffect(() => {
-    const cleanups = ids.filter(Boolean).map((id) => registerTarget(id, target));
+    const cleanups = ids.filter(Boolean).map((id) => registerTarget(id, typeof target === 'function' ? (target as (id: string) => AgentTarget)(id) : target));
     return () => { cleanups.forEach((cleanup) => cleanup()); };
   });
 }

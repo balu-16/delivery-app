@@ -20,7 +20,7 @@ import { runPermissionsOnboarding } from '@/src/permissions/onboarding';
 import { VoiceOverlay } from '@/components/connected/VoiceOverlay';
 import { AgentActionOverlay } from '@/components/connected/AgentActionOverlay';
 import { setScreenCapture } from '@/src/agent/screen-capture';
-import { captureRef } from 'react-native-view-shot';
+import { captureRef, captureScreen } from 'react-native-view-shot';
 import { indianPhoneE164, indianPhoneInput } from '@/src/utils/indian-phone';
 
 type Stage = 'login' | 'signup' | 'verify' | 'forgot' | 'reset' | 'newPassword';
@@ -75,7 +75,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
       setScreenCapture(null);
       return undefined;
     }
-    setScreenCapture(() => captureRef(shotNodeRef.current as never, { format: 'jpg', quality: 0.6, width: 540, result: 'base64' }));
+    setScreenCapture(async () => {
+      // captureScreen photographs the whole window (including BottomSheet
+      // Modals, which captureRef(root) would miss); fall back to the root
+      // view if the platform refuses a full-screen capture.
+      try {
+        return await captureScreen({ format: 'jpg', quality: 0.6, width: 540, result: 'base64' });
+      } catch {
+        return captureRef(shotNodeRef.current as never, { format: 'jpg', quality: 0.6, width: 540, result: 'base64' });
+      }
+    });
     return () => setScreenCapture(null);
   }, [status]);
   useEffect(() => {

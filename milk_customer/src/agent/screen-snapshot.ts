@@ -27,8 +27,9 @@ export interface ScreenSnapshot {
 }
 
 const MAX_ELEMENTS = 80;
-/** The centre cow is the stop control — never offered as a target. */
-const EXCLUDED_IDS = new Set(['tab.milo']);
+/** The centre cow is the stop control and the chat button exits the
+ *  agent context entirely — never offered as targets. */
+const EXCLUDED_IDS = new Set(['tab.milo', 'header.chat']);
 
 function inferKind(id: string, target: AgentTarget): string {
   // Sensitive suffix always wins over meta — a mislabelled .save/.send

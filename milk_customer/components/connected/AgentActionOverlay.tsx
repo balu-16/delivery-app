@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { usePathname, router, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCustomer } from '@/src/store/customer';
@@ -27,6 +27,7 @@ export function AgentActionOverlay() {
   const stop = useAgentUiStore((state) => state.stop);
   const lastTapAt = useRef(0);
   const cursorAnim = useRef(new Animated.ValueXY({ x: -100, y: -100 })).current;
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const glowOpacity = useRef(new Animated.Value(0.35)).current;
   const wasRunning = useRef(false);
   useEffect(() => {
@@ -67,8 +68,6 @@ export function AgentActionOverlay() {
     }).start();
   }, [cursor, cursorAnim]);
 
-  if (!running) return null;
-
   const handleTap = () => {
     const now = Date.now();
     if (now - lastTapAt.current < 350) {
@@ -79,6 +78,8 @@ export function AgentActionOverlay() {
   };
 
   return (
+    <Modal visible={running} transparent animationType="none" statusBarTranslucent onRequestClose={stop}>
+    {running ? (
     <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       <Pressable
         testID="agent-action-catcher"
@@ -112,6 +113,7 @@ export function AgentActionOverlay() {
           <View style={styles.cursorCore} />
         </Animated.View>
       ) : null}
+      {cursor == null ? <View testID="agent-action-dot-start" pointerEvents="none" style={[styles.cursor, { left: windowWidth / 2 - 7, top: Math.max(90, windowHeight - 190) }]} /> : null}
       <View style={[styles.pill, { top: insets.top + 8 }]} pointerEvents="box-none">
         <View style={styles.pillTextWrap}>
           <Text style={styles.narration} numberOfLines={2}>{narration || t.agentWorking}</Text>
@@ -128,6 +130,8 @@ export function AgentActionOverlay() {
         </Pressable>
       </View>
     </View>
+    ) : null}
+    </Modal>
   );
 }
 

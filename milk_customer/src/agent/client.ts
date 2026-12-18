@@ -16,8 +16,8 @@ export interface ScreenStepWireDecision {
   route?: string;
   say?: string;
 }
-async function request<T>(suffix: string, method: 'GET' | 'POST' | 'DELETE' = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
-  return customerRequest<T>(`${root}${suffix}`, { token: await accessToken(), method, ...(body === undefined ? {} : { body }), ...(signal ? { signal } : {}) });
+async function request<T>(suffix: string, method: 'GET' | 'POST' | 'DELETE' = 'GET', body?: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
+  return customerRequest<T>(`${root}${suffix}`, { token: await accessToken(), method, ...(body === undefined ? {} : { body }), ...(signal ? { signal } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
 }
 export const agentClient = {
   config: (locale?: AgentLocale) => loadAgentAvailability(() => request<AgentConfig>(`/config${locale ? `?locale=${encodeURIComponent(locale)}` : ''}`)),
@@ -39,7 +39,9 @@ export const agentClient = {
   currentRun: (threadId: string) => request<AgentRun | null>(`/threads/${encodeURIComponent(threadId)}/runs/current`),
   transcribe: (audioBase64: string) => request<{ text: string }>('/transcribe', 'POST', { audioBase64 }),
   screenStep: (payload: { task: string; locale?: AgentLocale; snapshot: unknown; history?: unknown[]; imageBase64?: string }, signal?: AbortSignal) =>
-    request<ScreenStepWireDecision>('/screen-step', 'POST', payload, signal),
+    // Vision+reasoning steps routinely exceed the 12s default request
+    // timeout — allow up to a minute (server budget is 45s).
+    request<ScreenStepWireDecision>('/screen-step', 'POST', payload, signal, 60000),
   followRun: (threadId: string, runId: string, signal: AbortSignal, onEvent: (event: AgentEvent) => void, after?: string) =>
     stream(`${path(threadId)}/runs/${encodeURIComponent(runId)}/events${after ? `?after=${encodeURIComponent(after)}` : ''}`, undefined, signal, onEvent),
 };

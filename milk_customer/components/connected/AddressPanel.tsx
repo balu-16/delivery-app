@@ -201,6 +201,9 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
   const phoneRef = useRef<ComponentRef<typeof TextInput>>(null);
   const saveRef = useRef<ComponentRef<typeof View>>(null);
   const addNewRef = useRef<ComponentRef<typeof View>>(null);
+  const placeSearchRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const useLocRef = useRef<ComponentRef<typeof View>>(null);
+  const confirmLocRef = useRef<ComponentRef<typeof View>>(null);
   const panelActive = visible && adding;
   useAgentTarget(panelActive ? 'address.contact' : '', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); }, meta: { label: 'Contact name field', kind: 'input' } });
   useAgentTarget(panelActive ? 'address.line1' : '', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); }, meta: { label: 'Address line 1 field', kind: 'input' } });
@@ -209,6 +212,9 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
   useAgentTarget(panelActive ? 'address.phone' : '', { measure: () => measureNode(phoneRef.current), focus: () => phoneRef.current?.focus(), setText: (value) => { setPhone(indianPhoneInput(value.slice(0, 15))); clearField('phone'); }, meta: { label: 'Phone number field', kind: 'input' } });
   useAgentTarget(panelActive ? 'address.save' : '', { measure: () => measureNode(saveRef.current), meta: { label: 'Save address button', kind: 'sensitive' } });
   useAgentTarget(visible && !adding ? 'address.add-new' : '', { measure: () => measureNode(addNewRef.current), activate: () => setAdding(true), meta: { label: 'Add new address button', kind: 'button' } });
+  useAgentTarget(panelActive ? 'address.place-search' : '', { measure: () => measureNode(placeSearchRef.current), focus: () => placeSearchRef.current?.focus(), setText: (v) => onSearchChange(v.slice(0, 200)), submit: () => runSearch(searchQuery), meta: { label: 'Search places box', kind: 'input' } });
+  useAgentTarget(panelActive ? 'address.use-location' : '', { measure: () => measureNode(useLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' } });
+  useAgentTarget(visible && confirming && !adding ? 'address.confirm-use-location' : '', { measure: () => measureNode(confirmLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' } });
   const fieldError = (field: AddressField) => errors[field] ? <View><AppText accessibilityLiveRegion="polite" style={styles.error}>{errors[field]}</AppText>{errors[field]?.startsWith('Allow location') ? <Pressable accessibilityRole="button" accessibilityLabel="Open settings to allow location" onPress={() => { void Linking.openSettings().catch(() => undefined); }}><AppText style={styles.settingsLink}>Open Settings</AppText></Pressable> : null}</View> : null;
   const savedRefresh = useRefresh(async () => {
     const userId = profile?.userId;
@@ -287,14 +293,14 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
       <AppText style={shared.label}>{addresses.find(item => item.id === confirming)?.line1 ?? 'Saved address'}</AppText>
       <AppText style={shared.body}>When you are at this address, tap Use current location. This lets us check if we can deliver there.</AppText>
       <AppText style={shared.muted}>We use Ola Maps to check the address against your location.</AppText>
-      <Button label="Use current location" icon="locate-outline" variant="soft" loading={locating} onPress={() => void locate()} />
+      <View ref={confirmLocRef}><Button label="Use current location" icon="locate-outline" variant="soft" loading={locating} onPress={() => void locate()} /></View>
       {!!deviceLocation && <AppText style={shared.muted}>Selected: {deviceLocation}</AppText>}
       {fieldError('location')}
       {!!error && <AppText accessibilityLiveRegion="polite" style={styles.error}>{error}</AppText>}
       <Button label="Confirm location" fullWidth disabled={!point || busy || locating} loading={busy} onPress={() => void confirmLocation()} />
       <Button label="Not now" variant="soft" fullWidth onPress={() => {setConfirming(null);setPoint(null);setNotice('');setError('');onClose();}} />
     </View> : adding ? <View style={{ gap: 9 }}>
-      <TextInput style={[shared.input]} placeholder="Search a place or landmark" value={searchQuery} onChangeText={onSearchChange} maxLength={200} accessibilityLabel="Search a place or landmark" placeholderTextColor="#98866F" />
+      <TextInput ref={placeSearchRef} style={[shared.input]} placeholder="Search a place or landmark" value={searchQuery} onChangeText={onSearchChange} maxLength={200} accessibilityLabel="Search a place or landmark" returnKeyType="search" onSubmitEditing={() => void runSearch(searchQuery)} placeholderTextColor="#98866F" />
       {!hasSearched && <View style={{ gap: 4 }}>
         <AppText style={shared.muted}>Location search by Ola Maps. Your search and the place you choose are shared with Ola Maps to show results.</AppText>
         <Pressable onPress={() => void Linking.openURL('https://maps.olakrutrim.com/legal/platform-privacy-policy').catch(() => undefined)} accessibilityRole="link" accessibilityLabel="Ola privacy notice"><AppText style={shared.muted}>Ola privacy notice</AppText></Pressable>
@@ -308,7 +314,7 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
       {suggestions.map(suggestion => <PlaceSuggestionRow key={suggestion.id} suggestionId={suggestion.id} description={suggestion.description} onChoose={() => selectSuggestion(suggestion)} />)}
       {detailsPending && <View style={styles.searchStatus}><ActivityIndicator size="small" color={colors.green} /><AppText accessibilityLiveRegion="polite" style={shared.muted}>Loading place…</AppText></View>}
       {!!detailsError && <AppText style={shared.body}>{detailsError}</AppText>}
-      <Button size="sm" label="Use current location" icon="locate-outline" variant="soft" loading={locating} onPress={() => void locate()} />
+      <View ref={useLocRef}><Button size="sm" label="Use current location" icon="locate-outline" variant="soft" loading={locating} onPress={() => void locate()} /></View>
       <AppText style={shared.muted}>{locationRequired ? 'You can save the address now and confirm its location later. To order, confirm your location while you are at the delivery address.' : 'We check delivery using your PIN code. You can also share your location for your delivery partner.'}</AppText>
       {!!selectedPlace && <AppText style={shared.muted}>Selected: {selectedPlace}</AppText>}
       {!!deviceLocation && <AppText style={shared.muted}>{deviceLocation}</AppText>}

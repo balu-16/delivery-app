@@ -330,3 +330,85 @@ test('capture failure degrades to snapshot-only and the loop still completes', a
     expect(seenImages).toEqual([undefined]);
   } finally { teardown(world); }
 });
+
+test('working UI persists while the model thinks (running stays true between plans)', async () => {
+  const world = setupWorld();
+  try {
+    const runningDuringCalls: boolean[] = [];
+    let calls = 0;
+    const result = await runScreenAgent({
+      task: 'add A2 milk',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => {
+        calls += 1;
+        runningDuringCalls.push(useAgentUiStore.getState().running);
+        if (calls === 1) return { action: 'tap', targetId: 'tab.products', say: 'Opening Products' };
+        return { action: 'done', say: 'Added.' };
+      },
+    });
+    expect(result.status).toBe('done');
+    expect(runningDuringCalls).toEqual([true, true]);
+    expect(useAgentUiStore.getState().running).toBe(false);
+  } finally { teardown(world); }
+});
+
+test('user stop during a model wait cancels before the next decision executes', async () => {
+  const world = setupWorld();
+  try {
+    let calls = 0;
+    const result = await runScreenAgent({
+      task: 'add A2 milk',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => {
+        calls += 1;
+        if (calls === 1) return { action: 'tap', targetId: 'tab.products' };
+        // User double-taps while the model is deciding step 2.
+        useAgentUiStore.getState().stop();
+        return { action: 'tap', targetId: 'product:v1.add' };
+      },
+    });
+    expect(result.status).toBe('cancelled');
+    expect(world.activated).toEqual(['tab.products']);
+  } finally { teardown(world); }
+});
+
+test('server done-safe wording surfaces as failed (context-carrying), real done stays done', async () => {
+  const world = setupWorld();
+  try {
+    const failed = await runScreenAgent({
+      task: 'add Apple',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => ({ action: 'done', say: 'I could not continue that safely. Please try again in chat.' }),
+    });
+    expect(failed.status).toBe('failed');
+    const done = await runScreenAgent({
+      task: 'add Apple',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => ({ action: 'done', say: 'Apple added to your cart.' }),
+    });
+    expect(done.status).toBe('done');
+  } finally { teardown(world); }
+});
+
+test('scroll step does not false-cancel the loop (working UI persists)', async () => {
+  const world = setupWorld();
+  try {
+    let calls = 0;
+    const result = await runScreenAgent({
+      task: 'find paneer further down',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => {
+        calls += 1;
+        if (calls === 1) return { action: 'scroll' };
+        return { action: 'done', say: 'Paneer is not below. Done looking.' };
+      },
+    });
+    expect(result.status).toBe('done');
+    expect(result.history[0]).toMatchObject({ action: 'scroll', result: 'unsupported' });
+  } finally { teardown(world); }
+});

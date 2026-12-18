@@ -32,8 +32,8 @@ const FILTERS: { key: FilterKey; label: string }[] = [
 // This component also defensively filters by status to keep UI correct on old servers.
 function OrderCard({ orderId, orderNumber, status, placedAt, totalPaise, agentTargetId }: { orderId: string; orderNumber: string; status: string; placedAt: string; totalPaise: string; agentTargetId?: string }) {
   const orderRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget(`orders:${orderId}`, { measure: () => measureNode(orderRef.current), meta: { label: 'Order card', kind: 'card' } });
-  useAgentTarget(agentTargetId ?? '', { measure: () => measureNode(orderRef.current), meta: { label: 'Latest order card', kind: 'card' } });
+  useAgentTarget(`orders:${orderId}`, { measure: () => measureNode(orderRef.current), activate: () => router.push({ pathname: '/orders/[orderId]', params: { orderId } }), meta: { label: 'Order card', kind: 'card' } });
+  useAgentTarget(agentTargetId ?? '', { measure: () => measureNode(orderRef.current), activate: () => router.push({ pathname: '/orders/[orderId]', params: { orderId } }), meta: { label: 'Latest order card', kind: 'card' } });
   return (
     <Card>
       <View ref={orderRef} style={shared.row}>

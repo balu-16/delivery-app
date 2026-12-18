@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -38,6 +38,14 @@ function baseNameOf(v: CatalogItem): string {
   return splitSize(v.name).base || v.name.trim();
 }
 
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+
+function DetailVariantButton({ variantId, label, active, onChoose }: { variantId: string; label: string; active: boolean; onChoose: () => void }) {
+  const ref = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget(`product-detail.variant:${variantId}`, { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Choose ${label}`, kind: 'button' } });
+  return <View ref={ref}><Button label={label} size="sm" variant={active ? 'primary' : 'soft'} onPress={onChoose} /></View>;
+}
+
 export default function ProductDetailPage() {
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ id?: string; variantId?: string }>();
@@ -48,6 +56,12 @@ export default function ProductDetailPage() {
   const favoritesLoaded = useCustomer(s => s.favoritesLoaded);
   const toggleFavorite = useCustomer(s => s.toggleFavorite);
   const updateCart = useCustomer(s => s.updateCart);
+  const detailAddRef = useRef<ComponentRef<typeof View>>(null);
+  const detailFavRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const detailChooseRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('product-detail.add', { measure: () => measureNode(detailAddRef.current), activate: () => { if (!item || pendingPlacement || (selectedAddress && outOfStock)) return; void updateCart(item.variantId, 1, item); }, meta: { label: 'Add to cart button', kind: 'button' } });
+  useAgentTarget('product-detail.favorite', { measure: () => measureNode(detailFavRef.current), activate: () => { if (favoritesLoaded) onToggleFavorite(); }, meta: { label: 'Favorite button', kind: 'button' } });
+  useAgentTarget('product-detail.choose-address', { measure: () => measureNode(detailChooseRef.current), activate: () => router.push('/addresses'), meta: { label: 'Choose address button', kind: 'button' } });
   const pendingPlacement = useCustomer(s => s.pendingPlacement);
 
   const [item, setItem] = useState<CatalogItem | null>(null);
@@ -192,7 +206,7 @@ export default function ProductDetailPage() {
             {photo.source ? <Image source={photo.source} placeholder={photo.placeholder} cachePolicy="memory-disk" onError={photo.onError} style={StyleSheet.absoluteFill} contentFit="contain" accessibilityLabel={photo.illustrative ? `${item.name}, illustration` : item.name} /> : <Ionicons name="leaf-outline" size={48} color={colors.green} />}
             {photo.illustrative && <AppText style={styles.illustration}>Illustration</AppText>}
           </View>
-          <Pressable style={styles.favorite} disabled={!favoritesLoaded} onPress={onToggleFavorite} accessibilityRole="button" accessibilityLabel={`${isFavorite ? 'Remove' : 'Add'} ${item.name} ${isFavorite ? 'from' : 'to'} favorites`} accessibilityState={{ selected: isFavorite, disabled: !favoritesLoaded }}>
+          <Pressable ref={detailFavRef} style={styles.favorite} disabled={!favoritesLoaded} onPress={onToggleFavorite} accessibilityRole="button" accessibilityLabel={`${isFavorite ? 'Remove' : 'Add'} ${item.name} ${isFavorite ? 'from' : 'to'} favorites`} accessibilityState={{ selected: isFavorite, disabled: !favoritesLoaded }}>
             <Ionicons name={isFavorite ? 'heart' : 'heart-outline'} size={24} color={isFavorite ? colors.danger : colors.textSecondary} />
           </Pressable>
           <View>
@@ -209,19 +223,13 @@ export default function ProductDetailPage() {
             <AppText style={shared.label}>Quantity</AppText>
             <View style={shared.row}>
               {allVariants.map(v => (
-                <Button
-                  key={v.variantId}
-                  label={`${quantityLabelOf(v) || v.variantName} · ${formatPaise(v.sellingPaise)}`}
-                  size="sm"
-                  variant={v.variantId === item.variantId ? 'primary' : 'soft'}
-                  onPress={() => onSelectVariant(v)}
-                />
+                <DetailVariantButton key={v.variantId} variantId={v.variantId} label={`${quantityLabelOf(v) || v.variantName} · ${formatPaise(v.sellingPaise)}`} active={v.variantId === item.variantId} onChoose={() => onSelectVariant(v)} />
               ))}
             </View>
             <AppText style={shared.muted}>Select a delivery address to see accurate availability.</AppText>
-            <Button label="Choose address" variant="soft" size="sm" onPress={() => router.push('/addresses')} />
+            <View ref={detailChooseRef}><Button label="Choose address" variant="soft" size="sm" onPress={() => router.push('/addresses')} /></View>
             <View style={shared.row}>
-              <Button label="Add to cart" fullWidth disabled={!!pendingPlacement} onPress={() => void updateCart(item.variantId, 1, item)} />
+              <View ref={detailAddRef}><Button label="Add to cart" fullWidth disabled={!!pendingPlacement} onPress={() => void updateCart(item.variantId, 1, item)} /></View>
             </View>
           </Card>
         ) : (
@@ -229,18 +237,12 @@ export default function ProductDetailPage() {
             <AppText style={shared.label}>Quantity</AppText>
             <View style={shared.row}>
               {allVariants.map(v => (
-                <Button
-                  key={v.variantId}
-                  label={`${quantityLabelOf(v) || v.variantName} · ${formatPaise(v.sellingPaise)}`}
-                  size="sm"
-                  variant={v.variantId === item.variantId ? 'primary' : 'soft'}
-                  onPress={() => onSelectVariant(v)}
-                />
+                <DetailVariantButton key={v.variantId} variantId={v.variantId} label={`${quantityLabelOf(v) || v.variantName} · ${formatPaise(v.sellingPaise)}`} active={v.variantId === item.variantId} onChoose={() => onSelectVariant(v)} />
               ))}
             </View>
             <AppText style={shared.muted}>{stockText}</AppText>
             <View style={shared.row}>
-              <Button label="Add to cart" fullWidth disabled={outOfStock || !!pendingPlacement} onPress={() => void updateCart(item.variantId, 1, item)} />
+              <View ref={detailAddRef}><Button label="Add to cart" fullWidth disabled={outOfStock || !!pendingPlacement} onPress={() => void updateCart(item.variantId, 1, item)} /></View>
             </View>
           </Card>
         )}

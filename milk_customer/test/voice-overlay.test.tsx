@@ -144,6 +144,23 @@ test('asked question continues with the spoken answer as the next task', async (
   await waitFor(() => expect(screen.queryByText('Curd added.')).toBeTruthy(), { timeout: 8000 });
 });
 
+test('failed task keeps context: the next utterance continues it instead of starting over', async () => {
+  jest.mocked(agentClient.screenStep)
+    .mockResolvedValueOnce({ action: 'done', say: 'I could not continue that safely. Please try again in chat.' } as never)
+    .mockResolvedValue({ action: 'done', say: 'Apple added.' } as never);
+  await render(<VoiceOverlay />);
+  await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
+  await act(async () => { mockHandlers.current?.onResult('Hey Milo could you please add', true); });
+  await waitFor(() => expect(screen.queryByText(/could not continue that safely/i)).toBeTruthy(), { timeout: 8000 });
+  // User finishes their sentence — it must continue the previous task.
+  await act(async () => { mockHandlers.current?.onResult('Apple to cart', true); });
+  await waitFor(() => expect(agentClient.screenStep).toHaveBeenCalledTimes(2));
+  const secondTask = jest.mocked(agentClient.screenStep).mock.calls[1][0].task;
+  expect(secondTask).toContain('could you please add');
+  expect(secondTask).toContain('user answered: Apple to cart');
+  await waitFor(() => expect(screen.queryByText('Apple added.')).toBeTruthy(), { timeout: 8000 });
+});
+
 test('VX5: without accepted consent the recognizer never starts', async () => {
   jest.mocked(agentClient.consentStatus).mockResolvedValue({ accepted: false, version: '1' } as never);
   await render(<VoiceOverlay />);
