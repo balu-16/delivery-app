@@ -596,7 +596,9 @@ describe('native recognizer port (live expo-speech-recognition events)', () => {
     // VX8-3: interim wake fires immediately (devices often never finalize
     // short wake phrases); the final confirms the same wake + remainder.
     native.__listeners.result({ isFinal: false, results: [{ transcript: 'हे मिलो दूध दिखाओ', segments: [] }] } as never);
-    expect(controller.state).toBe('waking');
+    // One-breath grace: interim wake with a command remainder arms 700ms
+    // instead of clipping the tail — still standby until final/timer.
+    expect(controller.state).toBe('standby');
     native.__listeners.result({ isFinal: true, results: [{ transcript: 'हे मिलो दूध दिखाओ', segments: [] }] } as never);
     expect(controller.state).toBe('waking');
     await flush();

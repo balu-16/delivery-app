@@ -170,7 +170,7 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
                 style={styles.tab}
                 testID="center-cow-tab"
                 accessibilityLabel={agentRunning ? 'Stop Milo' : voiceActive ? 'Interrupt Milo' : 'My Dairy'}
-                accessibilityHint="Hold for 3 seconds to talk to Milo"
+                accessibilityHint={agentRunning || voiceActive ? undefined : 'Hold for 3 seconds to talk to Milo'}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: isActive }}
               >
