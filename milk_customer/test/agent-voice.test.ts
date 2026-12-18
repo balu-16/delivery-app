@@ -1144,6 +1144,12 @@ describe('VX7 standby wake reliability + speakable style', () => {
         second.controller.handleResult('whole milk', true);
         expect(second.sent).toEqual(['add whole milk']);
         second.controller.stop();
+        const third = setup();
+        third.controller.startStandby();
+        third.controller.handleResult('hey milo add milk', false);
+        third.controller.handleResult('add', true);
+        expect(third.sent).toEqual(['add milk']);
+        third.controller.stop();
       });
 
       test('client error while waking (TTS sounding) does not terminalize the session', () => {

@@ -629,13 +629,24 @@ export class VoiceConversationController {
           // largest word overlap instead of duplicating words.
           const armedWords = armedRemainder.split(/\s+/).filter(Boolean);
           const tailWords = detected.remainder.split(/\s+/).filter(Boolean);
-          let overlap = 0;
-          for (let k = Math.min(armedWords.length, tailWords.length); k >= 1; k -= 1) {
-            if (armedWords.slice(-k).join(' ') === tailWords.slice(0, k).join(' ')) { overlap = k; break; }
+          const armedText = armedWords.join(' ');
+          const tailText = tailWords.join(' ');
+          let merged: string;
+          if (tailText && (armedText === tailText || armedText.startsWith(`${tailText} `))) {
+            // Segmented final repeats only the armed prefix ("add") —
+            // the armed text already contains it.
+            merged = armedText;
+          } else if (armedText && tailText.startsWith(`${armedText} `)) {
+            merged = tailText;
+          } else {
+            let overlap = 0;
+            for (let k = Math.min(armedWords.length, tailWords.length); k >= 1; k -= 1) {
+              if (armedWords.slice(-k).join(' ') === tailWords.slice(0, k).join(' ')) { overlap = k; break; }
+            }
+            merged = overlap > 0
+              ? [...armedWords, ...tailWords.slice(overlap)].join(' ')
+              : `${armedRemainder} ${detected.remainder}`.trim();
           }
-          const merged = overlap > 0
-            ? [...armedWords, ...tailWords.slice(overlap)].join(' ')
-            : `${armedRemainder} ${detected.remainder}`.trim();
           this.beginGreeting(merged || detected.remainder);
         }
         return;
