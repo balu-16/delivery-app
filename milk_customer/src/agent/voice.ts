@@ -620,16 +620,23 @@ export class VoiceConversationController {
         this.wakePendingRemainder = '';
         const detected = detectWake(text, this.wakeWords);
         if (detected.wake) {
-          this.beginGreeting(detected.remainder);
+          // Bare final after an armed command: keep the armed remainder
+          // instead of discarding it for an empty dispatch.
+          this.beginGreeting(detected.remainder || armedRemainder);
         } else {
-          // Segmented finals may repeat the armed prefix ("add" + "add
-          // milk") — merge on word overlap instead of duplicating it.
-          const tail = detected.remainder;
-          const merged = !armedRemainder ? tail
-            : tail.startsWith(`${armedRemainder} `) ? tail
-            : armedRemainder.startsWith(`${tail} `) ? armedRemainder
-            : `${armedRemainder} ${tail}`.trim();
-          this.beginGreeting(merged);
+          // Segmented finals may repeat/overlap the armed prefix
+          // ("add" + "add milk", "add milk" + "milk") — merge on the
+          // largest word overlap instead of duplicating words.
+          const armedWords = armedRemainder.split(/\s+/).filter(Boolean);
+          const tailWords = detected.remainder.split(/\s+/).filter(Boolean);
+          let overlap = 0;
+          for (let k = Math.min(armedWords.length, tailWords.length); k >= 1; k -= 1) {
+            if (armedWords.slice(-k).join(' ') === tailWords.slice(0, k).join(' ')) { overlap = k; break; }
+          }
+          const merged = overlap > 0
+            ? [...armedWords, ...tailWords.slice(overlap)].join(' ')
+            : `${armedRemainder} ${detected.remainder}`.trim();
+          this.beginGreeting(merged || detected.remainder);
         }
         return;
       }

@@ -1130,6 +1130,22 @@ describe('VX7 standby wake reliability + speakable style', () => {
         controller.stop();
       });
 
+      test('one-breath grace: bare final keeps armed remainder, overlapping final merges once', () => {
+        const { controller, sent } = setup();
+        controller.startStandby();
+        controller.handleResult('hey milo add milk', false);
+        expect(controller.state).toBe('standby');
+        controller.handleResult('hey milo', true);
+        expect(sent).toEqual(['add milk']);
+        controller.stop();
+        const second = setup();
+        second.controller.startStandby();
+        second.controller.handleResult('hey milo add whole', false);
+        second.controller.handleResult('whole milk', true);
+        expect(second.sent).toEqual(['add whole milk']);
+        second.controller.stop();
+      });
+
       test('client error while waking (TTS sounding) does not terminalize the session', () => {
       const { controller } = setup(undefined, { greeting: 'Hello there.' });
       controller.beginConversation('');
