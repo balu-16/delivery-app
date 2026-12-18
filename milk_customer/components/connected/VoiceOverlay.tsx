@@ -11,6 +11,7 @@ import {
   type ScreenContext,
   type ScreenHistoryEntry,
 } from '@/src/agent/screen-agent';
+import { captureScreenJpegBase64 } from '@/src/agent/screen-capture';
 import type { AgentLocale } from '@/src/agent/types';
 import {
   createNativeVoicePorts,
@@ -104,6 +105,7 @@ export function VoiceOverlay() {
           task,
           locale: localeRef.current,
           getRoute: () => pathnameRef.current,
+          captureImage: () => captureScreenJpegBase64(),
           signal: abort.signal,
           initialHistory,
           stepApi: async (req) => {
@@ -112,6 +114,7 @@ export function VoiceOverlay() {
               locale: req.locale as AgentLocale,
               snapshot: req.snapshot,
               history: req.history,
+              imageBase64: req.imageBase64,
             }, req.signal);
             return decision as never;
           },

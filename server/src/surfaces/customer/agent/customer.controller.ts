@@ -155,6 +155,14 @@ class ScreenStepDto {
   @IsOptional()
   @IsArray()
   history?: Record<string, unknown>[];
+  @ApiPropertyOptional({
+    maxLength: 800000,
+    description: 'JPEG screenshot base64 (no data-URI prefix)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(800000)
+  imageBase64?: string;
 }
 class ScreenDecisionDto {
   @ApiProperty({ enum: ['tap', 'type', 'submit', 'navigate', 'scroll', 'ask', 'done'] })
@@ -433,6 +441,7 @@ export class CustomerAgentController {
     return this.screenStepService.decide({
       task: body.task,
       locale: body.locale,
+      imageBase64: body.imageBase64,
       snapshot: body.snapshot as never,
       history: body.history as never,
     });

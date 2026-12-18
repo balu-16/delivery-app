@@ -124,6 +124,13 @@ const ProductTile = memo(function ProductTile({ item, select, variantCount = 1, 
     </View>
   </View>;
 });
+/** Product-sheet size chip: registers as a screen-agent target while the sheet is open. */
+function SheetVariantChip({ variantId, text, chooseLabel, active, disabled, onChoose }: { variantId: string; text: string; chooseLabel: string; active: boolean; disabled: boolean; onChoose: () => void }) {
+  const ref = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(`sheet.variant:${variantId}`, { measure: () => measureNode(ref.current), activate: () => { if (!disabled) onChoose(); }, meta: { label: `Choose ${chooseLabel}`, kind: 'button' } });
+  return <Pressable ref={ref} disabled={disabled} accessibilityRole="button" accessibilityState={{ selected: active, disabled }} accessibilityLabel={`Choose ${chooseLabel}`} onPress={onChoose} style={[styles.variantChip, active ? styles.variantChipActive : null, disabled ? { opacity: 0.45 } : null]}><AppText style={[styles.variantChipText, active ? { color: colors.inverse } : null]}>{text}</AppText></Pressable>;
+}
+
 export function Catalog({ home = false }: { home?: boolean }) {
   const insets = useSafeAreaInsets();
   const profile = useCustomer(s => s.profile);
@@ -266,6 +273,11 @@ export function Catalog({ home = false }: { home?: boolean }) {
   const search = () => { const key = query.trim(); if (!selectedAddress) { setPreviewSearch(key); return; } if (!key) { showAll(); return; } activate('search', key); };
   const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const offersRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const sheetAddRef = useRef<ComponentRef<typeof View>>(null);
+  const sheetDetailsRef = useRef<ComponentRef<typeof View>>(null);
+  const headerChatRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const headerBellRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const headerProfileRef = useRef<ComponentRef<typeof Pressable>>(null);
   useAgentTarget(home ? '' : 'catalog.search', {
     measure: () => measureNode(searchInputRef.current),
     focus: () => searchInputRef.current?.focus(),
@@ -274,6 +286,11 @@ export function Catalog({ home = false }: { home?: boolean }) {
     meta: { label: 'Search products box', kind: 'input' },
   });
   useAgentTarget(home ? 'home.offers' : '', { measure: () => measureNode(offersRef.current), meta: { label: 'Offers for your cart banner', kind: 'button' } });
+  useAgentTarget(selected ? 'sheet.add' : '', { measure: () => measureNode(sheetAddRef.current), activate: () => { if (!selected || ('availability' in selected && selected.availability === 'OUT_OF_STOCK') || pendingPlacement) return; void useCustomer.getState().updateCart(selected.variantId, 1, selected); setSelection(null); }, meta: { label: 'Add to cart button', kind: 'button' } });
+  useAgentTarget(selected ? 'sheet.details' : '', { measure: () => measureNode(sheetDetailsRef.current), activate: () => { if (!selected) return; const prodId = selected.productId; const varId = selected.variantId; setSelection(null); router.push({ pathname: '/product/[id]', params: { id: prodId, variantId: varId } }); }, meta: { label: 'View product details button', kind: 'button' } });
+  useAgentTarget(home ? 'header.chat' : '', { measure: () => measureNode(headerChatRef.current), activate: () => router.push('/agent' as Href), meta: { label: 'Chat with Milo button', kind: 'button' } });
+  useAgentTarget(home ? '' : 'header.notifications', { measure: () => measureNode(headerBellRef.current), activate: () => { void loadNotifications(); router.push('/notifications'); }, meta: { label: 'Notifications button', kind: 'button' } });
+  useAgentTarget(home ? '' : 'header.profile', { measure: () => measureNode(headerProfileRef.current), activate: () => router.push('/profile'), meta: { label: 'Profile button', kind: 'button' } });
   // Pull-to-refresh revalidates the current view only: the active browse filter
   // with a forced network read, the addressed catalogue, or the preview.
   // Existing content stays visible and duplicate pulls share one refresh.
@@ -343,7 +360,7 @@ export function Catalog({ home = false }: { home?: boolean }) {
     contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
     refreshControl={<RefreshControl refreshing={catalogRefreshing} onRefresh={() => void onCatalogRefresh()} tintColor={colors.green} />}
     ListHeaderComponent={<View style={{gap:12}}>
-    <View style={styles.header}><PressableScale onPress={() => setAddressOpen(true)} style={styles.location}><Ionicons name="location" color={colors.green} size={17} /><AppText style={styles.locationText} numberOfLines={1}>{selectedAddressValue?.line1 ?? 'Select delivery address'}</AppText><Ionicons name="chevron-down" color={colors.green} size={15} /></PressableScale><View style={shared.row}>{home && assistantEnabled && <Pressable onPress={() => router.push('/agent' as Href)} accessibilityRole="button" accessibilityLabel={agentStrings(profile?.locale).title} hitSlop={10}><Ionicons name="chatbubble-ellipses-outline" size={24} color={colors.brownDark} /></Pressable>}<Pressable onPress={() => {void loadNotifications(); router.push('/notifications');}} accessibilityRole="button" accessibilityLabel="Notifications"><Ionicons name="notifications-outline" size={24} color={colors.brownDark} /></Pressable><Pressable onPress={() => router.push('/profile')} accessibilityRole="button" accessibilityLabel="Profile"><Ionicons name="person-circle-outline" size={27} color={colors.brownDark} /></Pressable></View></View>
+    <View style={styles.header}><PressableScale onPress={() => setAddressOpen(true)} style={styles.location}><Ionicons name="location" color={colors.green} size={17} /><AppText style={styles.locationText} numberOfLines={1}>{selectedAddressValue?.line1 ?? 'Select delivery address'}</AppText><Ionicons name="chevron-down" color={colors.green} size={15} /></PressableScale><View style={shared.row}>{home && assistantEnabled && <Pressable ref={headerChatRef} onPress={() => router.push('/agent' as Href)} accessibilityRole="button" accessibilityLabel={agentStrings(profile?.locale).title} hitSlop={10}><Ionicons name="chatbubble-ellipses-outline" size={24} color={colors.brownDark} /></Pressable>}<Pressable ref={headerBellRef} onPress={() => {void loadNotifications(); router.push('/notifications');}} accessibilityRole="button" accessibilityLabel="Notifications"><Ionicons name="notifications-outline" size={24} color={colors.brownDark} /></Pressable><Pressable ref={headerProfileRef} onPress={() => router.push('/profile')} accessibilityRole="button" accessibilityLabel="Profile"><Ionicons name="person-circle-outline" size={27} color={colors.brownDark} /></Pressable></View></View>
     <ErrorBanner />
     {error?.includes('Price changed. Review your cart.') && <Button label="Go to cart" size="sm" variant="soft" onPress={() => router.push('/cart')} />}
     {error?.includes('Price changed. Review your cart.') && <Button label="Refresh products" size="sm" variant="soft" onPress={() => {showAll();setPreviewAttempt(value => value+1);if (selectedAddress) void loadCatalog();}} />}
@@ -381,20 +398,20 @@ export function Catalog({ home = false }: { home?: boolean }) {
             const isOut = 'availability' in variant && variant.availability === 'OUT_OF_STOCK';
             const active = variant.variantId === selected.variantId;
             const qty = quantityLabelOf(variant) || variant.variantName;
-            return <Pressable key={variant.variantId} disabled={isOut} accessibilityRole="button" accessibilityState={{selected:active, disabled:isOut}} accessibilityLabel={`Choose ${qty}`} onPress={() => setSelection(current => current ? {...current, item: variant} : current)} style={[styles.variantChip, active ? styles.variantChipActive : null, isOut ? {opacity:0.45} : null]}><AppText style={[styles.variantChipText, active ? {color:colors.inverse} : null]}>{qty} · {formatPaise(variant.sellingPaise)}</AppText></Pressable>;
+            return <SheetVariantChip key={variant.variantId} variantId={variant.variantId} text={`${qty} · ${formatPaise(variant.sellingPaise)}`} chooseLabel={qty} active={active} disabled={isOut} onChoose={() => setSelection(current => current ? {...current, item: variant} : current)} />;
           })}</View>
         </View> : null}
         <Price item={selected} />
-        <Button label="Add to cart" onPress={() => {
+        <View ref={sheetAddRef}><Button label="Add to cart" onPress={() => {
           void useCustomer.getState().updateCart(selected.variantId, 1, selected);
           setSelection(null);
-        }} disabled={('availability' in selected && selected.availability === 'OUT_OF_STOCK') || !!pendingPlacement} fullWidth />
-        <Button label="View details" variant="soft" fullWidth onPress={() => {
+        }} disabled={('availability' in selected && selected.availability === 'OUT_OF_STOCK') || !!pendingPlacement} fullWidth /></View>
+        <View ref={sheetDetailsRef}><Button label="View details" variant="soft" fullWidth onPress={() => {
           const prodId = selected.productId;
           const varId = selected.variantId;
           setSelection(null);
           router.push({ pathname: '/product/[id]', params: { id: prodId, variantId: varId } });
-        }} />
+        }} /></View>
       </>}
     </View>}</BottomSheet></Screen>;
 }

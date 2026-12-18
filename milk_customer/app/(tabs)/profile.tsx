@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { AppText } from '@/components/ui/AppText';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button } from '@/components/ui/Button';
@@ -27,6 +27,7 @@ import { customerApi, customerDetailsApi, type ReferralView } from '@/src/api/cu
 import { accessToken } from '@/src/auth/session';
 import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 import { agentClient } from '@/src/agent/client';
 import { agentStrings } from '@/src/agent/strings';
 import { COVER_RATIO } from '@/src/profile/cover-crop';
@@ -34,9 +35,21 @@ import { COVER_RATIO } from '@/src/profile/cover-crop';
 type Sheet = 'edit' | 'settings' | 'language' | 'ai_privacy' | null;
 type ProfileIcon = React.ComponentProps<typeof Ionicons>['name'];
 
+/** Stable row id slug: ASCII slug + short label hash (hi/te labels that
+ *  slugify to the same ASCII prefix still get distinct ids). */
+function profileSlug(label: string): string {
+  const base = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'row';
+  let hash = 5381;
+  for (const ch of label) hash = ((hash * 33) ^ ch.charCodeAt(0)) >>> 0;
+  return `${base}-${hash.toString(36).slice(0, 4)}`;
+}
+
 function Row({ icon, label, onPress }: { icon: ProfileIcon; label: string; onPress: () => void }) {
+  const ref = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(`profile.row:${profileSlug(label)}`, { measure: () => measureNode(ref.current), activate: onPress, meta: { label: `${label} row`, kind: 'button' } });
   return (
     <Pressable
+      ref={ref}
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={label}
@@ -62,8 +75,11 @@ function Shortcut({
   detail?: string;
   onPress: () => void;
 }) {
+  const ref = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(`profile.shortcut:${profileSlug(label)}`, { measure: () => measureNode(ref.current), activate: onPress, meta: { label: `${label} shortcut`, kind: 'button' } });
   return (
     <Pressable
+      ref={ref}
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={detail ? label + ', ' + detail : label}

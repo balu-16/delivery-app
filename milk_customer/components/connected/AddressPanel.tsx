@@ -18,6 +18,20 @@ import { indianPhoneE164, indianPhoneInput } from '@/src/utils/indian-phone';
 import { Card, shared } from './Shared';
 import { ORDER_CONFIRMATION_WAIT } from '@/src/store/checkout-recovery';
 
+/** Saved-address card: registers as a screen-agent target while listed. */
+function SavedAddressCard({ addressId, line1, subText, selected, locationNeeded, active, onChoose }: { addressId: string; line1: string; subText: string; selected: boolean; locationNeeded: boolean; active: boolean; onChoose: () => void }) {
+  const ref = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(active ? `address.card:${addressId}` : '', { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Saved address ${line1}`, kind: 'button' } });
+  return <Pressable ref={ref} onPress={onChoose} accessibilityRole="button" accessibilityLabel={line1}><Card><AppText style={shared.label}>{line1} {selected ? '✓' : ''}</AppText><AppText style={shared.muted}>{subText}</AppText>{locationNeeded && <AppText style={styles.error}>Location needed · Tap to confirm</AppText>}</Card></Pressable>;
+}
+
+/** Place-search suggestion row: registers as a screen-agent target. */
+function PlaceSuggestionRow({ suggestionId, description, onChoose }: { suggestionId: string; description: string; onChoose: () => void }) {
+  const ref = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(`address.suggestion:${suggestionId}`, { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Select place ${description}`, kind: 'button' } });
+  return <Pressable ref={ref} onPress={onChoose} accessibilityRole="button" accessibilityLabel={`Select ${description}`}><AppText style={shared.body}>{description}</AppText></Pressable>;
+}
+
 export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocationConfirmed }: { visible: boolean; onClose: () => void; onAddressSaved?: (addressId: string) => void; onLocationConfirmed?: (addressId: string) => void; seed?: { addressId?: string; line1?: string; line2?: string; pincode?: string; phone?: string; contact?: string; focus?: 'line1' | 'pincode' | 'phone' } }) {
   const addresses = useCustomer(state => state.addresses);
   const selectedAddress = useCustomer(state => state.selectedAddress);
@@ -186,6 +200,7 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
   const pincodeRef = useRef<ComponentRef<typeof TextInput>>(null);
   const phoneRef = useRef<ComponentRef<typeof TextInput>>(null);
   const saveRef = useRef<ComponentRef<typeof View>>(null);
+  const addNewRef = useRef<ComponentRef<typeof View>>(null);
   const panelActive = visible && adding;
   useAgentTarget(panelActive ? 'address.contact' : '', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); }, meta: { label: 'Contact name field', kind: 'input' } });
   useAgentTarget(panelActive ? 'address.line1' : '', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); }, meta: { label: 'Address line 1 field', kind: 'input' } });
@@ -193,6 +208,7 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
   useAgentTarget(panelActive ? 'address.pincode' : '', { measure: () => measureNode(pincodeRef.current), focus: () => pincodeRef.current?.focus(), setText: (value) => { setPincode(value.slice(0, 6)); clearField('pincode'); }, meta: { label: 'PIN code field', kind: 'input' } });
   useAgentTarget(panelActive ? 'address.phone' : '', { measure: () => measureNode(phoneRef.current), focus: () => phoneRef.current?.focus(), setText: (value) => { setPhone(indianPhoneInput(value.slice(0, 15))); clearField('phone'); }, meta: { label: 'Phone number field', kind: 'input' } });
   useAgentTarget(panelActive ? 'address.save' : '', { measure: () => measureNode(saveRef.current), meta: { label: 'Save address button', kind: 'sensitive' } });
+  useAgentTarget(visible && !adding ? 'address.add-new' : '', { measure: () => measureNode(addNewRef.current), activate: () => setAdding(true), meta: { label: 'Add new address button', kind: 'button' } });
   const fieldError = (field: AddressField) => errors[field] ? <View><AppText accessibilityLiveRegion="polite" style={styles.error}>{errors[field]}</AppText>{errors[field]?.startsWith('Allow location') ? <Pressable accessibilityRole="button" accessibilityLabel="Open settings to allow location" onPress={() => { void Linking.openSettings().catch(() => undefined); }}><AppText style={styles.settingsLink}>Open Settings</AppText></Pressable> : null}</View> : null;
   const savedRefresh = useRefresh(async () => {
     const userId = profile?.userId;
@@ -289,7 +305,7 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
         <AppText style={shared.body}>{searchError}</AppText>
         <Button label="Retry" size="sm" variant="soft" onPress={() => void runSearch(searchQuery)} />
       </View>}
-      {suggestions.map(suggestion => <Pressable key={suggestion.id} onPress={() => selectSuggestion(suggestion)} accessibilityRole="button" accessibilityLabel={`Select ${suggestion.description}`}><AppText style={shared.body}>{suggestion.description}</AppText></Pressable>)}
+      {suggestions.map(suggestion => <PlaceSuggestionRow key={suggestion.id} suggestionId={suggestion.id} description={suggestion.description} onChoose={() => selectSuggestion(suggestion)} />)}
       {detailsPending && <View style={styles.searchStatus}><ActivityIndicator size="small" color={colors.green} /><AppText accessibilityLiveRegion="polite" style={shared.muted}>Loading place…</AppText></View>}
       {!!detailsError && <AppText style={shared.body}>{detailsError}</AppText>}
       <Button size="sm" label="Use current location" icon="locate-outline" variant="soft" loading={locating} onPress={() => void locate()} />
@@ -314,8 +330,8 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
     </View> : <View style={{ gap: 10 }}>
       {!!notice && <Card><AppText style={shared.body}>{notice}</AppText><Button label="Got it" size="sm" variant="soft" onPress={() => { setNotice(''); onClose(); }} /></Card>}
       {!!error && <AppText accessibilityLiveRegion="polite" style={styles.error}>{error}</AppText>}
-      {addresses.length === 0 ? <AppText style={shared.muted}>Add an address to see products available near you.</AppText> : addresses.map(address => <Pressable key={address.id} onPress={() => {if (locationRequired && !address.point) {setConfirming(address.id);onAddressSaved?.(address.id);setError('');setNotice('');} else void chooseAddress(address.id).then(() => {onLocationConfirmed?.(address.id);onClose();}).catch(() => setError(busy ? ORDER_CONFIRMATION_WAIT : 'Couldn’t select this address.'));}}><Card><AppText style={shared.label}>{address.line1} {selectedAddress === address.id ? '✓' : ''}</AppText><AppText style={shared.muted}>{[address.line2, address.pincode].filter(Boolean).join(', ')}</AppText>{locationRequired && !address.point && <AppText style={styles.error}>Location needed · Tap to confirm</AppText>}</Card></Pressable>)}
-      <Button label="Add address" variant="soft" fullWidth icon="add" onPress={() => setAdding(true)} />
+      {addresses.length === 0 ? <AppText style={shared.muted}>Add an address to see products available near you.</AppText> : addresses.map(address => <SavedAddressCard key={address.id} addressId={address.id} line1={address.line1} subText={[address.line2, address.pincode].filter(Boolean).join(', ')} selected={selectedAddress === address.id} locationNeeded={locationRequired && !address.point} active={visible} onChoose={() => {if (locationRequired && !address.point) {setConfirming(address.id);onAddressSaved?.(address.id);setError('');setNotice('');} else void chooseAddress(address.id).then(() => {onLocationConfirmed?.(address.id);onClose();}).catch(() => setError(busy ? ORDER_CONFIRMATION_WAIT : 'Couldn’t select this address.'));}} />)}
+      <View ref={addNewRef}><Button label="Add address" variant="soft" fullWidth icon="add" onPress={() => setAdding(true)} /></View>
     </View>}
   </BottomSheet>;
 }

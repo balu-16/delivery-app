@@ -290,3 +290,43 @@ test('external abort mid-plan prevents the real tap activation', async () => {
     expect(world.activated).not.toContain('product:v1.add');
   } finally { teardown(world); }
 });
+
+test('screenshot (Phase 2) is attached to each step request when capture succeeds', async () => {
+  const world = setupWorld();
+  try {
+    const seenImages: (string | undefined)[] = [];
+    const result = await runScreenAgent({
+      task: 'add milk',
+      locale: 'en',
+      getRoute: () => world.route,
+      captureImage: async () => 'A'.repeat(200),
+      stepApi: async (req) => {
+        seenImages.push(req.imageBase64);
+        return { action: 'done', say: 'Done.' };
+      },
+    });
+    expect(result.status).toBe('done');
+    expect(seenImages).toEqual(['A'.repeat(200)]);
+  } finally { teardown(world); }
+});
+
+test('capture failure degrades to snapshot-only and the loop still completes', async () => {
+  const world = setupWorld();
+  try {
+    const seenImages: (string | undefined)[] = [];
+    const result = await runScreenAgent({
+      task: 'add milk',
+      locale: 'en',
+      getRoute: () => world.route,
+      captureImage: async () => {
+        throw new Error('capture unavailable');
+      },
+      stepApi: async (req) => {
+        seenImages.push(req.imageBase64);
+        return { action: 'done', say: 'Done.' };
+      },
+    });
+    expect(result.status).toBe('done');
+    expect(seenImages).toEqual([undefined]);
+  } finally { teardown(world); }
+});

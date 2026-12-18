@@ -38,7 +38,7 @@ export const agentClient = {
     stream(`${path(threadId)}/resume`, { draftId, decision, locale, clientActionId }, signal, onEvent),
   currentRun: (threadId: string) => request<AgentRun | null>(`/threads/${encodeURIComponent(threadId)}/runs/current`),
   transcribe: (audioBase64: string) => request<{ text: string }>('/transcribe', 'POST', { audioBase64 }),
-  screenStep: (payload: { task: string; locale?: AgentLocale; snapshot: unknown; history?: unknown[] }, signal?: AbortSignal) =>
+  screenStep: (payload: { task: string; locale?: AgentLocale; snapshot: unknown; history?: unknown[]; imageBase64?: string }, signal?: AbortSignal) =>
     request<ScreenStepWireDecision>('/screen-step', 'POST', payload, signal),
   followRun: (threadId: string, runId: string, signal: AbortSignal, onEvent: (event: AgentEvent) => void, after?: string) =>
     stream(`${path(threadId)}/runs/${encodeURIComponent(runId)}/events${after ? `?after=${encodeURIComponent(after)}` : ''}`, undefined, signal, onEvent),

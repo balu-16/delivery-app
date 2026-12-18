@@ -44,13 +44,19 @@ const CartLineItem = memo(function CartLineItem({ variantId, name, variantName, 
   const onAcceptPrice = useCallback(() => { if (freshPrice) void updateCart(variantId, 0, undefined, freshPrice); }, [updateCart, variantId, freshPrice]);
   const onUseAvailable = useCallback(() => void updateCart(variantId, available-Number(quantity)), [updateCart, variantId, available, quantity]);
   const onRemove = useCallback(() => void updateCart(variantId, -Number(quantity)), [updateCart, variantId, quantity]);
-  return <View>
+  const rowRef = useRef<ComponentRef<typeof View>>(null);
+  const minusRef = useRef<ComponentRef<typeof View>>(null);
+  const plusRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget(`cart:item:${variantId}`, { measure: () => measureNode(rowRef.current), meta: { label: `${name} ${variantName} in cart`, kind: 'card' } });
+  useAgentTarget(`cart:item:${variantId}.minus`, { measure: () => measureNode(minusRef.current), activate: () => { if (!locked) onDecrement(); }, meta: { label: `Remove one ${name}`, kind: 'button' } });
+  useAgentTarget(`cart:item:${variantId}.plus`, { measure: () => measureNode(plusRef.current), activate: () => { if (!locked) onIncrement(); }, meta: { label: `Add one ${name}`, kind: 'button' } });
+  return <View ref={rowRef}>
     <Card>
       <View style={shared.row}>
         <CartPhoto path={image} name={name} />
         <View style={{flex:1}}><AppText style={shared.label}>{name}</AppText><AppText style={shared.muted}>{variantName}</AppText><AppText style={styles.price}>{formatPaise(unitPricePaise)} each</AppText>{saving && <View style={styles.saving} accessibilityLabel={`Saving ${name}`} accessibilityState={{busy:true}}><ActivityIndicator size="small" color={colors.green} /><AppText style={shared.muted}>Saving…</AppText></View>}</View>
         <View style={styles.sideCol}>
-          <View style={styles.stepper}><Button size="sm" variant="ghost" label="−" accessibilityLabel={`Remove one ${name}`} onPress={onDecrement} disabled={locked} /><AppText style={shared.label}>{quantity}</AppText><Button size="sm" variant="ghost" label="+" accessibilityLabel={`Add one ${name}`} onPress={onIncrement} disabled={locked} /></View>
+          <View style={styles.stepper}><View ref={minusRef}><Button size="sm" variant="ghost" label="−" accessibilityLabel={`Remove one ${name}`} onPress={onDecrement} disabled={locked} /></View><AppText style={shared.label}>{quantity}</AppText><View ref={plusRef}><Button size="sm" variant="ghost" label="+" accessibilityLabel={`Add one ${name}`} onPress={onIncrement} disabled={locked} /></View></View>
           {undoable && <Button label="Undo" variant="ghost" size="sm" accessibilityLabel={`Undo last change to ${name}`} disabled={locked} onPress={onUndo} />}
         </View>
       </View>
@@ -99,6 +105,10 @@ export default function Cart() {
   const lastFocusRef = useRef(0);
   const cartScreenRef = useRef<ComponentRef<typeof View>>(null);
   useAgentTarget('cart.screen', { measure: () => measureNode(cartScreenRef.current), meta: { label: 'Cart screen', kind: 'screen' } });
+  const reviewBtnRef = useRef<ComponentRef<typeof View>>(null);
+  const placeBtnRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('cart.review', { measure: () => measureNode(reviewBtnRef.current), activate: () => { if (!locked && pendingVariantIds.length === 0) review(); }, meta: { label: 'Review order button', kind: 'button' } });
+  useAgentTarget('cart.place-order', { measure: () => measureNode(placeBtnRef.current), meta: { label: 'Place order button', kind: 'sensitive' } });
   useEffect(() => { void refreshDeliverySettings().catch(() => undefined); }, [refreshDeliverySettings]);
   // Dedupe focus fetches: a silent revalidate is enough within 15s; pull-to-refresh still forces.
   // A pending placement also reconciles via placement-status on focus (no resubmit).
@@ -198,8 +208,8 @@ export default function Cart() {
       {!!checkoutError && <AppText style={styles.issue} accessibilityLiveRegion="polite">{checkoutError}</AppText>}
       {!!quote?.quote.referralClaimId && <AppText style={shared.muted}>Your referral free delivery is applied to this order.</AppText>}
       {quote && !quote.codAvailable && <AppText style={styles.issue} accessibilityLiveRegion="polite">Cash on delivery is not available for this order.</AppText>}
-      <Button label={quote ? 'Refresh order summary' : 'Review order'} variant="soft" fullWidth loading={reviewing} disabled={locked || pendingVariantIds.length > 0} onPress={review} />
-      {quote && <Button label={quote.quote.amountDuePaise === '0' ? 'Place order' : 'Place cash on delivery order'} fullWidth loading={placing} disabled={locked || cartBusy || !quote.codAvailable || quote.quote.issues.length > 0 || wrongAddress} onPress={() => void submit()} />}
+      <View ref={reviewBtnRef}><Button label={quote ? 'Refresh order summary' : 'Review order'} variant="soft" fullWidth loading={reviewing} disabled={locked || pendingVariantIds.length > 0} onPress={review} /></View>
+      {quote && <View ref={placeBtnRef}><Button label={quote.quote.amountDuePaise === '0' ? 'Place order' : 'Place cash on delivery order'} fullWidth loading={placing} disabled={locked || cartBusy || !quote.codAvailable || quote.quote.issues.length > 0 || wrongAddress} onPress={() => void submit()} /></View>}
       {locked && <AppText style={shared.muted} accessibilityLiveRegion="polite">{failed ? checkoutError : ORDER_CONFIRMATION_WAIT}</AppText>}
       </Card>
     </View> : undefined}

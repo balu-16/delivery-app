@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { AppState, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { Image } from 'expo-image';
@@ -19,6 +19,8 @@ import { useCustomer } from '@/src/store/customer';
 import { runPermissionsOnboarding } from '@/src/permissions/onboarding';
 import { VoiceOverlay } from '@/components/connected/VoiceOverlay';
 import { AgentActionOverlay } from '@/components/connected/AgentActionOverlay';
+import { setScreenCapture } from '@/src/agent/screen-capture';
+import { captureRef } from 'react-native-view-shot';
 import { indianPhoneE164, indianPhoneInput } from '@/src/utils/indian-phone';
 
 type Stage = 'login' | 'signup' | 'verify' | 'forgot' | 'reset' | 'newPassword';
@@ -63,6 +65,19 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // (notifications -> location -> microphone). Fire-and-forget: it must
   // never block or break the app shell.
   const profileUserId = useCustomer(state => state.profile?.userId);
+  // Phase-2 screenshot capture: photograph the signed-in app root (the
+  // overlays sit OUTSIDE the captured subtree, so the agent's own dot is
+  // never in its screenshot). Downscaled JPEG base64 for the screen-step
+  // model's visual verification; failures degrade to snapshot-only.
+  const shotNodeRef = useRef<unknown>(null);
+  useEffect(() => {
+    if (status !== 'signedIn') {
+      setScreenCapture(null);
+      return undefined;
+    }
+    setScreenCapture(() => captureRef(shotNodeRef.current as never, { format: 'jpg', quality: 0.6, width: 540, result: 'base64' }));
+    return () => setScreenCapture(null);
+  }, [status]);
   useEffect(() => {
     if (status === 'signedIn' && profileUserId) {
       void runPermissionsOnboarding(profileUserId).catch(() => undefined);
@@ -71,7 +86,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // VX5: the shell voice overlay owns the global wake session in place
   // (Hey Milo converses over any tab — no navigation to /agent).
   if (status === 'loading') return <HomeSkeletonShell />;
-  if (status === 'signedIn') return <>{children}<VoiceOverlay /><AgentActionOverlay /></>;
+  if (status === 'signedIn') return <><View ref={(node) => { shotNodeRef.current = node; }} style={{ flex: 1 }}>{children}</View><VoiceOverlay /><AgentActionOverlay /></>;
   if (status === 'unavailable') return (
     <View style={[styles.root, { paddingTop: insets.top + 24, paddingHorizontal: 24 }]}>
       <View style={styles.card}>

@@ -184,6 +184,43 @@ describe('ScreenStepService.decide', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  test('screenshot attaches as an image_url part; invalid/oversize images rejected pre-model', async () => {
+    const seen: unknown[] = [];
+    const capturing = {
+      invoke: async (messages: unknown[]) => {
+        seen.push(messages);
+        return { content: '{"action":"done","say":"Done."}' };
+      },
+    };
+    const svc = new ScreenStepService(stubConfig, { model: capturing });
+    const jpeg = Buffer.alloc(300, 7).toString('base64');
+    const decision = await svc.decide({ ...input, imageBase64: jpeg });
+    expect(decision.action).toBe('done');
+    const human = (seen[0] as { content: unknown }[])[1]!;
+    const parts = human.content as { type: string; image_url?: { url: string } }[];
+    expect(parts[0]!.type).toBe('text');
+    expect(parts[1]!.type).toBe('image_url');
+    expect(parts[1]!.image_url?.url).toBe(`data:image/jpeg;base64,${jpeg}`);
+
+    const callsBefore = seen.length;
+    await expect(svc.decide({ ...input, imageBase64: 'not base64!!' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(svc.decide({ ...input, imageBase64: 'A'.repeat(101) })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(
+      svc.decide({ ...input, imageBase64: `${'A'.repeat(100)}==` }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(svc.decide({ ...input, imageBase64: 'AAAA' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(
+      svc.decide({ ...input, imageBase64: Buffer.alloc(700000, 1).toString('base64') }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(seen.length).toBe(callsBefore);
+  });
+
   test('empty primary reply falls back to the fallback model', async () => {
     const primary = { invoke: async () => ({ content: '' }) };
     const fallback = {

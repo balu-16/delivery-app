@@ -26,7 +26,7 @@ export interface ScreenSnapshot {
   elements: ScreenSnapshotElement[];
 }
 
-const MAX_ELEMENTS = 60;
+const MAX_ELEMENTS = 80;
 /** The centre cow is the stop control — never offered as a target. */
 const EXCLUDED_IDS = new Set(['tab.milo']);
 

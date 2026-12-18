@@ -40,6 +40,8 @@ export type ScreenStepApi = (request: {
   locale: string;
   snapshot: ScreenSnapshot;
   history: ScreenHistoryEntry[];
+  /** JPEG base64 screenshot for visual verification (Phase 2), when capture succeeded. */
+  imageBase64?: string;
   signal?: AbortSignal;
 }) => Promise<ScreenDecision>;
 
@@ -126,6 +128,7 @@ export async function runScreenAgent(opts: {
   locale: string;
   getRoute: () => string;
   stepApi: ScreenStepApi;
+  captureImage?: () => Promise<string | null>;
   signal?: AbortSignal;
   maxSteps?: number;
   initialHistory?: ScreenHistoryEntry[];
@@ -154,6 +157,7 @@ async function runScreenLoop(
     locale: string;
     getRoute: () => string;
     stepApi: ScreenStepApi;
+    captureImage?: () => Promise<string | null>;
     signal?: AbortSignal;
   },
   history: ScreenHistoryEntry[],
@@ -169,6 +173,12 @@ async function runScreenLoop(
     if (opts.signal?.aborted) return { status: 'cancelled', history };
     const snapshot = await buildScreenSnapshot(opts.getRoute());
     if (opts.signal?.aborted) return { status: 'cancelled', history };
+    // Phase 2: attach a screenshot for visual verification when capture
+    // is available. Any capture failure degrades to snapshot-only.
+    const imageBase64 = opts.captureImage
+      ? (await opts.captureImage().catch(() => null)) ?? undefined
+      : undefined;
+    if (opts.signal?.aborted) return { status: 'cancelled', history };
     let decision: ScreenDecision;
     try {
       decision = await opts.stepApi({
@@ -176,6 +186,7 @@ async function runScreenLoop(
         locale: opts.locale,
         snapshot,
         history,
+        imageBase64,
         signal: opts.signal,
       });
     } catch {

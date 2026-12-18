@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -11,6 +11,7 @@ import DeliveryMap from '@/components/connected/DeliveryMap';
 import { CardListSkeleton, SkeletonBlock } from '@/components/animations/Skeleton';
 import { colors } from '@/constants/theme';
 import { customerDetailsApi, type CustomerOrder } from '@/src/api/customer';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 import { accessToken } from '@/src/auth/session';
 import { startOrderRealtime } from '@/src/orderRealtime';
 import { useCustomer } from '@/src/store/customer';
@@ -36,6 +37,10 @@ export default function OrderDetailPage() {
   const reorder = useCustomer(s => s.reorder);
   const busy = useCustomer(s => s.orderBusyId !== null);
   const orderBusyId = useCustomer(s => s.orderBusyId);
+  const codeBtnRef = useRef<ComponentRef<typeof View>>(null);
+  const cancelBtnRef = useRef<ComponentRef<typeof View>>(null);
+  const cancelConfirmRef = useRef<ComponentRef<typeof View>>(null);
+  const reorderBtnRef = useRef<ComponentRef<typeof View>>(null);
   const justPlaced = useCustomer(s => s.lastOrder);
 
   const [order, setOrder] = useState<CustomerOrder | null>(cached ?? null);
@@ -182,6 +187,11 @@ export default function OrderDetailPage() {
     if (ok) router.push('/cart');
   };
 
+  useAgentTarget('orders.delivery-code', { measure: () => measureNode(codeBtnRef.current), activate: () => { void showCode(); }, meta: { label: 'Show delivery code button', kind: 'button' } });
+  useAgentTarget('orders.cancel', { measure: () => measureNode(cancelBtnRef.current), meta: { label: 'Cancel order button', kind: 'sensitive' } });
+  useAgentTarget('orders.cancel-confirm', { measure: () => measureNode(cancelConfirmRef.current), meta: { label: 'Yes cancel order button', kind: 'sensitive' } });
+  useAgentTarget('orders.reorder', { measure: () => measureNode(reorderBtnRef.current), activate: () => { if (busy && orderBusyId !== order?.orderId) return; void handleReorder(); }, meta: { label: 'Add items to cart again (reorder) button', kind: 'button' } });
+
   if (!valid || !orderId) {
     return (
       <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
@@ -277,17 +287,17 @@ export default function OrderDetailPage() {
             <>
               <AppText style={shared.label}>Delivery progress</AppText>
               {tracking ? <AppText style={shared.body}>{tracking}</AppText> : <View accessibilityLabel="Loading delivery progress" accessibilityState={{ busy: true }}><SkeletonBlock width="75%" height={14} /></View>}
-              <Button label="Show delivery code" variant="soft" size="sm" onPress={() => void showCode()} />
+              <View ref={codeBtnRef} style={{ alignSelf: 'flex-start' }}><Button label="Show delivery code" variant="soft" size="sm" onPress={() => void showCode()} /></View>
               {!!code && <AppText style={shared.label}>{code}</AppText>}
               {cancellable && (
                 confirmCancel ? (
                   <><AppText style={shared.body}>Cancel this order?</AppText>
                     <View style={shared.row}>
-                      <Button label="Yes, cancel" size="sm" loading={busy && orderBusyId === order.orderId} disabled={busy && orderBusyId !== order.orderId} onPress={() => void handleCancel()} />
+                      <View ref={cancelConfirmRef}><Button label="Yes, cancel" size="sm" loading={busy && orderBusyId === order.orderId} disabled={busy && orderBusyId !== order.orderId} onPress={() => void handleCancel()} /></View>
                       <Button label="Keep order" variant="ghost" size="sm" onPress={() => setConfirmCancel(false)} />
                     </View></>
                 ) : (
-                  <Button label="Cancel order" variant="outline" size="sm" onPress={() => setConfirmCancel(true)} />
+                  <View ref={cancelBtnRef}><Button label="Cancel order" variant="outline" size="sm" onPress={() => setConfirmCancel(true)} /></View>
                 )
               )}
             </>
@@ -296,7 +306,7 @@ export default function OrderDetailPage() {
             <>
               <AppText style={shared.label}>Delivered</AppText>
               <AppText style={shared.body}>Your order is complete. Totals are shown above.</AppText>
-              <Button label="Add items to cart again" variant="soft" fullWidth loading={busy && orderBusyId === order.orderId} disabled={busy && orderBusyId !== order.orderId} onPress={() => void handleReorder()} />
+              <View ref={reorderBtnRef}><Button label="Add items to cart again" variant="soft" fullWidth loading={busy && orderBusyId === order.orderId} disabled={busy && orderBusyId !== order.orderId} onPress={() => void handleReorder()} /></View>
               {/* RECEIPT HOOK — plan2 approval is PENDING. Do not build preview/PDF here.
                   Integration point: after approval, render receipt summary + download with
                   separate download loading state. Keep this page’s totals authoritative. */}
