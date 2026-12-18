@@ -46,12 +46,13 @@ async function readOptOut(userId: string): Promise<boolean> {
   try { return (await SecureStore.getItemAsync(OPT_OUT_KEY)) === userId; } catch { return false; }
 }
 async function clearOptOut(): Promise<void> {
-  try { await SecureStore.deleteItemAsync(OPT_OUT_KEY); } catch { /* non-fatal */ }
+  // Rethrows on failure so callers can retry/verify — never swallow.
+  await SecureStore.deleteItemAsync(OPT_OUT_KEY);
 }
 async function readDevice(): Promise<DeviceRecord | null> {
-  const raw = await SecureStore.getItemAsync(DEVICE_KEY);
-  if (!raw) return null;
   try {
+    const raw = await SecureStore.getItemAsync(DEVICE_KEY);
+    if (!raw) return null;
     const value = JSON.parse(raw) as DeviceRecord;
     if (typeof value.userId !== 'string' || !Array.isArray(value.tokens) || !value.tokens.length || value.tokens.some(token => typeof token !== 'string' || token.length < 16) || !value.tokens.includes(value.primary)) throw new Error('Invalid device record');
     return value;
@@ -120,7 +121,11 @@ async function synchronize(userId:string, expected:number, askPermission:boolean
       // Clear the in-app opt-out only AFTER registration succeeded — a
       // failed explicit Enable must not silently lose the user's OFF.
       if (askPermission && expected === generation) {
-        try { await clearOptOut(); } catch { try { await clearOptOut(); } catch { /* retry next enable */ } }
+        let cleared = false;
+        for (let attempt = 0; attempt < 2 && !cleared; attempt += 1) {
+          try { await clearOptOut(); cleared = !(await readOptOut(userId)); } catch { /* retry once */ }
+        }
+        if (!cleared && expected === generation) setStatus('available','Alerts are off on this device.');
       }
     } catch {
       if (!suspended && expected === generation) setStatus('error','Couldn’t enable delivery alerts.');
@@ -156,25 +161,25 @@ export function enablePushNotifications(userId:string) { return synchronize(user
 export async function disablePushNotifications(userId:string) {
   if (Platform.OS !== 'android' || suspended) return;
   suspended = true;
-  let optedOut = false;
+  let optOutWritten = false;
   try {
-    optedOut = await serial(async () => {
-      // Persist OFF first: even if a later step fails, background syncs
-      // must not silently re-register. The no-record case still opts out
-      // so the settings toggle can never get stuck re-enabling.
-      await SecureStore.setItemAsync(OPT_OUT_KEY, userId);
+    await serial(async () => {
       const saved = await readDevice();
-      if (!saved) return true;
-      if (saved.userId !== userId) throw new Error('Notification settings belong to another account.');
+      if (saved && saved.userId !== userId) throw new Error('Notification settings belong to another account.');
+      // Persist OFF before unregistering: even if a later step fails,
+      // background syncs must not silently re-register. The no-record
+      // case still opts out so the toggle can never get stuck.
+      await SecureStore.setItemAsync(OPT_OUT_KEY, userId);
+      optOutWritten = true;
+      if (!saved) return;
       const sessionToken = await accessToken();
       for (const token of saved.tokens) await unregister(token,sessionToken);
       await SecureStore.deleteItemAsync(DEVICE_KEY);
-      return true;
     });
     registeredTokenOk = null;
     setStatus('available','Alerts are off on this device.');
   } catch {
-    if (optedOut) setStatus('available','Alerts are off on this device.');
+    if (optOutWritten) setStatus('available','Couldn’t turn off delivery alerts.');
     else setStatus('enabled','Couldn’t turn off delivery alerts.');
   } finally {suspended = false;}
 }

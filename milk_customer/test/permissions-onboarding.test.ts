@@ -16,7 +16,7 @@ jest.mock('../src/notifications/push', () => {
   const usePushStatus = Object.assign(() => ({ status: mockPushState.status, message: '' }), {
     getState: () => ({ status: mockPushState.status }),
   });
-  return { enablePushNotifications: jest.fn(async () => undefined), usePushStatus, pushPermissionGranted: jest.fn(async () => false) };
+  return { enablePushNotifications: jest.fn(async () => undefined), usePushStatus, pushPermissionGranted: jest.fn(async () => false), pushPermissionState: jest.fn(async () => ({ granted: false, canAskAgain: true })) };
 });
 jest.mock('../src/agent/voice-native', () => ({
   voiceSupported: jest.fn(() => true),

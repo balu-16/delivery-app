@@ -79,7 +79,10 @@ test('turns off delivery alerts and preserves the record if revocation fails', a
   await waitFor(() => expect(usePushStatus.getState().status).toBe('enabled'));
   api.unregisterDevice.mockRejectedValueOnce(new TypeError('offline'));
   await disablePushNotifications('user-1');
-  expect(usePushStatus.getState().status).toBe('enabled');
+  // Opt-out is persisted first, so locally OFF even though the server
+  // revoke failed — status must not falsely claim 'enabled'.
+  expect(usePushStatus.getState().status).toBe('available');
+  expect(usePushStatus.getState().message).toBe('Couldn’t turn off delivery alerts.');
   expect(deviceRecord()).not.toBeNull();
   await disablePushNotifications('user-1');
   expect(usePushStatus.getState().status).toBe('available');
