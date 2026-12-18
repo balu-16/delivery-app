@@ -40,8 +40,10 @@ import { MiloOrb } from '@/components/connected/MiloOrb';
 import { BackButton } from '@/components/connected/BackButton';
 import { useVoiceSessionStore } from '@/store/voiceSessionStore';
 import { joinMessageDelta } from '@/src/agent/message-text';
-import { miloGreetingFor, orbPressAction, VoiceConversationController, type VoiceState } from '@/src/agent/voice';
+import { orbPressAction, VoiceConversationController, type VoiceState } from '@/src/agent/voice';
 import { createNativeVoicePorts, requestVoiceAccess, voiceAccessGranted, voiceSupported } from '@/src/agent/voice-native';
+import { useAgentUiStore } from '@/store/agentUiStore';
+import { addressFlow, cartFlow, orderReviewFlow, searchAndAddFlow, showProductsFlow, ticketFlow, trackOrderFlow } from '@/src/agent/ui-flows';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { images } from '@/constants/assets';
 
@@ -90,7 +92,6 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [micBlocked, setMicBlocked] = useState(false);
   const [voiceInterim, setVoiceInterim] = useState('');
-  const [ttsNotice, setTtsNotice] = useState(false);
   const voiceController = useRef<VoiceConversationController | null>(null);
   // VX8-4: cow-tap (interrupt) handler refs for the shared voice-session store.
   const cowTapRef = useRef<(() => void) | null>(null);
@@ -329,7 +330,6 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
         hasReply = true;
         if (!activeTools.length && !waitingForConfirmation) setStatus('');
         setThread(current => current ? { ...current, messages: current.messages.map(message => message.id === temporaryId ? { ...message, text: joinMessageDelta(message.text, delta) } : message) } : current);
-        voiceController.current?.handleAgentDelta(delta);
       }
       if (event.event === 'card') {
         const card = extractCard(event.data);
@@ -353,6 +353,13 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
           const action = pendingDecision.current?.draftId === details.id && pendingDecision.current.decision === decision
             ? pendingDecision.current : { draftId: details.id, decision, clientActionId: randomUUID() };
           pendingDecision.current = action;
+          if (decision === 'approve') {
+            const isOrderConfirm = thread?.messages.some(message => message.cards.some(card => card.type === 'order_confirm' && typeof card.payload.draftId === 'string' && card.payload.draftId === details.id));
+            if (isOrderConfirm) {
+              const review = await useAgentUiStore.getState().runPlan(orderReviewFlow(t));
+              if (review.status === 'cancelled') { runFailure = 'USER_CANCELLED'; setError(t.taskStopped); return; }
+            }
+          }
           await agentClient.resume(threadId, details.id, decision, locale, abort.signal, onEvent, action.clientActionId);
         }
         else await agentClient.followRun(threadId, details.id, abort.signal, onEvent);
@@ -435,13 +442,10 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       controller = new VoiceConversationController({
         ...ports,
         locale,
-        greeting: () => miloGreetingFor(profileNameRef.current, t.miloGreeting, t.miloGreetingNoName),
-        thinkingFillers: () => [t.thinkingFiller1, t.thinkingFiller2, t.thinkingFiller3],
         onSend: text => voiceSend.current(text),
         onState: (state, interim) => {
           setVoiceState(state);
           setVoiceInterim(interim);
-          setTtsNotice(controller.hasTtsError());
           // VX8-4: mirror into the shared store (chat orb unchanged — it
           // still reads the local state above).
           useVoiceSessionStore.getState().setVoiceState(state, interim, controller.active);
@@ -622,9 +626,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       if (blocker) {
         const message = blocker === 'archived' ? t.archived : blocker === 'cartBusy' ? t.cartUpdatePending : t.voiceBusy;
         setError(message);
-        // VX4: speak the blocker instead of silently interrupt()ing back
-        // to listening — the user hears why their words were not sent.
-        voiceController.current?.say(message);
+        voiceController.current?.interrupt();
         return;
       }
       send(text);
@@ -656,6 +658,34 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   }, [pendingContinuation, addressList, thread, busy, streaming, cardStorageReady, recoverCardAction]);
   const cardAction = async (cardId: string, action: string, payload: Record<string, unknown>) => {
     if (!thread) return;
+    const lookupProductName = (variantId: string): string => {
+      const pickName = (item: Record<string, unknown>): string => {
+        for (const key of ['name', 'productName', 'label', 'variantName']) {
+          const value = item[key];
+          if (typeof value === 'string' && value) return value;
+        }
+        return '';
+      };
+      for (const message of thread.messages) {
+        for (const card of message.cards) {
+          for (const listKey of ['items', 'variants', 'options']) {
+            const list = card.payload[listKey];
+            if (!Array.isArray(list)) continue;
+            for (const raw of list) {
+              if (raw && typeof raw === 'object') {
+                const item = raw as Record<string, unknown>;
+                const nested = item.payload && typeof item.payload === 'object' ? item.payload as Record<string, unknown> : null;
+                if (item.variantId === variantId || nested?.variantId === variantId) {
+                  const foundName = pickName(item) || (nested ? pickName(nested) : '');
+                  if (foundName) return foundName;
+                }
+              }
+            }
+          }
+        }
+      }
+      return '';
+    };
     if (action === 'open_screen') {
       if (payload.screen === 'addresses') {
         const original = lastShoppingRequest(thread.messages);
@@ -675,15 +705,28 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
           focus: payload.focus === 'line1' || payload.focus === 'pincode' || payload.focus === 'phone' ? payload.focus : undefined,
         });
         setAddressOpen(true);
+        void useAgentUiStore.getState().runPlan(addressFlow(t, {
+          contact: typeof payload.contact === 'string' ? payload.contact : profileName || undefined,
+          line1: typeof payload.line1 === 'string' ? payload.line1 : undefined,
+          line2: typeof payload.line2 === 'string' ? payload.line2 : undefined,
+          pincode: typeof payload.pincode === 'string' ? payload.pincode : undefined,
+          phone: typeof payload.phone === 'string' ? payload.phone : undefined,
+        }));
       }
-      else if (payload.screen === 'cart') router.push('/cart' as Href);
-      else if (payload.screen === 'products') router.push('/products' as Href);
+      else if (payload.screen === 'cart') { router.push('/cart' as Href); void useAgentUiStore.getState().runPlan(cartFlow(t)); }
+      else if (payload.screen === 'products') { router.push('/products' as Href); void useAgentUiStore.getState().runPlan(showProductsFlow(t)); }
       else if (payload.screen === 'orders') {
-        const oid = typeof payload.orderId === 'string' && /^[\\da-f]{8}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{12}$/i.test(payload.orderId) ? payload.orderId : null;
+        const oid = typeof payload.orderId === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(payload.orderId) ? payload.orderId : null;
         if (oid) router.push({ pathname: '/orders/[orderId]', params: { orderId: oid } } as Href);
         else router.push('/my-dairy' as Href);
+        if (!oid) void useAgentUiStore.getState().runPlan(trackOrderFlow(t));
       }
-      else if (payload.screen === 'support') router.push({ pathname: '/support', params: typeof payload.orderId === 'string' ? { orderId: payload.orderId as string } : {} } as Href);
+      else if (payload.screen === 'support') {
+        router.push({ pathname: '/support', params: typeof payload.orderId === 'string' ? { orderId: payload.orderId as string } : {} } as Href);
+        void useAgentUiStore.getState().runPlan(ticketFlow(t, {
+          message: typeof payload.message === 'string' ? payload.message : typeof payload.text === 'string' ? payload.text : undefined,
+        }));
+      }
       return;
     }
     if (streaming || busy || cardActionInFlight.current) {
@@ -710,6 +753,17 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       if (!variantId || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100) {
         setError('That choice looks incomplete. Please pick a size and quantity again.');
         throw new Error('CHOICE_INVALID');
+      }
+      {
+        const choiceName = lookupProductName(variantId);
+        if (choiceName) {
+          cardActionInFlight.current = true;
+          let flow;
+          try {
+            flow = await useAgentUiStore.getState().runPlan(searchAndAddFlow(t, { query: choiceName, name: choiceName, variantId }));
+          } finally { cardActionInFlight.current = false; }
+          if (flow.status === 'cancelled') { setError(t.taskStopped); throw new Error('USER_STOPPED'); }
+        }
       }
       const current: PendingCartChoice = old ?? { cardId, choiceId, choiceVersion, variantId, quantity, actionId: randomUUID() };
       const decision = { choiceId, choiceVersion, variantId, quantity };
@@ -749,6 +803,18 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       return;
     }
     if (action !== 'add_to_cart') return;
+    {
+      const variantId = typeof payload.variantId === 'string' ? payload.variantId : '';
+      const productName = variantId ? lookupProductName(variantId) : '';
+      if (variantId && productName) {
+        cardActionInFlight.current = true;
+        let flow;
+        try {
+          flow = await useAgentUiStore.getState().runPlan(searchAndAddFlow(t, { query: productName, name: productName, variantId }));
+        } finally { cardActionInFlight.current = false; }
+        if (flow.status === 'cancelled') { setError(t.taskStopped); return; }
+      }
+    }
     const current: PendingCardAction = old ?? { cardId, action, payload: encoded, id: randomUUID() };
     pendingCardAction.current = current;
     cardActionInFlight.current = true;
@@ -831,7 +897,6 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       {recoverChoice && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart choice needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const choice = pendingChoice.current; if (choice) void cardAction(choice.cardId, 'cart_choice', { choiceId: choice.choiceId, choiceVersion: choice.choiceVersion, variantId: choice.variantId, quantity: choice.quantity }).catch(() => undefined); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
       {!!error && <View style={styles.errorRow}><Text style={styles.error}>{error}</Text>{micBlocked ? <Pressable onPress={() => { void Linking.openSettings().catch(() => undefined); }}><Text style={styles.link}>{t.openSettings}</Text></Pressable> : canRetry ? <Pressable onPress={() => send(pending.current?.text)}><Text style={styles.link}>{t.retry}</Text></Pressable> : consent === 'loading' ? <Pressable onPress={() => { setError(''); setLoadAttempt(value => value + 1); }}><Text style={styles.link}>{t.retry}</Text></Pressable> : null}</View>}
       {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}><Pressable style={[styles.voiceButton, (dictating || voiceState !== 'idle') && styles.voiceButtonActive]} accessibilityRole="button" accessibilityLabel={dictating ? t.dictationStop : voiceState !== 'idle' ? t.stop : t.voiceWakeHint} onPress={() => (dictationActive() ? void toggleDictation() : void toggleVoice())} onLongPress={() => void toggleDictation()}><Ionicons name={dictating ? 'stop' : voiceState !== 'idle' ? 'mic-off-outline' : 'mic-outline'} size={20} color="#fff" /></Pressable><TextInput style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} placeholderTextColor="#98866F" /><Pressable style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
-      {ttsNotice ? <Text style={styles.status}>{t.ttsUnavailable}</Text> : null}
     </KeyboardAvoidingView>}
     {consent === 'accepted' && thread?.status !== 'archived' ? <MiloOrb state={voiceState} label={voiceLabel} accessibilityLabel={voiceLabel ?? t.voiceWakeHint} onPress={pressOrb} /> : null}
     <AddressPanel visible={addressOpen} seed={addressSeed} onClose={() => setAddressOpen(false)} onAddressSaved={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:true,selected:false});}} onLocationConfirmed={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:false,selected:true});}} />

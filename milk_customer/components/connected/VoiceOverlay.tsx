@@ -19,7 +19,7 @@ import {
   voiceSupported,
   type NativeVoicePorts,
 } from '@/src/agent/voice-native';
-import { miloGreetingFor, VoiceConversationController, type VoiceState } from '@/src/agent/voice';
+import { VoiceConversationController, type VoiceState } from '@/src/agent/voice';
 import { agentRunErrorMessage } from '@/src/api/messages';
 import { useCustomer } from '@/src/store/customer';
 import { useVoiceSessionStore } from '@/store/voiceSessionStore';
@@ -58,7 +58,6 @@ export function VoiceOverlay() {
   // VX8-3: gate failure made visible (was a silent retry loop — Home wake
   // simply never started with no way to tell or fix it on-device).
   const [gateNote, setGateNote] = useState<'permission' | 'consent' | 'unsupported' | null>(null);
-  const [ttsNotice, setTtsNotice] = useState(false);
   const [interim, setInterim] = useState('');
   const [answer, setAnswer] = useState('');
   const [card, setCard] = useState<AgentCard | null>(null);
@@ -131,7 +130,6 @@ export function VoiceOverlay() {
           const delta = event.data.text;
           if (typeof delta === 'string') {
             setAnswer(prev => joinMessageDelta(prev, delta));
-            controllerRef.current?.handleAgentDelta(delta);
           }
         } else if (event.event === 'card') {
           const next = extractCard(event.data);
@@ -152,7 +150,7 @@ export function VoiceOverlay() {
     if (!failure && choiceCardId) {
       setCard(current => (current?.cardId === choiceCardId ? null : current));
     }
-    if (failure) controllerRef.current?.say(failure);
+    if (failure) { setAnswer(failure); controllerRef.current?.interrupt(); }
     else controllerRef.current?.handleAgentTurnComplete();
   };
   const runTurnRef = useRef(runTurn);
@@ -181,13 +179,10 @@ export function VoiceOverlay() {
     controller = new VoiceConversationController({
       ...ports,
       locale: localeRef.current,
-      greeting: () => miloGreetingFor(profileNameRef.current, stringsRef.current.miloGreeting, stringsRef.current.miloGreetingNoName),
-      thinkingFillers: () => [stringsRef.current.thinkingFiller1, stringsRef.current.thinkingFiller2, stringsRef.current.thinkingFiller3],
       onSend: text => { void runTurnRef.current(text); },
       onState: (state, interimText) => {
         setVoiceState(state);
         setInterim(interimText);
-        setTtsNotice(controller.hasTtsError());
         // VX8-4: mirror into the shared store so the TabBar cow ring tracks
         // this session on every tab screen.
         useVoiceSessionStore.getState().setVoiceState(state, interimText, controller.active);
@@ -225,7 +220,6 @@ export function VoiceOverlay() {
     setAnswer('');
     setInterim('');
     setGateNote(null);
-    setTtsNotice(false);
     const controller = controllerRef.current;
     if (controller) {
       controller.stop();
@@ -335,7 +329,7 @@ export function VoiceOverlay() {
       const variantId = typeof payload.variantId === 'string' ? payload.variantId : '';
       const quantity = typeof payload.quantity === 'number' ? payload.quantity : NaN;
       if (!variantId || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100) {
-        controllerRef.current?.say('Please pick a size and quantity in chat.');
+        setAnswer('Please pick a size and quantity in chat.');
         return;
       }
       decision = { choiceId, choiceVersion, variantId, quantity };
@@ -377,10 +371,9 @@ export function VoiceOverlay() {
       }
       if (cardRef.current?.cardId === cardId) cardRef.current = null;
       setCard(current => (current?.cardId === cardId ? null : current));
-      controllerRef.current?.say('Added to cart.');
       void useCustomer.getState().refreshCart();
     } catch {
-      controllerRef.current?.say('I could not add that. Please review it in chat.');
+      setAnswer('I could not add that. Please review it in chat.');
     } finally {
       cardBusyRef.current = false;
       setCardBusy(false);
@@ -430,7 +423,6 @@ export function VoiceOverlay() {
           {!!(interim.trim() || answer.trim()) && (
             <AppText style={styles.answer} numberOfLines={4}>{interim.trim() || answer}</AppText>
           )}
-          {ttsNotice ? <AppText style={styles.diag}>{t.ttsUnavailable}</AppText> : null}
           {card ? (
             <ScrollView style={styles.cardScroll} keyboardShouldPersistTaps="handled">
               <AssistantCard

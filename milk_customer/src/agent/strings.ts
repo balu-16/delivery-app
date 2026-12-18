@@ -29,6 +29,12 @@ const en = {
   voicePermissionDenied: 'Microphone permission is needed for voice chat. Tap Allow, or enable it in Settings.', voiceUnsupported: 'Voice chat is not available on this device.', voiceGateConsent: 'Voice needs your OK first. Tap to open Milo chat.', openSettings: 'Open Settings',
   voiceBusy: 'Finish the previous request before continuing.', cartUpdatePending: 'Finish the previous cart update before continuing.',
   ttsUnavailable: 'Voice playback is unavailable right now. Replies will appear as text.',
+  agentWorking: 'Milo is working — double-tap anywhere to stop', agentStop: 'Stop', doneShort: 'Done.',
+  taskSearching: 'Searching for {query}…', taskAdding: 'Adding {name} to your cart…', taskAdded: 'Added to your cart.',
+  taskShowingCart: 'Here is your cart.', taskProducts: 'Here are the products.',
+  taskAddressCheck: 'Check the address, then tap Save address.', taskTicketCheck: 'Check your message, then tap Send request.',
+  taskOrderReview: 'Please review your order and confirm.', taskOffers: 'Here are the available offers.',
+  taskTracking: 'Here is your order.', taskStopped: 'Stopped. Nothing was changed.',
 } as const;
 export type AgentDictionary = { [K in keyof typeof en]: string };
 type Dictionary = AgentDictionary;
@@ -63,6 +69,12 @@ const hi: Dictionary = {
   voicePermissionDenied: 'वॉयस चैट के लिए माइक्रोफ़ोन अनुमति आवश्यक है। अनुमति दें या सेटिंग्स में चालू करें।', voiceUnsupported: 'इस डिवाइस पर वॉयस चैट उपलब्ध नहीं है।', voiceGateConsent: 'वॉयस के लिए पहले आपकी अनुमति चाहिए। मिलो चैट खोलने के लिए टैप करें।', openSettings: 'सेटिंग्स खोलें',
   voiceBusy: 'जारी रखने से पहले पिछला अनुरोध पूरा करें।', cartUpdatePending: 'जारी रखने से पहले पिछला कार्ट अपडेट पूरा करें।',
   ttsUnavailable: 'वॉयस प्लेबैक अभी उपलब्ध नहीं है। जवाब टेक्स्ट में दिखेंगे।',
+  agentWorking: 'मिलो काम कर रहा है — रोकने के लिए कहीं भी दो बार टैप करें', agentStop: 'रोकें', doneShort: 'हो गया।',
+  taskSearching: '{query} खोजा जा रहा है…', taskAdding: '{name} को कार्ट में जोड़ा जा रहा है…', taskAdded: 'कार्ट में जोड़ा गया।',
+  taskShowingCart: 'यह आपकी कार्ट है।', taskProducts: 'यहाँ प्रोडक्ट्स हैं।',
+  taskAddressCheck: 'पता देखें, फिर Save address पर टैप करें।', taskTicketCheck: 'अपना संदेश देखें, फिर Send request पर टैप करें।',
+  taskOrderReview: 'कृपया अपना ऑर्डर देखें और पुष्टि करें।', taskOffers: 'यहाँ उपलब्ध ऑफर्स हैं।',
+  taskTracking: 'यह आपका ऑर्डर है।', taskStopped: 'रोका गया। कुछ नहीं बदला।',
 };
 const te: Dictionary = {
   title: 'సహాయకుడు', close: 'మూసివేయి', newChat: 'కొత్త సంభాషణ', input: 'మీ ఆర్డర్ లేదా ఉత్పత్తుల గురించి అడగండి', send: 'పంపు', stop: 'ఆపు',
@@ -95,6 +107,12 @@ const te: Dictionary = {
   voicePermissionDenied: 'వాయిస్ చాట్‌కు మైక్రోఫోన్ అనుమతి అవసరం. అనుమతించండి లేదా సెట్టింగ్స్‌లో ఆన్ చేయండి.', voiceUnsupported: 'ఈ పరికరంలో వాయిస్ చాట్ అందుబాటులో లేదు.', voiceGateConsent: 'వాయిస్‌కు ముందుగా మీ అనుమతి కావాలి. మిలో చాట్ తెరవడానికి నొక్కండి.', openSettings: 'సెట్టింగ్స్ తెరవండి',
   voiceBusy: 'కొనసాగించే ముందు మునుపటి అభ్యర్థనను పూర్తి చేయండి.', cartUpdatePending: 'కొనసాగించే ముందు మునుపటి కార్ట్ నవీకరణను పూర్తి చేయండి.',
   ttsUnavailable: 'వాయిస్ ప్లేబ్యాక్ ప్రస్తుతం అందుబాటులో లేదు. సమాధానాలు టెక్స్ట్‌గా కనిపిస్తాయి.',
+  agentWorking: 'మిలో పని చేస్తోంది — ఆపడానికి ఎక్కడైనా రెండుసార్లు నొక్కండి', agentStop: 'ఆపు', doneShort: 'అయింది.',
+  taskSearching: '{query} కోసం వెతుకుతోంది…', taskAdding: '{name}ని కార్ట్‌లో చేరుస్తోంది…', taskAdded: 'కార్ట్‌లో చేర్చబడింది.',
+  taskShowingCart: 'ఇది మీ కార్ట్.', taskProducts: 'ఇవి ప్రొడక్ట్‌లు.',
+  taskAddressCheck: 'చిరునామాను చూసి Save address నొక్కండి.', taskTicketCheck: 'మీ సందేశాన్ని చూసి Send request నొక్కండి.',
+  taskOrderReview: 'దయచేసి మీ ఆర్డర్‌ను చూసి నిర్ధారించండి.', taskOffers: 'ఇవి అందుబాటులో ఉన్న ఆఫర్‌లు.',
+  taskTracking: 'ఇది మీ ఆర్డర్.', taskStopped: 'ఆపివేయబడింది. ఏమీ మారలేదు.',
 };
 const dictionaries: Record<'en' | 'hi' | 'te', Dictionary> = { en, hi, te };
 export function agentStrings(locale?: string | null): Dictionary {

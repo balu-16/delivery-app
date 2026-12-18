@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Linking, Pressable, RefreshControl, StyleSheet, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
 import { AppText } from '@/components/ui/AppText';
@@ -11,6 +11,7 @@ import { requestMessage } from '@/src/api/messages';
 import { customerPlacesApi, type PlaceSuggestion } from '@/src/api/customer';
 import { accessToken } from '@/src/auth/session';
 import { useCustomer } from '@/src/store/customer';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { addressErrors, type AddressErrors, type AddressField } from '@/src/utils/address-validation';
 import { indianPhoneE164, indianPhoneInput } from '@/src/utils/indian-phone';
@@ -179,6 +180,19 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
     if (seed?.focus === 'line1') setErrors({ line1: 'Enter the street address.' });
   }, [visible, seed, refreshAddresses, refreshDeliverySettings]);
   const clearField = (field: AddressField) => setErrors(previous => ({ ...previous, [field]: undefined }));
+  const contactRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const line1Ref = useRef<ComponentRef<typeof TextInput>>(null);
+  const line2Ref = useRef<ComponentRef<typeof TextInput>>(null);
+  const pincodeRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const phoneRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const saveRef = useRef<ComponentRef<typeof View>>(null);
+  const panelActive = visible && adding;
+  useAgentTarget(panelActive ? 'address.contact' : '', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); } });
+  useAgentTarget(panelActive ? 'address.line1' : '', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); } });
+  useAgentTarget(panelActive ? 'address.line2' : '', { measure: () => measureNode(line2Ref.current), focus: () => line2Ref.current?.focus(), setText: (value) => { setLine2(value.slice(0, 200)); clearField('line2'); } });
+  useAgentTarget(panelActive ? 'address.pincode' : '', { measure: () => measureNode(pincodeRef.current), focus: () => pincodeRef.current?.focus(), setText: (value) => { setPincode(value.slice(0, 6)); clearField('pincode'); } });
+  useAgentTarget(panelActive ? 'address.phone' : '', { measure: () => measureNode(phoneRef.current), focus: () => phoneRef.current?.focus(), setText: (value) => { setPhone(indianPhoneInput(value.slice(0, 15))); clearField('phone'); } });
+  useAgentTarget(panelActive ? 'address.save' : '', { measure: () => measureNode(saveRef.current) });
   const fieldError = (field: AddressField) => errors[field] ? <View><AppText accessibilityLiveRegion="polite" style={styles.error}>{errors[field]}</AppText>{errors[field]?.startsWith('Allow location') ? <Pressable accessibilityRole="button" accessibilityLabel="Open settings to allow location" onPress={() => { void Linking.openSettings().catch(() => undefined); }}><AppText style={styles.settingsLink}>Open Settings</AppText></Pressable> : null}</View> : null;
   const savedRefresh = useRefresh(async () => {
     const userId = profile?.userId;
@@ -283,19 +297,19 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
       {!!selectedPlace && <AppText style={shared.muted}>Selected: {selectedPlace}</AppText>}
       {!!deviceLocation && <AppText style={shared.muted}>{deviceLocation}</AppText>}
       {fieldError('location')}
-      <TextInput style={[shared.input, errors.line1 && styles.invalid]} placeholder="House and street" value={line1} onChangeText={value => { setLine1(value); clearField('line1'); }} maxLength={200} accessibilityLabel="House and street" placeholderTextColor="#98866F" />
+      <TextInput ref={line1Ref} style={[shared.input, errors.line1 && styles.invalid]} placeholder="House and street" value={line1} onChangeText={value => { setLine1(value); clearField('line1'); }} maxLength={200} accessibilityLabel="House and street" placeholderTextColor="#98866F" />
       {fieldError('line1')}
-      <TextInput style={[shared.input, errors.line2 && styles.invalid]} placeholder="Area and landmark (optional)" value={line2} onChangeText={value => { setLine2(value); clearField('line2'); }} maxLength={200} accessibilityLabel="Area and landmark" placeholderTextColor="#98866F" />
+      <TextInput ref={line2Ref} style={[shared.input, errors.line2 && styles.invalid]} placeholder="Area and landmark (optional)" value={line2} onChangeText={value => { setLine2(value); clearField('line2'); }} maxLength={200} accessibilityLabel="Area and landmark" placeholderTextColor="#98866F" />
       {fieldError('line2')}
-      <TextInput style={[shared.input, errors.pincode && styles.invalid]} placeholder="PIN code" value={pincode} onChangeText={value => { setPincode(value); clearField('pincode'); }} keyboardType="number-pad" maxLength={6} accessibilityLabel="PIN code" placeholderTextColor="#98866F" />
+      <TextInput ref={pincodeRef} style={[shared.input, errors.pincode && styles.invalid]} placeholder="PIN code" value={pincode} onChangeText={value => { setPincode(value); clearField('pincode'); }} keyboardType="number-pad" maxLength={6} accessibilityLabel="PIN code" placeholderTextColor="#98866F" />
       {fieldError('pincode')}
       {!!selectedPincode && pincode.trim() !== '' && pincode.trim() !== selectedPincode && <AppText style={shared.body}>Check the PIN code for this address.</AppText>}
-      <TextInput style={[shared.input, errors.contact && styles.invalid]} placeholder="Contact name" value={contact} onChangeText={value => { setContact(value); clearField('contact'); }} maxLength={120} accessibilityLabel="Contact name" placeholderTextColor="#98866F" />
+      <TextInput ref={contactRef} style={[shared.input, errors.contact && styles.invalid]} placeholder="Contact name" value={contact} onChangeText={value => { setContact(value); clearField('contact'); }} maxLength={120} accessibilityLabel="Contact name" placeholderTextColor="#98866F" />
       {fieldError('contact')}
-      <View style={[shared.input, styles.phoneRow, errors.phone && styles.invalid]}><AppText style={styles.prefix}>+91</AppText><TextInput style={styles.phoneInput} placeholder="10-digit phone number" value={phone} onChangeText={value => { setPhone(indianPhoneInput(value)); clearField('phone'); }} keyboardType="phone-pad" autoComplete="tel-national" accessibilityLabel="Contact phone" placeholderTextColor="#98866F" /></View>
+      <View style={[shared.input, styles.phoneRow, errors.phone && styles.invalid]}><AppText style={styles.prefix}>+91</AppText><TextInput ref={phoneRef} style={styles.phoneInput} placeholder="10-digit phone number" value={phone} onChangeText={value => { setPhone(indianPhoneInput(value)); clearField('phone'); }} keyboardType="phone-pad" autoComplete="tel-national" accessibilityLabel="Contact phone" placeholderTextColor="#98866F" /></View>
       {fieldError('phone')}
       {!!error && <AppText accessibilityLiveRegion="polite" style={styles.error}>{error}</AppText>}
-      <Button label="Save address" fullWidth onPress={() => void save()} disabled={busy || locating} loading={busy} />
+      <View ref={saveRef}><Button label="Save address" fullWidth onPress={() => void save()} disabled={busy || locating} loading={busy} /></View>
       <Button label="Cancel" fullWidth variant="soft" onPress={() => { setAdding(false); setErrors({}); setError(''); }} />
     </View> : <View style={{ gap: 10 }}>
       {!!notice && <Card><AppText style={shared.body}>{notice}</AppText><Button label="Got it" size="sm" variant="soft" onPress={() => { setNotice(''); onClose(); }} /></Card>}

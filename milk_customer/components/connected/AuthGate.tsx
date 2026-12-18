@@ -18,6 +18,7 @@ import {
 import { useCustomer } from '@/src/store/customer';
 import { runPermissionsOnboarding } from '@/src/permissions/onboarding';
 import { VoiceOverlay } from '@/components/connected/VoiceOverlay';
+import { AgentActionOverlay } from '@/components/connected/AgentActionOverlay';
 import { indianPhoneE164, indianPhoneInput } from '@/src/utils/indian-phone';
 
 type Stage = 'login' | 'signup' | 'verify' | 'forgot' | 'reset' | 'newPassword';
@@ -70,7 +71,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // VX5: the shell voice overlay owns the global wake session in place
   // (Hey Milo converses over any tab — no navigation to /agent).
   if (status === 'loading') return <HomeSkeletonShell />;
-  if (status === 'signedIn') return <>{children}<VoiceOverlay /></>;
+  if (status === 'signedIn') return <>{children}<VoiceOverlay /><AgentActionOverlay /></>;
   if (status === 'unavailable') return (
     <View style={[styles.root, { paddingTop: insets.top + 24, paddingHorizontal: 24 }]}>
       <View style={styles.card}>

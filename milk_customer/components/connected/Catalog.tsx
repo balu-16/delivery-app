@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { AppState, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View, type GestureResponderEvent, type PressableInstance } from 'react-native';
 import { router, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -18,6 +18,7 @@ import { customerApi, type AppContentItem, type CatalogItem, type CatalogPreview
 import { apiBaseUrl } from '@/src/api/client';
 import { accessToken } from '@/src/auth/session';
 import { useCustomer } from '@/src/store/customer';
+import { measureNode, useAgentTarget, useAgentTargets } from '@/store/agentUiStore';
 import { fetchCatalogPage, getCachedCatalogPage, isCatalogPageFresh, sameCatalogItems, type CatalogKind } from '@/src/store/catalog-cache';
 import { AddressPanel } from './AddressPanel';
 import { Card, ErrorBanner, Heading, formatPaise, shared } from './Shared';
@@ -85,8 +86,12 @@ function isDiscounted(item: DisplayItem): boolean {
 function Price({ item }: { item: DisplayItem }) {
   return <View><View style={styles.prices}><AppText style={styles.price}>{formatPaise(item.sellingPaise)}</AppText>{isDiscounted(item) && <AppText style={styles.mrp}>{formatPaise(item.mrpPaise)}</AppText>}</View>{isDiscounted(item) && item.discountPercent > 0 && <AppText style={styles.discount}>{item.discountPercent}% off</AppText>}</View>;
 }
-const ProductTile = memo(function ProductTile({ item, select, variantCount = 1, baseName, groupProductIds }: { item: DisplayItem; select: (item: DisplayItem) => void; variantCount?: number; baseName?: string; groupProductIds?: string[] }) {
+const ProductTile = memo(function ProductTile({ item, select, variantCount = 1, baseName, groupProductIds, agentVariantIds, agentActive }: { item: DisplayItem; select: (item: DisplayItem) => void; variantCount?: number; baseName?: string; groupProductIds?: string[]; agentVariantIds?: string[]; agentActive?: boolean }) {
   const ref = useRef<PressableInstance>(null);
+  const tileRef = useRef<ComponentRef<typeof View>>(null);
+  const tileAgentIds = agentActive ? [...new Set([item.variantId, ...(agentVariantIds ?? [])])] : [];
+  useAgentTargets(tileAgentIds.map(id => `product:${id}`), { measure: () => measureNode(tileRef.current) });
+  useAgentTargets(tileAgentIds.map(id => `product:${id}.add`), { measure: () => measureNode(ref.current) });
   const { fly } = useFlyToCart();
   const quantity = useCustomer(s => Number(s.cart?.lines.find(l => l.variantId === item.variantId)?.quantity ?? 0));
   const add = useCustomer(s => s.updateCart);
@@ -107,7 +112,7 @@ const ProductTile = memo(function ProductTile({ item, select, variantCount = 1, 
   const disabled = outOfStock || blocked;
   const photo = useProductPhoto(item.images[0], item.name);
   const onAdd = (event: GestureResponderEvent) => { const line=useCustomer.getState().cart?.lines.find(value => value.variantId === item.variantId); if (!line || line.unitPricePaise === item.sellingPaise) fly(photo.source ?? images.logoEmblem, ref, event); void add(item.variantId, 1, item); };
-  return <View style={styles.tile}>
+  return <View ref={tileRef} style={styles.tile}>
     <Pressable onPress={() => select(item)} accessibilityRole="button" accessibilityLabel={`View ${item.name}`}>
       <View style={styles.imageBox}>{photo.source ? <Image source={photo.source} placeholder={photo.placeholder} cachePolicy="memory-disk" onError={photo.onError} style={styles.productImage} contentFit="contain" placeholderContentFit="contain" /> : <Ionicons name="leaf-outline" size={30} color={colors.green} />}{photo.illustrative && <AppText style={styles.illustration}>Illustration</AppText>}</View>
       <AppText style={styles.productName} numberOfLines={2}>{baseName ?? item.name}</AppText>
@@ -259,6 +264,15 @@ export function Catalog({ home = false }: { home?: boolean }) {
   };
   const showAll = () => { requestNumber.current++; setResults(null); setQuery(''); setPreviewSearch(''); setPreviewFilter('all'); setSearching(false); setBrowseFailedKind(null); };
   const search = () => { const key = query.trim(); if (!selectedAddress) { setPreviewSearch(key); return; } if (!key) { showAll(); return; } activate('search', key); };
+  const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const offersRef = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(home ? '' : 'catalog.search', {
+    measure: () => measureNode(searchInputRef.current),
+    focus: () => searchInputRef.current?.focus(),
+    setText: (value) => { setQuery(value); if (!value) { showAll(); setPreviewSearch(''); } },
+    submit: () => { if (!searching) search(); },
+  });
+  useAgentTarget(home ? 'home.offers' : '', { measure: () => measureNode(offersRef.current) });
   // Pull-to-refresh revalidates the current view only: the active browse filter
   // with a forced network read, the addressed catalogue, or the preview.
   // Existing content stays visible and duplicate pulls share one refresh.
@@ -321,7 +335,7 @@ export function Catalog({ home = false }: { home?: boolean }) {
     }
     return { ...base, variants: [...byVariant.values()] };
   }, [selected, groups, preview]);
-  const renderTile = useCallback(({ item: group }: { item: ProductGroup }) => <ProductTile item={group.representative} select={selectProduct} variantCount={group.variants.length} baseName={group.baseName} groupProductIds={group.variants.map(v => v.productId)} />, [selectProduct]);
+  const renderTile = useCallback(({ item: group }: { item: ProductGroup }) => <ProductTile item={group.representative} select={selectProduct} variantCount={group.variants.length} baseName={group.baseName} groupProductIds={group.variants.map(v => v.productId)} agentVariantIds={group.variants.map(v => v.variantId)} agentActive={!home} />, [selectProduct, home]);
   const gridLoading = freshBrowsePending || (shown.length === 0 && (catalogPending || (usePreview && previewLoading)));
   const gridFailed = !gridLoading && shown.length === 0 && catalogFailed;
   return <Screen><FlatList style={{flex:1}} data={visibleGroups} keyExtractor={(group: ProductGroup) => group.productId} numColumns={2} columnWrapperStyle={styles.row} renderItem={renderTile}
@@ -337,11 +351,11 @@ export function Catalog({ home = false }: { home?: boolean }) {
     {bannerItem?.state === 'VISIBLE' ? <Pressable onPress={() => { const href = mapDestination(bannerItem.destination); if (href) router.push(href); }} accessibilityRole="button" accessibilityLabel={bannerItem.title ?? 'Announcement'}><View style={styles.hero}>{bannerItem.imageUrl ? <Image source={{ uri: `${apiBaseUrl()}${bannerItem.imageUrl}` }} style={StyleSheet.absoluteFill} contentFit="cover" /> : <Image source={images.homeHero} style={StyleSheet.absoluteFill} contentFit="cover" />}<LinearGradient pointerEvents="none" colors={['rgba(255,248,235,0.98)','rgba(255,248,235,0.82)','rgba(255,248,235,0)']} start={{x:0,y:0.5}} end={{x:1,y:0.5}} style={StyleSheet.absoluteFill} /><View style={styles.heroText}>{bannerItem.title ? <AppText style={styles.heroTitle}>{bannerItem.title}</AppText> : null}{bannerItem.body ? <AppText style={shared.body}>{bannerItem.body}</AppText> : null}</View></View></Pressable>
     : bannerItem?.state === 'DISABLED' || bannerItem?.state === 'INACTIVE' ? null
     : <View style={styles.hero}><Image source={images.homeHero} style={StyleSheet.absoluteFill} contentFit="cover" /><LinearGradient pointerEvents="none" colors={['rgba(255,248,235,0.98)','rgba(255,248,235,0.82)','rgba(255,248,235,0)']} start={{x:0,y:0.5}} end={{x:1,y:0.5}} style={StyleSheet.absoluteFill} /><View style={styles.heroText}><AppText style={styles.heroTitle}>Freshness at your door</AppText><AppText style={shared.body}>Find fresh dairy for your cart.</AppText></View></View>}
-    {offerItem?.state === 'VISIBLE' ? <Pressable onPress={() => { const href = mapDestination(offerItem.destination) ?? '/cart' as Href; router.push(href); }} accessibilityRole="button" accessibilityLabel={offerItem.title ?? 'Offers for your cart'}><LinearGradient colors={['#FBE6CC','#F5CF9E']} start={{x:0,y:0}} end={{x:1,y:1}} style={styles.offer}>{offerItem.imageUrl ? <Image source={{ uri: `${apiBaseUrl()}${offerItem.imageUrl}` }} style={styles.offerImage} contentFit="cover" /> : <Ionicons name="pricetag-outline" size={24} color={colors.brown} />}<View style={{flex:1}}>{offerItem.title ? <AppText style={shared.label}>{offerItem.title}</AppText> : null}{offerItem.body ? <AppText style={shared.muted}>{offerItem.body}</AppText> : null}</View><Ionicons name="arrow-forward" color={colors.brown} size={18} /></LinearGradient></Pressable>
+    {offerItem?.state === 'VISIBLE' ? <Pressable ref={offersRef} onPress={() => { const href = mapDestination(offerItem.destination) ?? '/cart' as Href; router.push(href); }} accessibilityRole="button" accessibilityLabel={offerItem.title ?? 'Offers for your cart'}><LinearGradient colors={['#FBE6CC','#F5CF9E']} start={{x:0,y:0}} end={{x:1,y:1}} style={styles.offer}>{offerItem.imageUrl ? <Image source={{ uri: `${apiBaseUrl()}${offerItem.imageUrl}` }} style={styles.offerImage} contentFit="cover" /> : <Ionicons name="pricetag-outline" size={24} color={colors.brown} />}<View style={{flex:1}}>{offerItem.title ? <AppText style={shared.label}>{offerItem.title}</AppText> : null}{offerItem.body ? <AppText style={shared.muted}>{offerItem.body}</AppText> : null}</View><Ionicons name="arrow-forward" color={colors.brown} size={18} /></LinearGradient></Pressable>
     : offerItem?.state === 'DISABLED' || offerItem?.state === 'INACTIVE' ? null
-    : <Pressable onPress={() => router.push('/cart')} accessibilityRole="button" accessibilityLabel="View offers for your cart"><LinearGradient colors={['#FBE6CC','#F5CF9E']} start={{x:0,y:0}} end={{x:1,y:1}} style={styles.offer}><Ionicons name="pricetag-outline" size={24} color={colors.brown} /><View style={{flex:1}}><AppText style={shared.label}>Offers for your cart</AppText><AppText style={shared.muted}>Check available savings at checkout</AppText></View><Ionicons name="arrow-forward" color={colors.brown} size={18} /></LinearGradient></Pressable>}
+    : <Pressable ref={offersRef} onPress={() => router.push('/cart')} accessibilityRole="button" accessibilityLabel="View offers for your cart"><LinearGradient colors={['#FBE6CC','#F5CF9E']} start={{x:0,y:0}} end={{x:1,y:1}} style={styles.offer}><Ionicons name="pricetag-outline" size={24} color={colors.brown} /><View style={{flex:1}}><AppText style={shared.label}>Offers for your cart</AppText><AppText style={shared.muted}>Check available savings at checkout</AppText></View><Ionicons name="arrow-forward" color={colors.brown} size={18} /></LinearGradient></Pressable>}
     </> : <Heading title="Products" sub="Fresh dairy for your cart" />}
-    {!home && <View style={shared.row}><TextInput style={[shared.input, { flex: 1 }]} value={query} onChangeText={text => { setQuery(text); if (!text) {showAll();setPreviewSearch('');} }} placeholder="Search products" placeholderTextColor="#98866F" accessibilityLabel="Search products" onSubmitEditing={search} /><Button label="Search" size="sm" variant="soft" onPress={search} disabled={searching} /></View>}
+    {!home && <View style={shared.row}><TextInput ref={searchInputRef} style={[shared.input, { flex: 1 }]} value={query} onChangeText={text => { setQuery(text); if (!text) {showAll();setPreviewSearch('');} }} placeholder="Search products" placeholderTextColor="#98866F" accessibilityLabel="Search products" onSubmitEditing={search} /><Button label="Search" size="sm" variant="soft" onPress={search} disabled={searching} /></View>}
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:8}}><Button label="All" size="sm" variant={selectedAddress ? !currentResults ? 'primary' : 'soft' : previewFilter === 'all' ? 'primary' : 'soft'} onPress={showAll} /><Button label="Favorites" icon="heart-outline" size="sm" variant={(selectedAddress ? currentResults?.kind === 'favorites' : previewFilter === 'favorites') ? 'primary' : 'soft'} onPress={() => activate('favorites','favorites')} />{(selectedAddress && categories?.addressId === selectedAddress ? categories.items : previewCategories).map(category => <Button key={category.id} label={category.name} size="sm" variant={(selectedAddress ? currentResults?.kind === 'category' && currentResults.key === category.id : previewFilter === category.id) ? 'primary' : 'soft'} onPress={() => activate('category',category.id)} />)}</ScrollView>
     {!!favoriteError && <View style={shared.row}><AppText style={[shared.muted,{flex:1}]}>{favoriteError}</AppText><Button label="Retry" size="sm" variant="soft" onPress={() => void retryFavorites?.()} /></View>}
     {!!searchError && <AppText style={{color: colors.danger}}>{searchError}</AppText>}

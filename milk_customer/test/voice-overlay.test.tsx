@@ -103,30 +103,21 @@ afterEach(async () => {
   await act(async () => { await Promise.resolve(); });
 });
 
-test('VX5: Hey Milo on Home converses in place — greeting, agent turn, spoken reply, no navigation', async () => {
+test('VX5: Hey Milo on Home converses in place — command, agent turn, silent (no TTS), no navigation', async () => {
   await render(<VoiceOverlay />);
   await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
   // Await the wake inside async act so the floating agent turn (runTurn)
   // completes within this act scope — leaving it floating wedges React's
   // act queue and the NEXT test's render never commits (VX6 test-3 bug).
   await act(async () => { mockHandlers.current?.onResult('Hey Milo add milk', true); });
-  await waitFor(() => expect(mockSpoken).toContain('Milk is in your cart.'));
   await act(async () => { await Promise.resolve(); });
-  expect(mockSpoken[0]).toContain('Hey Rakesh');
+  // No speech-to-speech anymore: no greeting, no spoken reply deltas.
+  // Wake + STT command in, silent work, text answer on screen.
+  expect(mockSpoken).toEqual([]);
   expect(agentClient.message).toHaveBeenCalledWith(
     'thread-1', expect.any(String), 'add milk', 'en', expect.any(AbortSignal), expect.any(Function), undefined,
   );
   expect(mockPush).not.toHaveBeenCalled();
-  // Panel text rendering is verified on-device (VX6 checklist); the
-  // in-place conversation itself is proven above: wake -> greeting ->
-  // agent turn with remainder -> spoken reply, zero navigation. (React
-  // state commits from sync mock continuations don't flush reliably in
-  // this jest env — controller onState sequence verified separately.)
-  expect(mockSpoken).toEqual([
-    'Hey Rakesh, how are you? What can I do for you today?',
-    'Done.',
-    'Milk is in your cart.',
-  ]);
 });
 
 test('VX5: without accepted consent the recognizer never starts', async () => {
@@ -173,19 +164,9 @@ test('voice metrics/diagnostics text is never rendered to users (standby or acti
     expect(screen.queryByText(/rms:/)).toBeNull();
     expect(screen.queryByText(/\d+s start/)).toBeNull();
     await act(async () => { mockHandlers.current?.onResult('Hey Milo add milk', true); });
-    await waitFor(() => expect(mockSpoken).toContain('Milk is in your cart.'));
+    await waitFor(() => expect(agentClient.message).toHaveBeenCalled());
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByText(/rms:/)).toBeNull();
     expect(screen.queryByText(/\d+s (start|ack|err)/)).toBeNull();
   } finally { g.__DEV__ = prev; }
-});
-
-test('TTS speaker failure shows the voice-playback notice instead of silence', async () => {
-  jest.mocked(mockSpeaker.speak).mockImplementationOnce((_text: string, _lang: string, _onDone: () => void, onError?: (error?: unknown) => void) => {
-    onError?.(new Error('no voice installed'));
-  });
-  await render(<VoiceOverlay />);
-  await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
-  await act(async () => { mockHandlers.current?.onResult('Hey Milo', true); });
-  await waitFor(() => expect(screen.queryByText(/Voice playback is unavailable/)).not.toBeNull());
 });

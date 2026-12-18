@@ -12,6 +12,7 @@ const mockCustomer = { status:'signedOut' as string, initialize:mockInitialize, 
 jest.mock('../src/store/customer', () => ({ useCustomer: (selector: (state: typeof mockCustomer) => unknown) => selector(mockCustomer) }));
 jest.mock('../src/permissions/onboarding', () => ({ runPermissionsOnboarding: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../components/connected/VoiceOverlay', () => ({ VoiceOverlay: () => null }));
+jest.mock('../components/connected/AgentActionOverlay', () => ({ AgentActionOverlay: () => null }));
 jest.mock('../src/auth/session', () => ({
   cancelPasswordChange:jest.fn(), completePasswordChange:jest.fn(), confirmPasswordReset:jest.fn(),
   confirmSignUp:jest.fn(), login:jest.fn(), requestPasswordReset:jest.fn(), resendSignUpCode:jest.fn(), signUp:jest.fn(),

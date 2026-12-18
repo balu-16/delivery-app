@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -13,6 +13,7 @@ import { Card, ErrorBanner, formatPaise, Heading, shared } from '@/components/co
 import { useProductPhoto } from '@/components/connected/useProductPhoto';
 import { colors, fonts } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 import { useRefresh } from '@/hooks/useRefresh';
 import { feeBandTotalPaise, lookupFeeBand } from '@/src/store/fees-cache';
 import { customerApi, type Coupon, type ServerCart } from '@/src/api/customer';
@@ -96,6 +97,8 @@ export default function Cart() {
   const address = addresses.find(item => item.id === selectedAddress);
   const locationNeeded = locationRequired && !!address && !address.point;
   const lastFocusRef = useRef(0);
+  const cartScreenRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('cart.screen', { measure: () => measureNode(cartScreenRef.current) });
   useEffect(() => { void refreshDeliverySettings().catch(() => undefined); }, [refreshDeliverySettings]);
   // Dedupe focus fetches: a silent revalidate is enough within 15s; pull-to-refresh still forces.
   // A pending placement also reconciles via placement-status on focus (no resubmit).
@@ -151,7 +154,7 @@ export default function Cart() {
     const available = issue?.code === 'QTY_REDUCED' ? Number(/quantity reduced to (\d+)/.exec(issue.detail ?? '')?.[1]) : NaN;
     return <CartLineItem variantId={line.variantId} name={line.productName ?? item?.name ?? 'Cart item'} variantName={line.variantName ?? item?.variantName ?? 'Product'} image={line.image ?? item?.images[0] ?? null} quantity={line.quantity} unitPricePaise={line.unitPricePaise} issueCode={issue?.code ?? null} freshPrice={freshPrice ?? null} available={available} locked={locked} saving={pendingVariantIds.includes(line.variantId)} undoable={undoVariantIds.includes(line.variantId)} updateCart={updateCart} undoCart={undoCart} />;
   }, [productsById, quoteIssuesById, quoteLinesById, cartIssuesById, locked, pendingVariantIds, undoVariantIds, updateCart, undoCart]);
-  return <Screen><FlatList data={lines} keyExtractor={item => item.variantId} renderItem={renderLine} style={{flex:1}}
+  return <Screen><View ref={cartScreenRef} style={{flex:1}}><FlatList data={lines} keyExtractor={item => item.variantId} renderItem={renderLine} style={{flex:1}}
     contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false}
     refreshControl={<RefreshControl refreshing={cartRefreshing} onRefresh={() => void onCartRefresh()} tintColor={colors.green} />}
     ListHeaderComponent={<View style={{gap:12}}>
@@ -200,7 +203,7 @@ export default function Cart() {
       {locked && <AppText style={shared.muted} accessibilityLiveRegion="polite">{failed ? checkoutError : ORDER_CONFIRMATION_WAIT}</AppText>}
       </Card>
     </View> : undefined}
-  /><AddressPanel visible={addressOpen} onClose={() => {setAddressOpen(false);setResumeCheckout(false);}} onLocationConfirmed={() => {if (resumeCheckout) {setResumeCheckout(false);void createQuote();}}} /></Screen>;
+  /></View><AddressPanel visible={addressOpen} onClose={() => {setAddressOpen(false);setResumeCheckout(false);}} onLocationConfirmed={() => {if (resumeCheckout) {setResumeCheckout(false);void createQuote();}}} /></Screen>;
 }
 const styles = StyleSheet.create({
   moneyRow: {flexDirection:'row', justifyContent:'space-between', gap:12},

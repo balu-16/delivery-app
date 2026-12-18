@@ -1,5 +1,5 @@
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -9,6 +9,7 @@ import { Card, ErrorBanner, formatPaise, Heading, shared } from '@/components/co
 import { CardListSkeleton } from '@/components/animations/Skeleton';
 import { colors, fonts } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 import { useRefresh } from '@/hooks/useRefresh';
 import { belongsToGroup, statusLabel, type OrderGroup } from '@/src/utils/order-groups';
 
@@ -29,10 +30,13 @@ const FILTERS: { key: FilterKey; label: string }[] = [
 
 // Client-side fallback grouping: when server ignores ?group=, we already filtered in store.
 // This component also defensively filters by status to keep UI correct on old servers.
-function OrderCard({ orderId, orderNumber, status, placedAt, totalPaise }: { orderId: string; orderNumber: string; status: string; placedAt: string; totalPaise: string }) {
+function OrderCard({ orderId, orderNumber, status, placedAt, totalPaise, agentTargetId }: { orderId: string; orderNumber: string; status: string; placedAt: string; totalPaise: string; agentTargetId?: string }) {
+  const orderRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget(`orders:${orderId}`, { measure: () => measureNode(orderRef.current) });
+  useAgentTarget(agentTargetId ?? '', { measure: () => measureNode(orderRef.current) });
   return (
     <Card>
-      <View style={shared.row}>
+      <View ref={orderRef} style={shared.row}>
         <View style={{ flex: 1 }}>
           <AppText style={shared.label}>Order {orderNumber}</AppText>
           <AppText style={shared.muted}>{date(placedAt)} · {statusLabel(status)}</AppText>
@@ -108,8 +112,8 @@ export default function MyDairy() {
     setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: false }), 0);
   };
 
-  const renderItem = ({ item }: { item: (typeof filtered)[number] }) => (
-    <OrderCard orderId={item.orderId} orderNumber={item.orderNumber} status={item.status} placedAt={item.placedAt} totalPaise={item.totalPaise} />
+  const renderItem = ({ item, index }: { item: (typeof filtered)[number]; index: number }) => (
+    <OrderCard orderId={item.orderId} orderNumber={item.orderNumber} status={item.status} placedAt={item.placedAt} totalPaise={item.totalPaise} agentTargetId={index === 0 ? 'orders.latest' : undefined} />
   );
 
   const emptyText = localGroup === 'all' ? 'No orders yet' : localGroup === 'active' ? 'No orders in progress' : localGroup === 'delivered' ? 'No delivered orders yet' : 'No cancelled orders';

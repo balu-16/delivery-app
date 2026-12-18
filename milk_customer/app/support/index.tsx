@@ -1,6 +1,6 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, AppState, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -15,6 +15,7 @@ import { accessToken } from '@/src/auth/session';
 import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
 import { sendSupportMessage, supportSendError } from '@/src/support/send-message';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 import { UUID_RE } from '@/src/utils/order-groups';
 
 const dateFn = (v: string) => {
@@ -38,6 +39,10 @@ export default function SupportListPage() {
   const [content, setContent] = useState<AppContentItem[] | null>(null);
   const requestId = useRef(0);
   const sending = useRef(false);
+  const messageRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const sendRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('support.message', { measure: () => measureNode(messageRef.current), focus: () => messageRef.current?.focus(), setText: (value) => setText(value.slice(0, 2000)) });
+  useAgentTarget('support.send', { measure: () => measureNode(sendRef.current) });
 
   const contentLocale = profile?.locale === 'hi' || profile?.locale === 'te' ? profile.locale : 'en';
   const fetchContent = useCallback(async () => {
@@ -98,8 +103,8 @@ export default function SupportListPage() {
         )) : <AppText style={shared.muted}>No support requests yet.</AppText>}
         <Card>
           <AppText style={shared.label}>Start a request</AppText>
-          <TextInput style={[shared.input, { minHeight: 90, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="How can we help?" value={text} onChangeText={setText} accessibilityLabel="Support message" placeholderTextColor="#98866F" />
-          <Button label="Send request" fullWidth onPress={() => void send()} loading={working} disabled={!text.trim()} />
+          <TextInput ref={messageRef} style={[shared.input, { minHeight: 90, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="How can we help?" value={text} onChangeText={setText} accessibilityLabel="Support message" placeholderTextColor="#98866F" />
+          <View ref={sendRef}><Button label="Send request" fullWidth onPress={() => void send()} loading={working} disabled={!text.trim()} /></View>
         </Card>
       </ScrollView>
     </Screen>

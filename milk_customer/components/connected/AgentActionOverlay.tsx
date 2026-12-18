@@ -1,0 +1,198 @@
+import { useEffect, useRef } from 'react';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { usePathname, router, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useCustomer } from '@/src/store/customer';
+import { setAgentNavigator, useAgentUiStore } from '@/store/agentUiStore';
+import { agentStrings } from '@/src/agent/strings';
+import { colors, shadows } from '@/constants/theme';
+
+/**
+ * Visible agent layer: a virtual cursor + spotlight ring that show the
+ * user exactly where Milo is acting, plain-language narration, and a
+ * "Milo is working — double-tap anywhere to stop" pill with a Stop
+ * button. A single tap does nothing (users tap the screen naturally);
+ * a double tap anywhere stops the run, mirroring Skydive's override.
+ * No metrics or debug text is ever rendered here.
+ */
+export function AgentActionOverlay() {
+  const insets = useSafeAreaInsets();
+  const localeStored = useCustomer((state) => state.profile?.locale);
+  const locale = localeStored === 'hi' || localeStored === 'te' ? localeStored : 'en';
+  const t = agentStrings(locale);
+  const running = useAgentUiStore((state) => state.running);
+  const narration = useAgentUiStore((state) => state.narration);
+  const cursor = useAgentUiStore((state) => state.cursor);
+  const highlight = useAgentUiStore((state) => state.highlight);
+  const stop = useAgentUiStore((state) => state.stop);
+  const lastTapAt = useRef(0);
+  const cursorAnim = useRef(new Animated.ValueXY({ x: -100, y: -100 })).current;
+  const glowOpacity = useRef(new Animated.Value(0.35)).current;
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    // A new run must not inherit the previous run's tap timing: a single
+    // tap right after a prior double-tap stop must not stop the new run.
+    if (running && !wasRunning.current) lastTapAt.current = 0;
+    wasRunning.current = running;
+  }, [running]);
+  const pathname = usePathname();
+  useEffect(() => {
+    setAgentNavigator((route) => { router.push(route as Href); });
+  }, []);
+  // Chat stays fully usable while a flow runs in the background: the
+  // double-tap catcher is disabled on the chat screen (Stop button and
+  // cow tap still work there). Elsewhere the catcher stops above the
+  // tab bar so tabs remain reachable to return to chat.
+  const onChatPath = pathname === '/agent' || pathname.startsWith('/agent/');
+
+  useEffect(() => {
+    if (!running) return undefined;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(glowOpacity, { toValue: 0.95, duration: 700, useNativeDriver: false }),
+        Animated.timing(glowOpacity, { toValue: 0.35, duration: 700, useNativeDriver: false }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [running, glowOpacity]);
+
+  useEffect(() => {
+    if (!cursor) return;
+    Animated.spring(cursorAnim, {
+      toValue: { x: cursor.x - 11, y: cursor.y - 11 },
+      useNativeDriver: false,
+      speed: 18,
+      bounciness: 4,
+    }).start();
+  }, [cursor, cursorAnim]);
+
+  if (!running) return null;
+
+  const handleTap = () => {
+    const now = Date.now();
+    if (now - lastTapAt.current < 350) {
+      stop();
+      return;
+    }
+    lastTapAt.current = now;
+  };
+
+  return (
+    <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+      <Pressable
+        testID="agent-action-catcher"
+        accessibilityRole="button"
+        accessibilityLabel={t.agentWorking}
+        pointerEvents={onChatPath ? 'none' : 'auto'}
+        style={[styles.catcher, { bottom: onChatPath ? 0 : 92 + insets.bottom }]}
+        onPress={handleTap}
+      />
+      <Animated.View
+        testID="agent-action-edge-glow"
+        pointerEvents="none"
+        style={[styles.edgeGlow, { opacity: glowOpacity }]}
+      />
+      {highlight ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.highlight,
+            {
+              left: Math.max(0, highlight.rect.x - 4),
+              top: Math.max(0, highlight.rect.y - 4),
+              width: highlight.rect.width + 8,
+              height: highlight.rect.height + 8,
+            },
+          ]}
+        />
+      ) : null}
+      {cursor ? (
+        <Animated.View pointerEvents="none" style={[styles.cursor, cursorAnim.getLayout()]}>
+          <View style={styles.cursorCore} />
+        </Animated.View>
+      ) : null}
+      <View style={[styles.pill, { top: insets.top + 8 }]} pointerEvents="box-none">
+        <View style={styles.pillTextWrap}>
+          <Text style={styles.narration} numberOfLines={2}>{narration || t.agentWorking}</Text>
+          <Text style={styles.working}>{t.agentWorking}</Text>
+        </View>
+        <Pressable
+          testID="agent-action-stop"
+          accessibilityRole="button"
+          accessibilityLabel={t.agentStop}
+          style={styles.stopButton}
+          onPress={stop}
+        >
+          <Text style={styles.stopText}>{t.agentStop}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  catcher: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  edgeGlow: {
+    position: 'absolute',
+    top: 5,
+    right: 5,
+    bottom: 5,
+    left: 5,
+    borderWidth: 3,
+    borderColor: colors.green,
+    borderRadius: 20,
+  },
+  highlight: {
+    position: 'absolute',
+    borderWidth: 3,
+    borderColor: colors.green,
+    borderRadius: 14,
+    backgroundColor: 'rgba(76, 124, 52, 0.08)',
+  },
+  cursor: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cursorCore: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: colors.green,
+    borderWidth: 2,
+    borderColor: colors.surfaceRaised,
+  },
+  pill: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.surfaceRaised,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    ...shadows.card,
+  },
+  pillTextWrap: { flex: 1, gap: 2 },
+  narration: { fontSize: 13.5, lineHeight: 18, color: colors.text, fontWeight: '600' },
+  working: { fontSize: 11.5, lineHeight: 15, color: colors.muted },
+  stopButton: {
+    backgroundColor: colors.danger,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  stopText: { color: colors.inverse, fontSize: 13, fontWeight: '700' },
+});

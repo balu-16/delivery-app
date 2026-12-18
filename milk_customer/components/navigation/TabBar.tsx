@@ -23,6 +23,7 @@ import { useMotionEnabled } from '@/hooks/useMotionEnabled';
 import { useCustomer } from '@/src/store/customer';
 import { useCartTargetStore } from '@/store/cartTargetStore';
 import { cowRingFor, isVoiceConversationActive, useVoiceSessionStore, type VoiceState } from '@/store/voiceSessionStore';
+import { useAgentUiStore } from '@/store/agentUiStore';
 import { selectionFeedback } from '@/utils/haptics';
 import { measureInWindow } from '@/utils/layout';
 
@@ -57,6 +58,8 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
   const voiceState = useVoiceSessionStore((store) => store.voiceState);
   const interruptVoice = useVoiceSessionStore((store) => store.interrupt);
   const voiceActive = isVoiceConversationActive(voiceState);
+  const agentRunning = useAgentUiStore((store) => store.running);
+  const stopAgent = useAgentUiStore((store) => store.stop);
   const activeIndex = state.index;
 
   const updateTarget = () => {
@@ -121,6 +124,12 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
             // VX8-4: cow tap while Milo is mid-conversation = interrupt
             // (the registered owner handler barge-in/stops it); no tab
             // switch, no hop. Inactive/idle/error/standby keeps the tab.
+            // A visible agent run takes priority: cow tap stops Milo's
+            // on-screen work instead of navigating.
+            if (isCenter && agentRunning) {
+              stopAgent();
+              return;
+            }
             if (isCenter && voiceActive && interruptVoice) {
               interruptVoice();
               return;
@@ -137,7 +146,7 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
                 haptic="none"
                 style={styles.tab}
                 testID="center-cow-tab"
-                accessibilityLabel={voiceActive ? 'Interrupt Milo' : 'My Dairy'}
+                accessibilityLabel={agentRunning ? 'Stop Milo' : voiceActive ? 'Interrupt Milo' : 'My Dairy'}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: isActive }}
               >
