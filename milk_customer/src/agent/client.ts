@@ -36,9 +36,35 @@ export const agentClient = {
 
 async function stream(endpoint: string, body: object | undefined, signal: AbortSignal, onEvent: (event: AgentEvent) => void): Promise<void> {
   const token = await accessToken();
-  const response = await fetch(`${apiBaseUrl()}${endpoint}`, {
+  const doFetch = () => fetch(`${apiBaseUrl()}${endpoint}`, {
     method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}), Accept: 'text/event-stream, application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), signal,
   });
+  let response: Awaited<ReturnType<typeof doFetch>>;
+  try {
+    response = await doFetch();
+  } catch (error) {
+    // Initial-connect network blip (funnel/Wi-Fi hiccup before any byte of
+    // the run exists): retry exactly once after a short wait with the SAME
+    // body — message/resume carry client-generated idempotency ids, and
+    // followRun is a safe GET, so a request that secretly reached the
+    // server dedupes instead of double-sending. HTTP error responses are
+    // NOT retried: the server answered, and its error is authoritative.
+    if (signal.aborted) throw error;
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout>;
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(error);
+      };
+      timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, 1200);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    if (signal.aborted) throw error;
+    response = await doFetch();
+  }
   if (!response.ok) {
     const problem = await response.json().catch(() => null) as { code?: unknown; traceId?: unknown } | null;
     throw new ApiError(response.status, typeof problem?.code === 'string' ? problem.code : 'REQUEST_FAILED', typeof problem?.traceId === 'string' ? problem.traceId : undefined);

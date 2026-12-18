@@ -58,7 +58,7 @@ export function VoiceOverlay() {
   // VX8-3: gate failure made visible (was a silent retry loop — Home wake
   // simply never started with no way to tell or fix it on-device).
   const [gateNote, setGateNote] = useState<'permission' | 'consent' | 'unsupported' | null>(null);
-  const [, setDiagTick] = useState(0);
+  const [ttsNotice, setTtsNotice] = useState(false);
   const [interim, setInterim] = useState('');
   const [answer, setAnswer] = useState('');
   const [card, setCard] = useState<AgentCard | null>(null);
@@ -187,6 +187,7 @@ export function VoiceOverlay() {
       onState: (state, interimText) => {
         setVoiceState(state);
         setInterim(interimText);
+        setTtsNotice(controller.hasTtsError());
         // VX8-4: mirror into the shared store so the TabBar cow ring tracks
         // this session on every tab screen.
         useVoiceSessionStore.getState().setVoiceState(state, interimText, controller.active);
@@ -224,20 +225,13 @@ export function VoiceOverlay() {
     setAnswer('');
     setInterim('');
     setGateNote(null);
+    setTtsNotice(false);
     const controller = controllerRef.current;
     if (controller) {
       controller.stop();
       controller.startStandby();
     }
   };
-
-  // VX8 audit: refresh the standby diagnostics line periodically so RMS
-  // evidence stays live on tab screens without opening chat.
-  useEffect(() => {
-    if (voiceState !== 'standby' && voiceState !== 'idle') return undefined;
-    const iv = setInterval(() => setDiagTick((tick) => tick + 1), 3000);
-    return () => clearInterval(iv);
-  }, [voiceState]);
 
   // Gates + standby lifecycle (mount, resume from background, /agent yield).
   useEffect(() => {
@@ -423,7 +417,6 @@ export function VoiceOverlay() {
 
   if (onAgentPath) return null;
   const conversationActive = voiceState !== 'idle' && voiceState !== 'standby';
-  const diag = controllerRef.current?.getDiagnostics() ?? '';
   return (
     <View pointerEvents="box-none" style={styles.root}>
       {/* VX8-4: no floating orb over tab screens — the live state is the
@@ -437,7 +430,7 @@ export function VoiceOverlay() {
           {!!(interim.trim() || answer.trim()) && (
             <AppText style={styles.answer} numberOfLines={4}>{interim.trim() || answer}</AppText>
           )}
-          {diag ? <AppText style={styles.diag}>{diag}</AppText> : null}
+          {ttsNotice ? <AppText style={styles.diag}>{t.ttsUnavailable}</AppText> : null}
           {card ? (
             <ScrollView style={styles.cardScroll} keyboardShouldPersistTaps="handled">
               <AssistantCard
@@ -455,9 +448,6 @@ export function VoiceOverlay() {
             <Button label={t.close} variant="ghost" size="sm" onPress={endConversation} />
           </View>
         </View>
-      ) : null}
-      {!conversationActive && !card && !gateNote && diag ? (
-        <View style={styles.gateNote}><AppText style={styles.gateNoteText}>{diag}</AppText></View>
       ) : null}
       {!conversationActive && !card && gateNote ? (
         <Pressable

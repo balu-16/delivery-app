@@ -202,7 +202,7 @@ export function createNativeVoicePorts(handlers: NativeVoiceHandlers): NativeVoi
       },
     },
     speaker: {
-      speak(text: string, lang: string, onDone: () => void) {
+      speak(text: string, lang: string, onDone: () => void, onErrorCb?: (error?: unknown) => void) {
         // VX4: device TTS only, with a hard completion watchdog. The old
         // server-TTS attempt 404'd on every utterance and its device
         // fallback could stall forever without a callback.
@@ -217,6 +217,11 @@ export function createNativeVoicePorts(handlers: NativeVoiceHandlers): NativeVoi
           if (timer) clearTimeout(timer);
           onDone();
         };
+        const fail = (error?: unknown) => {
+          if (finished) return;
+          try { onErrorCb?.(error); } catch { /* notice delivery must not stall the turn */ }
+          finish();
+        };
         timer = setTimeout(finish, 20000);
         void bestVoiceFor(lang).then((voiceId) => {
           if (finished) return;
@@ -228,12 +233,12 @@ export function createNativeVoicePorts(handlers: NativeVoiceHandlers): NativeVoi
               rate: DEVICE_TTS_RATE,
               onDone: finish,
               onStopped: finish,
-              onError: finish,
+              onError: fail,
             });
-          } catch {
-            finish();
+          } catch (error) {
+            fail(error);
           }
-        }).catch(() => finish());
+        }).catch((error: unknown) => fail(error));
       },
       stop() {
         generation += 1;

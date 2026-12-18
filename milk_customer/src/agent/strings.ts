@@ -28,6 +28,7 @@ const en = {
   thinkingFiller1: 'Please wait while I do that.', thinkingFiller2: 'One moment, let me check.', thinkingFiller3: 'Sure, give me a second.',
   voicePermissionDenied: 'Microphone permission is needed for voice chat. Tap Allow, or enable it in Settings.', voiceUnsupported: 'Voice chat is not available on this device.', voiceGateConsent: 'Voice needs your OK first. Tap to open Milo chat.', openSettings: 'Open Settings',
   voiceBusy: 'Finish the previous request before continuing.', cartUpdatePending: 'Finish the previous cart update before continuing.',
+  ttsUnavailable: 'Voice playback is unavailable right now. Replies will appear as text.',
 } as const;
 export type AgentDictionary = { [K in keyof typeof en]: string };
 type Dictionary = AgentDictionary;
@@ -61,6 +62,7 @@ const hi: Dictionary = {
   thinkingFiller1: 'कृपया रुकिए, मैं वह करता हूँ।', thinkingFiller2: 'एक क्षण, मैं देखता हूँ।', thinkingFiller3: 'ज़रूर, एक सेकंड दीजिए।',
   voicePermissionDenied: 'वॉयस चैट के लिए माइक्रोफ़ोन अनुमति आवश्यक है। अनुमति दें या सेटिंग्स में चालू करें।', voiceUnsupported: 'इस डिवाइस पर वॉयस चैट उपलब्ध नहीं है।', voiceGateConsent: 'वॉयस के लिए पहले आपकी अनुमति चाहिए। मिलो चैट खोलने के लिए टैप करें।', openSettings: 'सेटिंग्स खोलें',
   voiceBusy: 'जारी रखने से पहले पिछला अनुरोध पूरा करें।', cartUpdatePending: 'जारी रखने से पहले पिछला कार्ट अपडेट पूरा करें।',
+  ttsUnavailable: 'वॉयस प्लेबैक अभी उपलब्ध नहीं है। जवाब टेक्स्ट में दिखेंगे।',
 };
 const te: Dictionary = {
   title: 'సహాయకుడు', close: 'మూసివేయి', newChat: 'కొత్త సంభాషణ', input: 'మీ ఆర్డర్ లేదా ఉత్పత్తుల గురించి అడగండి', send: 'పంపు', stop: 'ఆపు',
@@ -92,6 +94,7 @@ const te: Dictionary = {
   thinkingFiller1: 'దయచేసి వేచి ఉండండి, నేను అది చేస్తాను.', thinkingFiller2: 'ఒక్క క్షణం, నేను చూస్తాను.', thinkingFiller3: 'తప్పకుండా, ఒక్క సెకండ్ ఇవ్వండి.',
   voicePermissionDenied: 'వాయిస్ చాట్‌కు మైక్రోఫోన్ అనుమతి అవసరం. అనుమతించండి లేదా సెట్టింగ్స్‌లో ఆన్ చేయండి.', voiceUnsupported: 'ఈ పరికరంలో వాయిస్ చాట్ అందుబాటులో లేదు.', voiceGateConsent: 'వాయిస్‌కు ముందుగా మీ అనుమతి కావాలి. మిలో చాట్ తెరవడానికి నొక్కండి.', openSettings: 'సెట్టింగ్స్ తెరవండి',
   voiceBusy: 'కొనసాగించే ముందు మునుపటి అభ్యర్థనను పూర్తి చేయండి.', cartUpdatePending: 'కొనసాగించే ముందు మునుపటి కార్ట్ నవీకరణను పూర్తి చేయండి.',
+  ttsUnavailable: 'వాయిస్ ప్లేబ్యాక్ ప్రస్తుతం అందుబాటులో లేదు. సమాధానాలు టెక్స్ట్‌గా కనిపిస్తాయి.',
 };
 const dictionaries: Record<'en' | 'hi' | 'te', Dictionary> = { en, hi, te };
 export function agentStrings(locale?: string | null): Dictionary {

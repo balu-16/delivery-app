@@ -8,7 +8,7 @@ export interface VoiceRecognizerPort {
 }
 
 export interface VoiceSpeakerPort {
-  speak(text: string, lang: string, onDone: () => void): void;
+  speak(text: string, lang: string, onDone: () => void, onError?: (error?: unknown) => void): void;
   stop(): void;
 }
 
@@ -292,6 +292,21 @@ export class VoiceConversationController {
    *  the cap the normal backoff takes over. Deliberately NOT reset on
    *  start-ack: ack-then-instant-error cycles must still accumulate. */
   private fastRestartStreak: number[] = [];
+  /** ERROR_CLIENT backoff count: ack-then-instant-client-error cycles must
+   *  accumulate across acks, or standby spins start→ack→error forever.
+   *  Count-based (not time-windowed): a 15s window let the streak expire
+   *  mid-backoff and collapse the sustained 15s cap back to 1s. Reset only
+   *  on proven recognizer health (wake/user speech) or a fresh session. */
+  private clientErrorCount = 0;
+  /** Timestamp of the last client error; a >60s healthy gap decays the count. */
+  private clientErrorLastAt = 0;
+  /** True while a client-error settle restart is scheduled; a stale ack
+   *  arriving during the settle must not cancel the pending restart. */
+  private clientSettlePending = false;
+  /** One-shot flag: device TTS failed; UIs consume it to show a text fallback notice. */
+  private ttsErrorPending = false;
+  /** Level flag: TTS is currently failing; cleared by the next successful utterance. */
+  private ttsErrorActive = false;
   private lastInterim = '';
   // VX7: standby wake reliability — start-ack tracking, single-flight
   // restart coalescing (Kotlin emits error+end pairs per session death),
@@ -325,6 +340,9 @@ export class VoiceConversationController {
     if (this.activeFlag) return;
     this.activeFlag = true;
     this.noSpeechRestarts = 0;
+    this.clientErrorCount = 0;
+    this.ttsErrorPending = false;
+    this.ttsErrorActive = false;
     this.enterListening();
   }
 
@@ -333,6 +351,9 @@ export class VoiceConversationController {
     this.activeFlag = true;
     this.noSpeechRestarts = 0;
     this.errorRestarts = 0;
+    this.clientErrorCount = 0;
+    this.ttsErrorPending = false;
+    this.ttsErrorActive = false;
     this.lastInterim = '';
     this.lastInterimAlternatives = [];
     this.setState('standby');
@@ -344,6 +365,12 @@ export class VoiceConversationController {
    *  Resets the transient-error budget (activity proves health). */
   handleRecognizerStarted(): void {
     this.sessionLive = true;
+    if (this.clientSettlePending) {
+      // Stale ack for the session we deliberately stopped before a
+      // client-error settle: it must not cancel the scheduled restart.
+      this.diag('ack-during-client-settle');
+      return;
+    }
     this.restartPending = false;
     this.errorRestarts = 0;
     if (this.errorTimer) { clearTimeout(this.errorTimer); this.errorTimer = null; }
@@ -364,6 +391,18 @@ export class VoiceConversationController {
   /** VX8-3: raw level stats for overlays/tests (nulls before any sample). */
   getLevelStats(): { last: number | null; peak: number | null; samples: number } {
     return { last: this.lastLevel, peak: this.peakLevel, samples: this.levelSamples };
+  }
+
+  /** One-shot TTS-failure notice for UIs: true exactly once per failure. */
+  takeTtsErrorNotice(): boolean {
+    const pending = this.ttsErrorPending;
+    this.ttsErrorPending = false;
+    return pending;
+  }
+
+  /** Level view for UIs: TTS is currently failing (cleared by next success). */
+  hasTtsError(): boolean {
+    return this.ttsErrorActive;
   }
 
   /** VX8-3: volumechange sample from the native port (nominal range
@@ -487,6 +526,9 @@ export class VoiceConversationController {
     this.clearVoiceTimers();
     this.returnToListeningAfterSpeak = false;
     this.errorRestarts = 0;
+    this.clientErrorCount = 0;
+    this.ttsErrorPending = false;
+    this.ttsErrorActive = false;
     this.lastInterim = '';
     this.lastInterimAlternatives = [];
     this.sessionLive = false;
@@ -639,6 +681,39 @@ export class VoiceConversationController {
     const fastRestart = ['no-speech', 'speech-timeout', 'nomatch'].includes(code ?? '');
     const nowMs = Date.now();
     this.fastRestartStreak = this.fastRestartStreak.filter((t) => nowMs - t < 5000);
+    if (code === 'client') {
+      // Android ERROR_CLIENT: the recognizer was started while a previous
+      // session was still tearing down (or the service rejected the start).
+      // It is never terminal and must never spin: a stray client error while
+      // TTS is sounding (recognizer already stopped) is ignored outright,
+      // and in standby/listening restarts wait out an escalating settle
+      // delay — the streak survives start-acks, so ack→instant-error
+      // cycles back off instead of churning every second.
+      if (this.currentState === 'speaking' || this.currentState === 'thinking' || this.currentState === 'waking') {
+        this.diag('err:client-ignored-active');
+        return;
+      }
+      if ((this.currentState === 'standby' || this.currentState === 'listening') && !this.restartPending) {
+        if (this.clientErrorLastAt > 0 && nowMs - this.clientErrorLastAt > 60000) this.clientErrorCount = 0;
+        this.clientErrorLastAt = nowMs;
+        this.clientErrorCount += 1;
+        const delay = this.clientErrorCount <= 1 ? 1000 : this.clientErrorCount === 2 ? 3000 : this.clientErrorCount === 3 ? 7000 : 15000;
+        this.diag(`client-streak:${this.clientErrorCount}`);
+        this.deps.recognizer.stop();
+        this.restartPending = true;
+        this.clientSettlePending = true;
+        if (this.errorTimer) clearTimeout(this.errorTimer);
+        this.errorTimer = setTimeout(() => {
+          this.errorTimer = null;
+          this.restartPending = false;
+          this.clientSettlePending = false;
+          if (this.activeFlag && (this.currentState === 'standby' || this.currentState === 'listening')) {
+            this.startRecognizerNow();
+          }
+        }, delay);
+      }
+      return;
+    }
     if (fastRestart && !terminal
       && this.fastRestartStreak.length <= 10
       && (this.currentState === 'standby' || this.currentState === 'listening')
@@ -696,6 +771,7 @@ export class VoiceConversationController {
     this.clearThinkingFiller();
     if (this.standbyWatchdog) { clearInterval(this.standbyWatchdog); this.standbyWatchdog = null; }
     this.restartPending = false;
+    this.clientSettlePending = false;
   }
 
   /** VX4: speak one sentence now, then return to listening (errors/notices).
@@ -729,6 +805,7 @@ export class VoiceConversationController {
     this.deps.recognizer.stop();
     this.noSpeechRestarts = 0;
     this.errorRestarts = 0;
+    this.clientErrorCount = 0;
     this.lastInterim = '';
     this.lastInterimAlternatives = [];
     this.buffer = '';
@@ -741,6 +818,7 @@ export class VoiceConversationController {
 
   private beginGreeting(pendingText: string): void {
     this.deps.recognizer.stop();
+    this.clientErrorCount = 0;
     this.sessionLive = false;
     this.clearThinkingFiller();
     this.clearInterimWakeTimer();
@@ -816,12 +894,47 @@ export class VoiceConversationController {
     // Android quirks) must not stall the conversation forever.
     const estMs = Math.min(Math.max(4000, 3000 + sentence.length * 90), 15000);
     this.speakTimer = setTimeout(advance, estMs);
+    const onSpeakError = (error?: unknown) => {
+      // Late error for an utterance the watchdog already settled
+      // (finished) or that was superseded (token moved on): never a
+      // user-visible failure — the conversation has moved past it.
+      if (finished) return;
+      if (token !== this.speakToken) return;
+      // Device TTS failed (e.g. no installed voice for the locale): flag a
+      // one-shot notice so UIs can tell the user replies will show as text,
+      // then advance exactly like a completed utterance.
+      this.ttsErrorPending = true;
+      this.ttsErrorActive = true;
+      this.diag(`tts-error:${error instanceof Error ? error.message.slice(0, 40) : 'unknown'}`);
+      // Notify now (same state) so UIs consume the notice immediately,
+      // even when the next queued sentence keeps the state at speaking.
+      this.setState(this.currentState, '');
+      advance();
+    };
+    const onSpeakDone = () => {
+      // Utterance already settled (error-then-done native sequence, or
+      // watchdog): a trailing success must not erase a just-raised TTS
+      // notice or re-clear a later utterance's state.
+      if (finished) return;
+      if (token !== this.speakToken) return;
+      const hadError = this.ttsErrorActive;
+      this.ttsErrorPending = false;
+      this.ttsErrorActive = false;
+      const stateBefore = this.currentState;
+      advance();
+      // If advance settled into the same state (next sentence pumped, or a
+      // late success after watchdog expiry), notify so UIs re-sync the
+      // now-cleared TTS notice instead of leaving it latched.
+      if (hadError && this.currentState === stateBefore) {
+        this.setState(this.currentState, '');
+      }
+    };
     try {
-      this.deps.speaker.speak(sentence, this.lang, advance);
-    } catch {
+      this.deps.speaker.speak(sentence, this.lang, onSpeakDone, onSpeakError);
+    } catch (error) {
       // A throwing device speaker must not kill the turn that delivered
       // the delta — skip the utterance and keep the conversation moving.
-      advance();
+      onSpeakError(error);
     }
   }
 }

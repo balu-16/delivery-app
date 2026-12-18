@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   Inject,
+  Logger,
   Param,
   ParseUUIDPipe,
   Post,
@@ -150,6 +151,8 @@ class AgentConfigDto {
 @UseGuards(IdentityGuard)
 @UseInterceptors(DomainErrorInterceptor)
 export class CustomerAgentController {
+  private readonly logger = new Logger(CustomerAgentController.name);
+
   constructor(@Inject(AGENT_OPERATIONS) private readonly agent: AgentOperations) {}
 
   @Get('config')
@@ -163,8 +166,15 @@ export class CustomerAgentController {
   @HttpCode(200)
   @ApiOperation({ operationId: 'customerAgentTranscribe' })
   @ApiResponse({ status: 200, type: TranscribeViewDto })
-  transcribe(@CurrentPrincipal() principal: Principal, @Body() body: TranscribeDto) {
-    return this.agent.transcribe(principal.userId, body.audioBase64);
+  async transcribe(@CurrentPrincipal() principal: Principal, @Body() body: TranscribeDto) {
+    try {
+      return await this.agent.transcribe(principal.userId, body.audioBase64);
+    } catch (error: unknown) {
+      this.logger.error(
+        `agent transcribe failed: ${(error instanceof Error ? error.message : 'unknown').slice(0, 200)}`,
+      );
+      throw error;
+    }
   }
 
   @Get('threads/current')
@@ -324,6 +334,9 @@ export class CustomerAgentController {
       if (!streaming) reply.status(200).send({ events });
     } catch (error: unknown) {
       if (!streaming) throw error;
+      this.logger.error(
+        `agent stream failed: ${(error instanceof Error ? error.message : 'unknown').slice(0, 200)}`,
+      );
       const code =
         error instanceof Error &&
         [

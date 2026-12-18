@@ -90,6 +90,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [micBlocked, setMicBlocked] = useState(false);
   const [voiceInterim, setVoiceInterim] = useState('');
+  const [ttsNotice, setTtsNotice] = useState(false);
   const voiceController = useRef<VoiceConversationController | null>(null);
   // VX8-4: cow-tap (interrupt) handler refs for the shared voice-session store.
   const cowTapRef = useRef<(() => void) | null>(null);
@@ -440,6 +441,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
         onState: (state, interim) => {
           setVoiceState(state);
           setVoiceInterim(interim);
+          setTtsNotice(controller.hasTtsError());
           // VX8-4: mirror into the shared store (chat orb unchanged — it
           // still reads the local state above).
           useVoiceSessionStore.getState().setVoiceState(state, interim, controller.active);
@@ -829,7 +831,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       {recoverChoice && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart choice needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const choice = pendingChoice.current; if (choice) void cardAction(choice.cardId, 'cart_choice', { choiceId: choice.choiceId, choiceVersion: choice.choiceVersion, variantId: choice.variantId, quantity: choice.quantity }).catch(() => undefined); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
       {!!error && <View style={styles.errorRow}><Text style={styles.error}>{error}</Text>{micBlocked ? <Pressable onPress={() => { void Linking.openSettings().catch(() => undefined); }}><Text style={styles.link}>{t.openSettings}</Text></Pressable> : canRetry ? <Pressable onPress={() => send(pending.current?.text)}><Text style={styles.link}>{t.retry}</Text></Pressable> : consent === 'loading' ? <Pressable onPress={() => { setError(''); setLoadAttempt(value => value + 1); }}><Text style={styles.link}>{t.retry}</Text></Pressable> : null}</View>}
       {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}><Pressable style={[styles.voiceButton, (dictating || voiceState !== 'idle') && styles.voiceButtonActive]} accessibilityRole="button" accessibilityLabel={dictating ? t.dictationStop : voiceState !== 'idle' ? t.stop : t.voiceWakeHint} onPress={() => (dictationActive() ? void toggleDictation() : void toggleVoice())} onLongPress={() => void toggleDictation()}><Ionicons name={dictating ? 'stop' : voiceState !== 'idle' ? 'mic-off-outline' : 'mic-outline'} size={20} color="#fff" /></Pressable><TextInput style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} placeholderTextColor="#98866F" /><Pressable style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
-      {voiceState !== 'idle' && typeof voiceController.current?.getDiagnostics === 'function' ? <Text style={styles.status}>{voiceController.current.getDiagnostics()}</Text> : null}
+      {ttsNotice ? <Text style={styles.status}>{t.ttsUnavailable}</Text> : null}
     </KeyboardAvoidingView>}
     {consent === 'accepted' && thread?.status !== 'archived' ? <MiloOrb state={voiceState} label={voiceLabel} accessibilityLabel={voiceLabel ?? t.voiceWakeHint} onPress={pressOrb} /> : null}
     <AddressPanel visible={addressOpen} seed={addressSeed} onClose={() => setAddressOpen(false)} onAddressSaved={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:true,selected:false});}} onLocationConfirmed={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:false,selected:true});}} />

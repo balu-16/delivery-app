@@ -161,3 +161,31 @@ test('VX8-4: VoiceOverlay publishes to the voice-session store and registers the
   await act(async () => { interrupt?.(); });
   await waitFor(() => expect(useVoiceSessionStore.getState().voiceState).toBe('standby'));
 });
+
+test('voice metrics/diagnostics text is never rendered to users (standby or active)', async () => {
+  const g = globalThis as { __DEV__?: boolean };
+  const prev = g.__DEV__;
+  g.__DEV__ = true;
+  try {
+    await render(<VoiceOverlay />);
+    await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText(/rms:/)).toBeNull();
+    expect(screen.queryByText(/\d+s start/)).toBeNull();
+    await act(async () => { mockHandlers.current?.onResult('Hey Milo add milk', true); });
+    await waitFor(() => expect(mockSpoken).toContain('Milk is in your cart.'));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText(/rms:/)).toBeNull();
+    expect(screen.queryByText(/\d+s (start|ack|err)/)).toBeNull();
+  } finally { g.__DEV__ = prev; }
+});
+
+test('TTS speaker failure shows the voice-playback notice instead of silence', async () => {
+  jest.mocked(mockSpeaker.speak).mockImplementationOnce((_text: string, _lang: string, _onDone: () => void, onError?: (error?: unknown) => void) => {
+    onError?.(new Error('no voice installed'));
+  });
+  await render(<VoiceOverlay />);
+  await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
+  await act(async () => { mockHandlers.current?.onResult('Hey Milo', true); });
+  await waitFor(() => expect(screen.queryByText(/Voice playback is unavailable/)).not.toBeNull());
+});

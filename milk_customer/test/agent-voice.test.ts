@@ -991,6 +991,205 @@ describe('VX7 standby wake reliability + speakable style', () => {
       speaker.finishCurrent();
       controller.handleAgentTurnComplete();
       expect(controller.state).toBe('listening');
-    } finally { jest.useRealTimers(); }
-  });
-});
+      } finally { jest.useRealTimers(); }
+      });
+      });
+
+      describe('production diagnostics + client-error breaker + TTS notice', () => {
+        test('repeated client errors back off increasingly despite acks between them', () => {
+      jest.useFakeTimers();
+      try {
+        const { recognizer, controller } = setup();
+        controller.startStandby();
+        const base = recognizer.starts.length;
+        controller.handleRecognizerStarted();
+        controller.handleRecognizerError('client');
+        controller.handleRecognizerEnd();
+        jest.advanceTimersByTime(999);
+        expect(recognizer.starts.length).toBe(base);
+        jest.advanceTimersByTime(1);
+        expect(recognizer.starts.length).toBe(base + 1);
+        controller.handleRecognizerStarted();
+        controller.handleRecognizerError('client');
+        controller.handleRecognizerEnd();
+        jest.advanceTimersByTime(1000);
+        expect(recognizer.starts.length).toBe(base + 1);
+        jest.advanceTimersByTime(2000);
+        expect(recognizer.starts.length).toBe(base + 2);
+        controller.handleRecognizerStarted();
+        controller.handleRecognizerError('client');
+        controller.handleRecognizerEnd();
+        jest.advanceTimersByTime(3000);
+        expect(recognizer.starts.length).toBe(base + 2);
+        jest.advanceTimersByTime(4000);
+        expect(recognizer.starts.length).toBe(base + 3);
+        controller.handleRecognizerStarted();
+        controller.handleRecognizerError('client');
+        controller.handleRecognizerEnd();
+        jest.advanceTimersByTime(14999);
+        expect(recognizer.starts.length).toBe(base + 3);
+        jest.advanceTimersByTime(1);
+        expect(recognizer.starts.length).toBe(base + 4);
+        controller.handleRecognizerStarted();
+        controller.handleRecognizerError('client');
+        controller.handleRecognizerEnd();
+        // Sustained cap: the 5th consecutive client error must wait the full
+        // 15s again — expiry of the first errors from a time window must not
+        // collapse the backoff back to 1s.
+        jest.advanceTimersByTime(1000);
+        expect(recognizer.starts.length).toBe(base + 4);
+        jest.advanceTimersByTime(14000);
+        expect(recognizer.starts.length).toBe(base + 5);
+        // Decay: after a long healthy stretch, an isolated client error
+        // starts the backoff from 1s again instead of the stale 15s cap.
+        controller.handleRecognizerStarted();
+        jest.advanceTimersByTime(61000);
+        controller.handleRecognizerError('client');
+        controller.handleRecognizerEnd();
+        jest.advanceTimersByTime(999);
+        expect(recognizer.starts.length).toBe(base + 5);
+        jest.advanceTimersByTime(1);
+        expect(recognizer.starts.length).toBe(base + 6);
+        expect(controller.state).toBe('standby');
+        expect(controller.active).toBe(true);
+        controller.stop();
+      } finally { jest.useRealTimers(); }
+      });
+
+      test('client error while waking (TTS sounding) does not terminalize the session', () => {
+      const { controller } = setup(undefined, { greeting: 'Hello there.' });
+      controller.beginConversation('');
+      expect(controller.state).toBe('waking');
+      controller.handleRecognizerError('client');
+      expect(controller.state).toBe('waking');
+      expect(controller.active).toBe(true);
+      });
+
+      test('speaker failure surfaces a one-shot TTS notice and conversation continues', () => {
+      const recognizer: VoiceRecognizerPort = { start: jest.fn(), stop: jest.fn() };
+      let errorCb: ((error?: unknown) => void) | undefined;
+      const spoken: string[] = [];
+      const speaker: VoiceSpeakerPort = {
+        speak(text: string, _lang: string, _onDone: () => void, onError?: (error?: unknown) => void) {
+          spoken.push(text);
+          errorCb = onError;
+        },
+        stop: jest.fn(),
+      };
+      const controller = new VoiceConversationController({
+        recognizer, speaker, locale: 'en', onSend: () => undefined,
+      });
+      controller.start();
+      controller.say('Sorry, that did not work.');
+      expect(spoken).toEqual(['Sorry, that did not work.']);
+      errorCb?.(new Error('no voice installed'));
+      expect(controller.state).toBe('listening');
+      expect(controller.takeTtsErrorNotice()).toBe(true);
+      expect(controller.takeTtsErrorNotice()).toBe(false);
+      });
+
+      test('stale ack during a client-error settle does not cancel the restart', () => {
+      jest.useFakeTimers();
+      try {
+        const { recognizer, controller } = setup();
+        controller.startStandby();
+        const base = recognizer.starts.length;
+        controller.handleRecognizerStarted();
+        controller.handleRecognizerError('client');
+        controller.handleRecognizerStarted();
+        jest.advanceTimersByTime(1000);
+        expect(recognizer.starts.length).toBe(base + 1);
+        controller.stop();
+      } finally { jest.useRealTimers(); }
+      });
+
+      test('late TTS error after watchdog expiry raises no notice', () => {
+      jest.useFakeTimers();
+      try {
+        const recognizer: VoiceRecognizerPort = { start: jest.fn(), stop: jest.fn() };
+        let errorCb: ((error?: unknown) => void) | undefined;
+        const speaker: VoiceSpeakerPort = {
+          speak(_text: string, _lang: string, _onDone: () => void, onError?: (error?: unknown) => void) { errorCb = onError; },
+          stop: jest.fn(),
+        };
+        const controller = new VoiceConversationController({ recognizer, speaker, locale: 'en', onSend: () => undefined });
+        controller.start();
+        controller.say('Sorry, that did not work.');
+        jest.advanceTimersByTime(10000);
+        expect(controller.state).toBe('listening');
+        errorCb?.(new Error('late failure'));
+        expect(controller.takeTtsErrorNotice()).toBe(false);
+        expect(controller.hasTtsError()).toBe(false);
+      } finally { jest.useRealTimers(); }
+      });
+
+      test('TTS error notice fires immediately mid-reply and clears after a later sentence speaks', () => {
+      const recognizer: VoiceRecognizerPort = { start: jest.fn(), stop: jest.fn() };
+      const spans: { done: (() => void) | undefined; error: ((e?: unknown) => void) | undefined }[] = [];
+      const states: string[] = [];
+      const speaker: VoiceSpeakerPort = {
+        speak(_text: string, _lang: string, onDone: () => void, onError?: (error?: unknown) => void) {
+          spans.push({ done: onDone, error: onError });
+        },
+        stop: jest.fn(),
+      };
+      const controller = new VoiceConversationController({
+        recognizer, speaker, locale: 'en', onSend: () => undefined,
+        onState: (state) => { states.push(state); },
+      });
+      controller.start();
+      controller.handleResult('order milk', true);
+      controller.handleAgentDelta('First sentence. Second sentence.');
+      expect(spans).toHaveLength(1);
+      const statesBeforeError = states.length;
+      spans[0].error?.(new Error('no voice installed'));
+      // Notice must be consumable immediately, mid-reply — not deferred to
+      // the next state transition after the reply finishes.
+      expect(states.length).toBeGreaterThan(statesBeforeError);
+      expect(controller.hasTtsError()).toBe(true);
+      // Second sentence pumped; it speaks successfully -> notice clears.
+      expect(spans).toHaveLength(2);
+      spans[1].done?.();
+      expect(controller.hasTtsError()).toBe(false);
+      });
+
+      test('native err->done sequence keeps the TTS notice for a single-sentence failure', () => {
+      const recognizer: VoiceRecognizerPort = { start: jest.fn(), stop: jest.fn() };
+      let doneCb: (() => void) | undefined;
+      let errorCb: ((error?: unknown) => void) | undefined;
+      const speaker: VoiceSpeakerPort = {
+        speak(_text: string, _lang: string, onDone: () => void, onError?: (error?: unknown) => void) {
+          doneCb = onDone;
+          errorCb = onError;
+        },
+        stop: jest.fn(),
+      };
+      const controller = new VoiceConversationController({ recognizer, speaker, locale: 'en', onSend: () => undefined });
+      controller.start();
+      controller.say('Sorry, that did not work.');
+      // Real native port fail() sequence: onError first, then done, same tick.
+      errorCb?.(new Error('no voice installed'));
+      doneCb?.();
+      expect(controller.state).toBe('listening');
+      expect(controller.hasTtsError()).toBe(true);
+      });
+
+      test('fresh start() after a terminal error does not resurrect a stale TTS notice', () => {
+      const recognizer: VoiceRecognizerPort = { start: jest.fn(), stop: jest.fn() };
+      let errorCb: ((error?: unknown) => void) | undefined;
+      const speaker: VoiceSpeakerPort = {
+        speak(_text: string, _lang: string, _onDone: () => void, onError?: (error?: unknown) => void) { errorCb = onError; },
+        stop: jest.fn(),
+      };
+      const controller = new VoiceConversationController({ recognizer, speaker, locale: 'en', onSend: () => undefined });
+      controller.start();
+      controller.say('Sorry, that did not work.');
+      errorCb?.(new Error('no voice installed'));
+      expect(controller.hasTtsError()).toBe(true);
+      controller.handleRecognizerError('not-allowed');
+      expect(controller.state).toBe('error');
+      controller.start();
+      expect(controller.state).toBe('listening');
+      expect(controller.hasTtsError()).toBe(false);
+      });
+      });
