@@ -113,8 +113,9 @@ export function ticketFlow(t: UiStrings, params: { message?: string }): UiStep[]
 }
 
 export function trackOrderFlow(t: UiStrings, params: { orderId?: string } = {}): UiStep[] {
+  // Caller has already navigated to /my-dairy (open_screen branch without
+  // an orderId); a valid orderId opens the detail screen directly there.
   return [
-    { kind: 'navigate', route: '/my-dairy', label: t.taskTracking },
     { kind: 'wait', ms: 800 },
     { kind: 'highlight', target: params.orderId ? `orders:${params.orderId}` : 'orders.latest', label: t.taskTracking },
   ];

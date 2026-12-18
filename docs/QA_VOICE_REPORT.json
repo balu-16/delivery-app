@@ -1,0 +1,249 @@
+[
+  {
+    "id": "V01",
+    "command": "add a2 milk to cart",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"A\" | catalog.search=\"A2\" | catalog.search=\"A2 \" | catalog.search=\"A2 m\" | catalog.search=\"A2 mi\" | catalog.search=\"A2 mil\" | catalog.search=\"A2 milk\"",
+      "submits=[catalog.search]",
+      "highlights=[product:v-a2-500, product:v-a2-500.add]",
+      "cursorPoints=2",
+      "narrations=[\"Searching for A2 milk…\",\"Adding A2 milk to your cart…\",\"Added to your cart.\"]"
+    ]
+  },
+  {
+    "id": "V02",
+    "command": "add 2 litres of toned milk",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"T\" | catalog.search=\"To\" | catalog.search=\"Ton\" | catalog.search=\"Tone\" | catalog.search=\"Toned\" | catalog.search=\"Toned \" | catalog.search=\"Toned m\" | catalog.search=\"Toned mi\" | catalog.search=\"Toned mil\" | catalog.search=\"Toned milk\"",
+      "submits=[catalog.search]",
+      "highlights=[product:v-toned-1l, product:v-toned-1l.add]",
+      "cursorPoints=2",
+      "narrations=[\"Searching for Toned milk…\",\"Adding Toned milk to your cart…\",\"Added to your cart.\"]"
+    ]
+  },
+  {
+    "id": "V03",
+    "command": "add curd",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"C\" | catalog.search=\"Cu\" | catalog.search=\"Cur\" | catalog.search=\"Curd\" | catalog.search=\"Curd \" | catalog.search=\"Curd c\" | catalog.search=\"Curd cu\" | catalog.search=\"Curd cup\"",
+      "submits=[catalog.search]",
+      "highlights=[product:v-curd-1kg, product:v-curd-1kg.add]",
+      "cursorPoints=2",
+      "narrations=[\"Searching for Curd cup…\",\"Adding Curd cup to your cart…\",\"Added to your cart.\"]"
+    ]
+  },
+  {
+    "id": "V04",
+    "command": "show my cart",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/cart]",
+      "typed=none",
+      "submits=[]",
+      "highlights=[cart.screen]",
+      "cursorPoints=1",
+      "narrations=[\"Here is your cart.\"]"
+    ]
+  },
+  {
+    "id": "V05",
+    "command": "add new address for rakesh street 12 pin 522001 phone 9998887776",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[panel:addresses]",
+      "typed=address.contact=\"R\" | address.contact=\"Ra\" | address.contact=\"Rak\" | address.contact=\"Rake\" | address.contact=\"Rakes\" | address.contact=\"Rakesh\" | address.line1=\"S\" | address.line1=\"St\" | address.line1=\"Str\" | address.line1=\"Stre\" | address.line1=\"Stree\" | address.line1=\"Street\" | address.line1=\"Street \" | address.line1=\"Street 1\" | address.line1=\"Street 12\" | address.pincode=\"5\" | address.pincode=\"52\" | address.pincode=\"522\" | address.pincode=\"5220\" | address.pincode=\"52200\" | address.pincode=\"522001\" | address.phone=\"9\" | address.phone=\"99\" | address.phone=\"999\" | address.phone=\"9998\" | address.phone=\"99988\" | address.phone=\"999888\" | address.phone=\"9998887\" | address.phone=\"99988877\" | address.phone=\"999888777\" | address.phone=\"9998887776\"",
+      "submits=[]",
+      "highlights=[address.save]",
+      "cursorPoints=1",
+      "narrations=[\"Check the address, then tap Save address.\"]"
+    ]
+  },
+  {
+    "id": "V06",
+    "command": "raise a ticket my milk was sour today",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/support]",
+      "typed=support.message=\"M\" | support.message=\"My\" | support.message=\"My \" | support.message=\"My m\" | support.message=\"My mi\" | support.message=\"My mil\" | support.message=\"My milk\" | support.message=\"My milk \" | support.message=\"My milk w\" | support.message=\"My milk wa\" | support.message=\"My milk was\" | support.message=\"My milk was \" | support.message=\"My milk was s\" | support.message=\"My milk was so\" | support.message=\"My milk was sou\" | support.message=\"My milk was sour\" | support.message=\"My milk was sour \" | support.message=\"My milk was sour t\" | support.message=\"My milk was sour to\" | support.message=\"My milk was sour tod\" | support.message=\"My milk was sour toda\" | support.message=\"My milk was sour today\"",
+      "submits=[]",
+      "highlights=[support.send]",
+      "cursorPoints=1",
+      "narrations=[\"Check your message, then tap Send request.\"]"
+    ]
+  },
+  {
+    "id": "V07",
+    "command": "where is my order",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/my-dairy]",
+      "typed=none",
+      "submits=[]",
+      "highlights=[orders.latest]",
+      "cursorPoints=1",
+      "narrations=[\"Here is your order.\"]"
+    ]
+  },
+  {
+    "id": "V08",
+    "command": "track my order",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[detail:123e4567-e89b-1234-a567-426614174000]",
+      "typed=none",
+      "submits=[]",
+      "highlights=[]",
+      "cursorPoints=0",
+      "narrations=[]"
+    ]
+  },
+  {
+    "id": "V09",
+    "command": "reorder my usual curd",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"C\" | catalog.search=\"Cu\" | catalog.search=\"Cur\" | catalog.search=\"Curd\" | catalog.search=\"Curd \" | catalog.search=\"Curd c\" | catalog.search=\"Curd cu\" | catalog.search=\"Curd cup\"",
+      "submits=[catalog.search]",
+      "highlights=[product:v-curd-400, product:v-curd-400.add]",
+      "cursorPoints=2",
+      "narrations=[\"Searching for Curd cup…\",\"Adding Curd cup to your cart…\",\"Added to your cart.\"]"
+    ]
+  },
+  {
+    "id": "V10",
+    "command": "any offers today",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/home]",
+      "typed=none",
+      "submits=[]",
+      "highlights=[home.offers]",
+      "cursorPoints=1",
+      "narrations=[\"Here are the available offers.\"]"
+    ]
+  },
+  {
+    "id": "V11",
+    "command": "place my order",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[]",
+      "typed=none",
+      "submits=[]",
+      "highlights=[]",
+      "cursorPoints=0",
+      "narrations=[\"Please review your order and confirm.\"]"
+    ]
+  },
+  {
+    "id": "V12",
+    "command": "place my order",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[]",
+      "typed=none",
+      "submits=[]",
+      "highlights=[]",
+      "cursorPoints=0",
+      "narrations=[\"Please review your order and confirm.\"]"
+    ]
+  },
+  {
+    "id": "V13",
+    "command": "add paneer to cart",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"P\" | catalog.search=\"Pa\"",
+      "submits=[]",
+      "highlights=[]",
+      "cursorPoints=0",
+      "narrations=[\"Searching for Paneer…\"]"
+    ]
+  },
+  {
+    "id": "V14",
+    "command": "ek litre doodh cart me daal do",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"F\" | catalog.search=\"Fr\" | catalog.search=\"Fre\" | catalog.search=\"Fres\" | catalog.search=\"Fresh\" | catalog.search=\"Fresh \" | catalog.search=\"Fresh M\" | catalog.search=\"Fresh Mi\" | catalog.search=\"Fresh Mil\" | catalog.search=\"Fresh Milk\"",
+      "submits=[catalog.search]",
+      "highlights=[product:v-milk-1l, product:v-milk-1l.add]",
+      "cursorPoints=2",
+      "narrations=[\"Searching for Fresh Milk…\",\"Adding Fresh Milk to your cart…\",\"Added to your cart.\"]"
+    ]
+  },
+  {
+    "id": "V15",
+    "command": "palu cart lo veyyi",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"M\" | catalog.search=\"Mi\" | catalog.search=\"Mil\" | catalog.search=\"Milk\"",
+      "submits=[catalog.search]",
+      "highlights=[product:v-milk-500, product:v-milk-500.add]",
+      "cursorPoints=2",
+      "narrations=[\"Searching for Milk…\",\"Adding Milk to your cart…\",\"Added to your cart.\"]"
+    ]
+  },
+  {
+    "id": "V16",
+    "command": "add milk",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"M\" | catalog.search=\"Mi\" | catalog.search=\"Mil\" | catalog.search=\"Milk\"",
+      "submits=[catalog.search]",
+      "highlights=[product:v-milk-500, product:v-milk-500.add]",
+      "cursorPoints=2",
+      "narrations=[\"Searching for Milk…\",\"Adding Milk to your cart…\",\"Added to your cart.\"]"
+    ]
+  },
+  {
+    "id": "V17",
+    "command": "add A2 milk (typed)",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"A\" | catalog.search=\"A2\" | catalog.search=\"A2 \" | catalog.search=\"A2 m\" | catalog.search=\"A2 mi\" | catalog.search=\"A2 mil\" | catalog.search=\"A2 milk\"",
+      "submits=[catalog.search]",
+      "highlights=[product:v-a2-500, product:v-a2-500.add]",
+      "cursorPoints=2",
+      "narrations=[\"Searching for A2 milk…\",\"Adding A2 milk to your cart…\",\"Added to your cart.\"]"
+    ]
+  },
+  {
+    "id": "V18",
+    "command": "add mystery item",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[]",
+      "typed=none",
+      "submits=[]",
+      "highlights=[]",
+      "cursorPoints=0",
+      "narrations=[]"
+    ]
+  },
+  {
+    "id": "V19",
+    "command": "add a2 milk to cart",
+    "verdict": "PASS",
+    "visible": [
+      "nav=[/products]",
+      "typed=catalog.search=\"A\" | catalog.search=\"A2\" | catalog.search=\"A2 \" | catalog.search=\"A2 m\" | catalog.search=\"A2 mi\" | catalog.search=\"A2 mil\" | catalog.search=\"A2 milk\"",
+      "submits=[catalog.search]",
+      "highlights=[]",
+      "cursorPoints=0",
+      "narrations=[\"Searching for A2 milk…\",\"Adding A2 milk to your cart…\"]"
+    ]
+  }
+]

@@ -37,7 +37,8 @@ Meta STT for dictation; server LLM remains Meta muse-ember-1.1 primary).
 ### Backlog (later waves)
 - [ ] AG-08 Remove now-dormant speaker/TTS code paths entirely (voice-native speaker port, controller pump speech) once wake-only flow is proven on device
 - [ ] AG-09 Scroll-to-target for off-screen product tiles (FlatList scrollToIndex) before highlight
-- [ ] AG-10 APK rebuild + on-device verification checklist (wake, Meta dictation, visible flows EN/HI/TE, double-tap stop, chat typing during run)
+- [x] AG-10a QA pass (VM, sequential): 19 voice scenarios (EN/Hinglish/Telugu-transliterated/fuzzy wake, quantity, multi-turn size choice, cart/address/ticket/track/reorder/offers/order approve+cancel, stop mid-search, typed parity, lookup-miss + missing-tile fallbacks) through the real controller→runner→flows chain, every visible action recorded (`docs/QA_VOICE_REPORT.json`, suite `test/qa-voice-tasks.test.ts`). All 19 PASS; speaker calls = 0 throughout. QA found+fixed: trackOrderFlow duplicate navigation. Limits: no emulator/KVM/device on VM (STT bypassed via transcripts; agent cards scripted mirrors; wake audio artifacts at VM scratch `qa-voice-01..03.ogg`)
+- [ ] AG-10b On-device QA on the user's phone: rebuild APK from `features`, install, run the same 19 commands by real voice while watching the screen (dot/pill/edge glow, double-tap stop, address Save pause, ticket Send pause, order review cancel)
 - [ ] AG-11 Server-side ui.plan events (replace client card-driven triggers if flows need server intent beyond cards)
 
 ## Acceptance per flow

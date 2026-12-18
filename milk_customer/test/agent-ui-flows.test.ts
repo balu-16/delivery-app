@@ -62,10 +62,10 @@ test('ticketFlow types the draft on the already-open support screen and pauses a
   expect(steps[steps.length - 1]).toMatchObject({ kind: 'pauseForUser', target: 'support.send' });
 });
 
-test('trackOrderFlow highlights the given order or the latest order', () => {
-  expect(trackOrderFlow(t, { orderId: 'o-1' })[2]).toMatchObject({ kind: 'highlight', target: 'orders:o-1' });
-  expect(trackOrderFlow(t)[2]).toMatchObject({ kind: 'highlight', target: 'orders.latest' });
-  expect(trackOrderFlow(t)[0]).toMatchObject({ kind: 'navigate', route: '/my-dairy' });
+test('trackOrderFlow highlights the given order or the latest order (caller navigates)', () => {
+  expect(trackOrderFlow(t, { orderId: 'o-1' })[1]).toMatchObject({ kind: 'highlight', target: 'orders:o-1' });
+  expect(trackOrderFlow(t)[1]).toMatchObject({ kind: 'highlight', target: 'orders.latest' });
+  expect(trackOrderFlow(t)[0]).toMatchObject({ kind: 'wait' });
 });
 
 test('offersFlow navigates home and highlights the offers card', () => {
