@@ -215,8 +215,8 @@ importers:
         specifier: 1.7.4
         version: 1.7.4(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3))(zod@4.6.7)
       '@langchain/langgraph-checkpoint-postgres':
-        specifier: 1.1.4
-        version: 1.1.4(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3)))
+        specifier: 1.2.0
+        version: 1.2.0(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3)))
       '@langchain/openai':
         specifier: 1.8.4
         version: 1.8.4(@aws-sdk/credential-provider-node@3.972.93)(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3))(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)
@@ -1274,8 +1274,8 @@ packages:
     peerDependencies:
       '@langchain/core': ^1.4.1
 
-  '@langchain/langgraph-checkpoint-postgres@1.1.4':
-    resolution: {integrity: sha512-ZP/4osFS/3x+54FrPO+W7wwEkT7cxFknr+QClnXsYuYxt81/5KiaDi4g3CEI+9bQXKbERlvQfXmp5dx470HiYw==}
+  '@langchain/langgraph-checkpoint-postgres@1.2.0':
+    resolution: {integrity: sha512-1VazcPbZMWYM6FXiL2VqFsA0y83k3rjnuAt5RReBjeBQXp/sYUSpFANMwSM+kauj+Bh0Oweb8XPua4w/BI4+Ow==}
     engines: {node: '>=18'}
     peerDependencies:
       '@langchain/core': ^1.1.44
@@ -5752,7 +5752,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@langchain/langgraph-checkpoint-postgres@1.1.4(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3)))':
+  '@langchain/langgraph-checkpoint-postgres@1.2.0(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3))(@langchain/langgraph-checkpoint@1.2.3(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3)))':
     dependencies:
       '@langchain/core': 1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3)
       '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.4.1(@opentelemetry/api@1.10.0)(openai@7.57.0(@aws-sdk/credential-provider-node@3.972.93)(@smithy/signature-v4@5.7.5)(google-auth-library@11.3.3(supports-color@8.1.1))(undici@8.12.4)(ws@8.21.3)(zod@4.6.7))(ws@8.21.3))
