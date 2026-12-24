@@ -85,6 +85,18 @@ const MODEL_BUILD_DONE: ScreenDecision = {
  *  fuller histories are still accepted within the existing input caps. */
 export const SCREEN_HISTORY_MODEL_CAP = 6;
 
+/** Attempt order by snapshot richness. Device logs showed the vision
+ *  attempt returning empty ~half the time after ~5s on dense screens
+ *  (80-element snapshots), wasting a full attempt before text. Rich
+ *  snapshots ground decisions textually, so try text first there;
+ *  sparse screens keep vision first. */
+export function screenStepAttemptRoles(hasImage: boolean, elementCount: number): string[] {
+  if (!hasImage) return ['primary-text', 'fallback-text'];
+  return elementCount >= 24
+    ? ['primary-text', 'primary-image', 'fallback-text']
+    : ['primary-image', 'primary-text', 'fallback-text'];
+}
+
 const SYSTEM_PROMPT = [
   'You are Milo, the in-app screen agent for DairyDirect, a dairy delivery app.',
   "You see a snapshot of the customer's CURRENT screen: route plus elements (id, label, kind, rect, capabilities).",
@@ -204,20 +216,13 @@ export class ScreenStepService {
         m: ChatModelLike;
         messages: unknown[];
         budgetMs: number;
-      }> = imageBase64
-        ? [
-            { role: 'primary-image', m: model, messages: imageMessages, budgetMs: 18000 },
-            { role: 'primary-text', m: model, messages: textMessages, budgetMs: 12000 },
-            ...(fallback
-              ? [{ role: 'fallback-text', m: fallback, messages: textMessages, budgetMs: 12000 }]
-              : []),
-          ]
-        : [
-            { role: 'primary-text', m: model, messages: textMessages, budgetMs: 12000 },
-            ...(fallback
-              ? [{ role: 'fallback-text', m: fallback, messages: textMessages, budgetMs: 12000 }]
-              : []),
-          ];
+      }> = screenStepAttemptRoles(!!imageBase64, snapshot.elements.length).flatMap((role) => {
+        if (role === 'primary-image')
+          return [{ role, m: model, messages: imageMessages, budgetMs: 18000 }];
+        if (role === 'primary-text')
+          return [{ role, m: model, messages: textMessages, budgetMs: 12000 }];
+        return fallback ? [{ role, m: fallback, messages: textMessages, budgetMs: 12000 }] : [];
+      });
       for (const spec of attempts) {
         const startedAt = Date.now();
         try {

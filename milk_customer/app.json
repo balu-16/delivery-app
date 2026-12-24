@@ -51,7 +51,13 @@
       "expo-image",
       "expo-font",
       "expo-secure-store",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/android-icon-monochrome.png",
+          "color": "#3D6D15"
+        }
+      ],
       [
         "expo-speech-recognition",
         {

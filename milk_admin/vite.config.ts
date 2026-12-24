@@ -57,6 +57,8 @@ export default defineConfig(({ mode }) => ({
   },
   server: {
     port: 5173,
+    // Dev-only: allow tunnel/hostname access to the local admin dashboard.
+    allowedHosts: true,
     proxy: {
       '/v1': { target: API_TARGET, changeOrigin: false },
       '/dev/private-media': { target: API_TARGET, changeOrigin: false },

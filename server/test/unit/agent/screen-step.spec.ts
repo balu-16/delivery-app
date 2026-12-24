@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import {
   ScreenStepService,
+  screenStepAttemptRoles,
   validateDecision,
   type ScreenElementInput,
 } from '../../../src/modules/agent/infrastructure/screen-step.js';
@@ -239,6 +240,30 @@ describe('validateDecision', () => {
       history: [],
     });
     expect(decision.action).toBe('tap');
+  });
+
+  test('attempt order: text first on rich snapshots, vision first on sparse', () => {
+    expect(screenStepAttemptRoles(false, 80)).toEqual(['primary-text', 'fallback-text']);
+    expect(screenStepAttemptRoles(true, 80)).toEqual([
+      'primary-text',
+      'primary-image',
+      'fallback-text',
+    ]);
+    expect(screenStepAttemptRoles(true, 24)).toEqual([
+      'primary-text',
+      'primary-image',
+      'fallback-text',
+    ]);
+    expect(screenStepAttemptRoles(true, 23)).toEqual([
+      'primary-image',
+      'primary-text',
+      'fallback-text',
+    ]);
+    expect(screenStepAttemptRoles(true, 0)).toEqual([
+      'primary-image',
+      'primary-text',
+      'fallback-text',
+    ]);
   });
 });
 
