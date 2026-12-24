@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { StyleSheet, View } from 'react-native';
+import type { Ref } from 'react';
+import { StyleSheet, View, type PressableInstance } from 'react-native';
 
 import { PressableScale } from '@/components/animations/PressableScale';
 import { AppText } from '@/components/ui/AppText';
@@ -12,6 +13,9 @@ export function QuantityStepper({
   compact = false,
   tone = 'light',
   max = 20,
+  decrementDisabled = false,
+  minusRef,
+  plusRef,
 }: {
   quantity: number;
   onIncrement: () => void;
@@ -19,6 +23,9 @@ export function QuantityStepper({
   compact?: boolean;
   tone?: 'light' | 'green' | 'cart';
   max?: number;
+  decrementDisabled?: boolean;
+  minusRef?: Ref<PressableInstance>;
+  plusRef?: Ref<PressableInstance>;
 }) {
   const green = tone === 'green';
   const cart = tone === 'cart';
@@ -34,7 +41,9 @@ export function QuantityStepper({
       ]}
     >
       <PressableScale
+        ref={minusRef}
         onPress={onDecrement}
+        disabled={decrementDisabled || quantity <= 0}
         haptic="select"
         accessibilityLabel="Decrease quantity"
         style={styles.btn}
@@ -42,7 +51,7 @@ export function QuantityStepper({
         <Ionicons
           name="remove"
           size={compact ? 14 : 16}
-          color={green ? colors.inverse : colors.brown}
+          color={green ? colors.inverse : decrementDisabled || quantity <= 0 ? colors.mutedLight : colors.brown}
         />
       </PressableScale>
       <AppText
@@ -55,6 +64,7 @@ export function QuantityStepper({
         {quantity}
       </AppText>
       <PressableScale
+        ref={plusRef}
         onPress={onIncrement}
         haptic="select"
         disabled={quantity >= max}

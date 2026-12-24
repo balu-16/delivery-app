@@ -38,10 +38,25 @@ export const agentClient = {
     stream(`${path(threadId)}/resume`, { draftId, decision, locale, clientActionId }, signal, onEvent),
   currentRun: (threadId: string) => request<AgentRun | null>(`/threads/${encodeURIComponent(threadId)}/runs/current`),
   transcribe: (audioBase64: string) => request<{ text: string }>('/transcribe', 'POST', { audioBase64 }),
-  screenStep: (payload: { task: string; locale?: AgentLocale; snapshot: unknown; history?: unknown[]; imageBase64?: string }, signal?: AbortSignal) =>
+  screenStep: async (payload: { task: string; locale?: AgentLocale; snapshot: unknown; history?: unknown[]; imageBase64?: string }, signal?: AbortSignal) => {
     // Vision+reasoning steps routinely exceed the 12s default request
-    // timeout — allow up to a minute (server budget is 45s).
-    request<ScreenStepWireDecision>('/screen-step', 'POST', payload, signal, 60000),
+    // timeout — allow up to a minute. The 60s client timeout must stay
+    // ABOVE the server ladder sum (18s + 12s + 12s = 42s); the caller's
+    // AbortSignal is forwarded as today. The only abort source besides
+    // the caller's signal is this 60s timer, so an AbortError with the
+    // caller signal intact is a timeout: rethrow it timeout-named so the
+    // screen loop can surface the distinct too-long copy (Phase 4).
+    try {
+      return await request<ScreenStepWireDecision>('/screen-step', 'POST', payload, signal, 60000);
+    } catch (error) {
+      if (!signal?.aborted && error instanceof Error && error.name === 'AbortError') {
+        const timeoutError = new Error('screen step timed out');
+        timeoutError.name = 'TimeoutError';
+        throw timeoutError;
+      }
+      throw error;
+    }
+  },
   followRun: (threadId: string, runId: string, signal: AbortSignal, onEvent: (event: AgentEvent) => void, after?: string) =>
     stream(`${path(threadId)}/runs/${encodeURIComponent(runId)}/events${after ? `?after=${encodeURIComponent(after)}` : ''}`, undefined, signal, onEvent),
 };

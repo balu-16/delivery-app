@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image, type ImageProps } from 'expo-image';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -33,6 +33,7 @@ import {
   type CoverPhoto,
 } from '@/src/profile/cover-photo';
 import { useCustomer } from '@/src/store/customer';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 const presets = {
   'calf-at-sunrise': { title: 'Calf at sunrise', image: images.profileBanner },
@@ -72,6 +73,12 @@ function CropPreview({
   const scale = width / rect.width;
   const zoom = (step: number) =>
     onChange({ ...crop, zoom: Math.min(COVER_MAX_ZOOM, Math.max(1, crop.zoom + step)) });
+  const zoomOutRef = useRef<ComponentRef<typeof View>>(null);
+  const zoomInRef = useRef<ComponentRef<typeof View>>(null);
+  const centerRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('profile-cover.zoom-out', { measure: () => measureNode(zoomOutRef.current), activate: () => { if (!disabled && crop.zoom > 1) zoom(-0.25); }, meta: { label: 'Zoom cover out button', kind: 'button' } });
+  useAgentTarget('profile-cover.zoom-in', { measure: () => measureNode(zoomInRef.current), activate: () => { if (!disabled && crop.zoom < COVER_MAX_ZOOM) zoom(0.25); }, meta: { label: 'Zoom cover in button', kind: 'button' } });
+  useAgentTarget('profile-cover.center', { measure: () => measureNode(centerRef.current), activate: () => { if (!disabled) onChange(CENTERED_CROP); }, meta: { label: 'Center cover photo button', kind: 'button' } });
   const accessibilityMoves: Record<string, [number, number]> = {
     left: [24, 0],
     right: [-24, 0],
@@ -133,28 +140,53 @@ function CropPreview({
         Drag to reposition your photo.
       </AppText>
       <View style={styles.zoom}>
-        <Button
+        <View ref={zoomOutRef}><Button
           label="Zoom out"
           icon="remove"
           variant="outline"
           disabled={disabled || crop.zoom <= 1}
           onPress={() => zoom(-0.25)}
-        />
-        <Button
+        /></View>
+        <View ref={zoomInRef}><Button
           label="Zoom in"
           icon="add"
           variant="outline"
           disabled={disabled || crop.zoom >= COVER_MAX_ZOOM}
           onPress={() => zoom(0.25)}
-        />
-        <Button
+        /></View>
+        <View ref={centerRef}><Button
           label="Center"
           variant="ghost"
           disabled={disabled}
           onPress={() => onChange(CENTERED_CROP)}
-        />
+        /></View>
       </View>
     </>
+  );
+}
+
+/** Farm-preset thumbnail: registers as a screen-agent target while shown. */
+function CoverPresetButton({ presetId, title, image, selected, disabled, onChoose }: { presetId: PresetId; title: string; image: ImageProps['source']; selected: boolean; disabled: boolean; onChoose: () => void }) {
+  const ref = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(`profile-cover.preset:${presetId}`, {
+    measure: () => measureNode(ref.current),
+    activate: () => { if (!disabled) onChoose(); },
+    meta: { label: `Choose cover preset ${title}${selected ? ', selected' : ''}`, kind: 'button' },
+  });
+  return (
+    <Pressable
+      ref={ref}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      disabled={disabled}
+      onPress={onChoose}
+      style={[styles.preset, selected && styles.selected]}
+    >
+      <Image source={image} style={styles.thumbnail} contentFit="cover" />
+      <AppText allowFontScaling style={styles.presetLabel}>
+        {title}
+      </AppText>
+    </Pressable>
   );
 }
 
@@ -297,6 +329,18 @@ export function ProfileCoverEditor({
           ? 'Saving cover…'
           : 'Save cover';
 
+  const closeRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const choosePhotoRef = useRef<ComponentRef<typeof View>>(null);
+  const restoreDefaultRef = useRef<ComponentRef<typeof View>>(null);
+  const reloadRef = useRef<ComponentRef<typeof View>>(null);
+  const saveCoverRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('profile-cover.close', { measure: () => measureNode(closeRef.current), activate: onClose, meta: { label: 'Close cover editor button', kind: 'button' } });
+  useAgentTarget('profile-cover.choose-photo', { measure: () => measureNode(choosePhotoRef.current), activate: () => { if (!working) void pick(); }, meta: { label: 'Choose photo cover button', kind: 'button' } });
+  useAgentTarget('profile-cover.restore-default', { measure: () => measureNode(restoreDefaultRef.current), activate: () => { if (!working) choose({ kind: 'default' }); }, meta: { label: 'Restore default cover button', kind: 'button' } });
+  useAgentTarget('profile-cover.reload', { measure: () => measureNode(reloadRef.current), activate: () => { if (!working) void onRefresh(); }, meta: { label: 'Reload saved cover button', kind: 'button' } });
+  // SENSITIVE: saving the cover commits it — measure only, a human taps it.
+  useAgentTarget('profile-cover.save', { measure: () => measureNode(saveCoverRef.current), meta: { label: 'Save cover button', kind: 'sensitive' } });
+
   return (
     <Modal
       visible
@@ -316,6 +360,7 @@ export function ProfileCoverEditor({
               Change cover
             </AppText>
             <Pressable
+              ref={closeRef}
               accessibilityRole="button"
               accessibilityLabel="Close cover editor"
               onPress={onClose}
@@ -336,62 +381,58 @@ export function ProfileCoverEditor({
               />
             </View>
           )}
-          <Button
+          <View ref={choosePhotoRef}><Button
             label="Choose photo"
             icon="images-outline"
             variant="soft"
             fullWidth
             disabled={!!working}
             onPress={() => void pick()}
-          />
+          /></View>
           <AppText allowFontScaling accessibilityRole="header" style={styles.presetHeading}>
             Farm presets
           </AppText>
           <View style={styles.presets}>
             {(Object.keys(presets) as PresetId[]).map((id) => (
-              <Pressable
+              <CoverPresetButton
                 key={id}
-                accessibilityRole="button"
-                accessibilityState={{ selected: id === selectedPreset }}
+                presetId={id}
+                title={presets[id].title}
+                image={presets[id].image}
+                selected={id === selectedPreset}
                 disabled={!!working}
-                onPress={() => choose({ kind: 'preset', presetId: id })}
-                style={[styles.preset, id === selectedPreset && styles.selected]}
-              >
-                <Image source={presets[id].image} style={styles.thumbnail} contentFit="cover" />
-                <AppText allowFontScaling style={styles.presetLabel}>
-                  {presets[id].title}
-                </AppText>
-              </Pressable>
+                onChoose={() => choose({ kind: 'preset', presetId: id })}
+              />
             ))}
           </View>
-          <Button
+          <View ref={restoreDefaultRef}><Button
             label="Restore default"
             variant="outline"
             fullWidth
             disabled={!!working}
             onPress={() => choose({ kind: 'default' })}
-          />
+          /></View>
           {coverFailed && (
-            <Button
+            <View ref={reloadRef}><Button
               label="Reload saved cover"
               size="sm"
               variant="outline"
               onPress={() => void onRefresh()}
               disabled={!!working}
-            />
+            /></View>
           )}
           {error ? (
             <AppText allowFontScaling accessibilityLiveRegion="polite" style={styles.error}>
               {error}
             </AppText>
           ) : null}
-          <Button
+          <View ref={saveCoverRef}><Button
             label={saveLabel}
             fullWidth
             loading={!!working && working !== 'picking'}
             disabled={!cover || !draft || !!working}
             onPress={() => void save()}
-          />
+          /></View>
         </ScrollView>
       </Screen>
     </Modal>

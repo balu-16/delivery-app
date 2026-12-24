@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
-import { useCallback, useEffect } from 'react';
-import { RefreshControl, ScrollView, StyleSheet } from 'react-native';
+import { useCallback, useEffect, useRef, type ComponentRef } from 'react';
+import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
@@ -11,6 +11,7 @@ import { CardListSkeleton } from '@/components/animations/Skeleton';
 import { colors } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 export default function WalletPage() {
   const insets = useSafeAreaInsets();
@@ -21,6 +22,10 @@ export default function WalletPage() {
   const loadLedger = useCustomer(s => s.loadLedger);
 
   useEffect(() => { void loadWallet(); void loadLedger(); }, [loadWallet, loadLedger]);
+  const retryBalanceRef = useRef<ComponentRef<typeof View>>(null);
+  const retryActivityRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('wallet.retry-balance', { measure: () => measureNode(retryBalanceRef.current), activate: () => { void loadWallet(); }, meta: { label: 'Try again loading wallet balance button', kind: 'button' } });
+  useAgentTarget('wallet.retry-activity', { measure: () => measureNode(retryActivityRef.current), activate: () => { void loadLedger(); }, meta: { label: 'Try again loading wallet activity button', kind: 'button' } });
   const { refreshing, onRefresh } = useRefresh(async () => { await Promise.allSettled([loadWallet(), loadLedger()]); });
 
   return (
@@ -31,7 +36,7 @@ export default function WalletPage() {
         {accountLoad.wallet === 'idle' || accountLoad.wallet === 'loading' ? (
           <CardListSkeleton count={1} label="Loading wallet balance" />
         ) : accountLoad.wallet === 'error' ? (
-          <Card><AppText style={shared.muted}>Couldn’t load your wallet.</AppText><Button label="Try again" size="sm" variant="soft" onPress={() => void loadWallet()} /></Card>
+          <Card><AppText style={shared.muted}>Couldn’t load your wallet.</AppText><View ref={retryBalanceRef}><Button label="Try again" size="sm" variant="soft" onPress={() => void loadWallet()} /></View></Card>
         ) : (
           <Card>
             <AppText style={shared.label}>Cash balance {wallet ? formatPaise(wallet.cashPaise) : '—'}</AppText>
@@ -42,7 +47,7 @@ export default function WalletPage() {
         {accountLoad.ledger === 'idle' || accountLoad.ledger === 'loading' ? (
           <CardListSkeleton count={2} label="Loading wallet activity" />
         ) : accountLoad.ledger === 'error' ? (
-          <Card><AppText style={shared.muted}>Couldn’t load wallet activity.</AppText><Button label="Try again" size="sm" variant="soft" onPress={() => void loadLedger()} /></Card>
+          <Card><AppText style={shared.muted}>Couldn’t load wallet activity.</AppText><View ref={retryActivityRef}><Button label="Try again" size="sm" variant="soft" onPress={() => void loadLedger()} /></View></Card>
         ) : ledger.length ? (
           ledger.map(item => (
             <Card key={item.id} style={styles.lineCard}>

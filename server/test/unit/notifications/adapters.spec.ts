@@ -85,6 +85,21 @@ test('FCM sends bounded multicast with stable collapse controls and maps ordered
   expect(send).toHaveBeenCalledTimes(3);
 });
 
+test('FCM omits apns-collapse-id when no collapse key is set (empty value is rejected by FCM)', async () => {
+  const send = jest.fn<Promise<BatchResponse>, [MulticastMessage]>().mockResolvedValue({
+    successCount: 1,
+    failureCount: 0,
+    responses: [{ success: true, messageId: 'one' }],
+  });
+  await new FcmPush('{}', { sendEachForMulticast: send }).send(['token'], {
+    ...payload,
+    data: { id: '1' },
+  });
+  const message = send.mock.calls[0]![0];
+  expect(message.apns?.headers).toEqual({ 'apns-priority': '10' });
+  expect(message.apns?.headers).not.toHaveProperty('apns-collapse-id');
+});
+
 test('FCM limits rider-offer delivery to the remaining offer lifetime', async () => {
   const now = Date.parse('2030-01-01T00:00:00.000Z');
   jest.spyOn(Date, 'now').mockReturnValue(now);

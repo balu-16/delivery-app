@@ -23,6 +23,10 @@ export interface ScreenElementInput {
   label: string;
   kind: string;
   rect: { x: number; y: number; width: number; height: number };
+  /** Registration stamp from the client (route current when the target
+   *  registered). Optional for backward compatibility with older
+   *  clients: when present it must equal the request route. */
+  route?: string;
   hasActivate?: boolean;
   hasSetText?: boolean;
   hasSubmit?: boolean;
@@ -58,10 +62,28 @@ export interface ScreenDecision {
 
 const ACTIONS = new Set(['tap', 'type', 'submit', 'navigate', 'scroll', 'ask', 'done']);
 const STATIC_ROUTES = new Set(['/home', '/products', '/cart', '/my-dairy', '/profile', '/agent']);
+/** Phase 4 distinct failure copies: each exhaustion mode says what happened,
+ *  in plain words, with no codes/telemetry. SAFE_DONE stays only as the
+ *  generic safety wording for any truly safety-related fallback. */
 const SAFE_DONE: ScreenDecision = {
   action: 'done',
   say: 'I could not continue that safely. Please try again in chat.',
 };
+const TIMEOUT_DONE: ScreenDecision = {
+  action: 'done',
+  say: 'That took too long. Please try again.',
+};
+const UNPARSEABLE_DONE: ScreenDecision = {
+  action: 'done',
+  say: 'I could not work out the next step for that.',
+};
+const MODEL_BUILD_DONE: ScreenDecision = {
+  action: 'done',
+  say: 'I could not reach the assistant just now. Please try again.',
+};
+/** Only the last 6 history entries reach the model (Phase 3 compression);
+ *  fuller histories are still accepted within the existing input caps. */
+export const SCREEN_HISTORY_MODEL_CAP = 6;
 
 const SYSTEM_PROMPT = [
   'You are Milo, the in-app screen agent for DairyDirect, a dairy delivery app.',
@@ -76,7 +98,7 @@ const SYSTEM_PROMPT = [
   '- NEVER tap an element whose kind is "sensitive" (Save, Send, Place order, payment). Instead reply action "ask" with targetId set and say asking the user to tap that button themselves to confirm.',
   '- If the snapshot has no element for the task (e.g. wallet or notifications pages), navigate to a tab route and continue from there.',
   '- If required information is missing (which size, how many, which item), reply action "ask" with say = one short plain question.',
-  '- If the task is complete, reply action "done" with say confirming in plain words what was done.',
+  '- Only reply action "done" when the LATEST snapshot evidence shows the requested end state (e.g. cart quantity/labels showing the item in cart, or the selected pack size labelled selected). If that end state is not visible in the latest snapshot, keep acting or report not-done plainly instead of claiming completion.',
   '- Navigate VISIBLY step by step: tap bottom tabs and on-screen rows/buttons so the user sees the whole flow. Use navigate only for bottom-tab switches and order details. Never jump straight to support or addresses pages — go to the Profile tab and tap its Help and Support row; for addresses use the address buttons on screen.',
   '- Use scroll only when the needed element is not in the snapshot.',
   'A screenshot of the current screen may be attached after the JSON data — use it only to visually verify layout, products, and states. Still act only by element id from the snapshot; never invent coordinates.',
@@ -150,7 +172,8 @@ export class ScreenStepService {
       locale: input.locale ?? 'en',
       route: snapshot.route,
       elements: snapshot.elements,
-      history: history ?? [],
+      // Phase 3 compression: the model only ever sees the last 6 entries.
+      history: history.slice(-SCREEN_HISTORY_MODEL_CAP),
     });
     const meta = `route=${snapshot.route} elements=${snapshot.elements.length} history=${history.length} imageBytes=${imageBase64 ? imageBase64.length : 0}`;
     const textMessages = [new SystemMessage(SYSTEM_PROMPT), new HumanMessage(payload)];
@@ -165,12 +188,17 @@ export class ScreenStepService {
       : textMessages;
     let raw: string | null = null;
     let winningRole = 'none';
+    let stage: 'build' | 'decide' = 'build';
     try {
       const { model, fallback } = await this.models();
-      // Attempt ladder within the client's 60s step budget: a slow vision
-      // call must degrade to snapshot-only text (the snapshot is the real
-      // grounding) instead of failing the step. The fallback never
-      // receives images (vision support is not guaranteed there).
+      stage = 'decide';
+      // Attempt ladder within the client's 60s step budget (18+12+12=42s
+      // worst case): a slow vision call must degrade to snapshot-only text
+      // (the snapshot is the real grounding) instead of failing the step.
+      // Per-attempt budgets (Phase 3) stay below the SDK timeout
+      // (LLM_TIMEOUT_MS default 30s), so the ladder budget fires first.
+      // The fallback never receives images (vision support is not
+      // guaranteed there).
       const attempts: Array<{
         role: string;
         m: ChatModelLike;
@@ -178,16 +206,16 @@ export class ScreenStepService {
         budgetMs: number;
       }> = imageBase64
         ? [
-            { role: 'primary-image', m: model, messages: imageMessages, budgetMs: 25000 },
-            { role: 'primary-text', m: model, messages: textMessages, budgetMs: 15000 },
+            { role: 'primary-image', m: model, messages: imageMessages, budgetMs: 18000 },
+            { role: 'primary-text', m: model, messages: textMessages, budgetMs: 12000 },
             ...(fallback
-              ? [{ role: 'fallback-text', m: fallback, messages: textMessages, budgetMs: 15000 }]
+              ? [{ role: 'fallback-text', m: fallback, messages: textMessages, budgetMs: 12000 }]
               : []),
           ]
         : [
-            { role: 'primary-text', m: model, messages: textMessages, budgetMs: 20000 },
+            { role: 'primary-text', m: model, messages: textMessages, budgetMs: 12000 },
             ...(fallback
-              ? [{ role: 'fallback-text', m: fallback, messages: textMessages, budgetMs: 15000 }]
+              ? [{ role: 'fallback-text', m: fallback, messages: textMessages, budgetMs: 12000 }]
               : []),
           ];
       for (const spec of attempts) {
@@ -213,12 +241,22 @@ export class ScreenStepService {
         }
       }
     } catch (error) {
-      this.logger.error(`screen-step model-build failed err=${describeError(error)} ${meta}`);
-      return { ...SAFE_DONE };
+      this.logger.error(`screen-step model-${stage} failed err=${describeError(error)} ${meta}`);
+      // Phase 4: model-build failure gets its own copy; an unexpected
+      // decide-stage failure keeps the generic safety wording.
+      return stage === 'build' ? { ...MODEL_BUILD_DONE } : { ...SAFE_DONE };
     }
-    if (!raw) return { ...SAFE_DONE };
-    const decision = validateDecision(parseJsonObject(raw), snapshot.elements, (reason) =>
-      this.logger.error(`screen-step decision-reject reason=${reason} role=${winningRole} ${meta}`),
+    // Ladder exhausted (every attempt timed out / failed / empty): the
+    // honest distinct copy is the too-long one (Phase 4a).
+    if (!raw) return { ...TIMEOUT_DONE };
+    const decision = validateDecision(
+      parseJsonObject(raw),
+      snapshot.elements,
+      (reason) =>
+        this.logger.error(
+          `screen-step decision-reject reason=${reason} role=${winningRole} ${meta}`,
+        ),
+      snapshot.route,
     );
     this.logger.log(`screen-step decision action=${decision.action} role=${winningRole} ${meta}`);
     return decision;
@@ -274,6 +312,11 @@ export function validateDecision(
   parsed: Record<string, unknown> | null,
   elements: ScreenElementInput[],
   onReject?: (reason: string) => void,
+  /** Request (snapshot) route. When given, tap/type/submit on an element
+   *  whose `route` stamp is present and differs are rejected — such an
+   *  element belongs to another screen (e.g. a retained pager sibling).
+   *  Omitted for backward-compatible callers: no route check. */
+  requestRoute?: string,
 ): ScreenDecision {
   // Validation rejects become a clarification question (pill follow-up)
   // instead of the indistinguishable safe-fail — the user just answers.
@@ -283,7 +326,8 @@ export function validateDecision(
   };
   if (!parsed) {
     onReject?.('unparseable');
-    return { ...SAFE_DONE };
+    // Phase 4b: unparseable model output gets its own plain copy.
+    return { ...UNPARSEABLE_DONE };
   }
   const action = typeof parsed.action === 'string' ? parsed.action : '';
   if (!ACTIONS.has(action))
@@ -337,6 +381,15 @@ export function validateDecision(
   const element = byId.get(targetId);
   if (!element) return reject('element-missing', 'Which one would you like me to use?');
 
+  // Route stamp: an element stamped with a different route belongs to
+  // another screen, however it reached this snapshot. Reject like any
+  // other invalid target (existing ask path) — never act on it. Checked
+  // before the sensitive conversion so a mismatched sensitive element
+  // is a plain validation reject, not an invitation to tap it.
+  if (requestRoute && element.route && element.route !== requestRoute) {
+    return reject('element-route-mismatch', 'Which one would you like me to use?');
+  }
+
   if (element.kind.trim().toLowerCase() === 'sensitive') {
     return {
       action: 'ask',
@@ -380,10 +433,11 @@ function validateInput(
   if (!task || task.length > 500) bad('task');
   const snapshot = input.snapshot as { route?: unknown; elements?: unknown } | undefined;
   if (!snapshot || typeof snapshot !== 'object') bad('snapshot');
+  // '' means the route was unknown at snapshot time (startup edge before
+  // route tracking publishes): accepted, and route-stamp comparison is
+  // skipped downstream (validateDecision guards on truthy requestRoute).
   const route =
-    typeof snapshot!.route === 'string' &&
-    snapshot!.route.length >= 1 &&
-    snapshot!.route.length <= 128
+    typeof snapshot!.route === 'string' && snapshot!.route.length <= 128
       ? snapshot!.route
       : bad('route');
   if (
@@ -428,6 +482,11 @@ function validateInput(
         width: rect!.width as number,
         height: rect!.height as number,
       },
+      ...(typeof el.route === 'string' && el.route.length >= 1 && el.route.length <= 128
+        ? { route: el.route }
+        : el.route !== undefined
+          ? bad('element-route')
+          : {}),
       hasActivate: el.hasActivate === true,
       hasSetText: el.hasSetText === true,
       hasSubmit: el.hasSubmit === true,

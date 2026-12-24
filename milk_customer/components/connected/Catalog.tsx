@@ -1,13 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { AppState, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View, type GestureResponderEvent, type PressableInstance } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { AppState, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CardListSkeleton, ProductGridSkeleton } from '@/components/animations/Skeleton';
 import { PressableScale } from '@/components/animations/PressableScale';
-import { useFlyToCart } from '@/components/animations/FlyToCart';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
 import { BottomSheet } from '@/components/ui/BottomSheet';
@@ -18,42 +17,19 @@ import { customerApi, type AppContentItem, type CatalogItem, type CatalogPreview
 import { apiBaseUrl } from '@/src/api/client';
 import { accessToken } from '@/src/auth/session';
 import { useCustomer } from '@/src/store/customer';
-import { measureNode, useAgentTarget, useAgentTargets } from '@/store/agentUiStore';
+import { measureNode, useAgentScroller, useAgentTarget, useAgentTargets } from '@/store/agentUiStore';
 import { fetchCatalogPage, getCachedCatalogPage, isCatalogPageFresh, sameCatalogItems, type CatalogKind } from '@/src/store/catalog-cache';
 import { AddressPanel } from './AddressPanel';
+import { ProductTile, Price, type DisplayItem } from './ProductTile';
+import { baseNameOf, quantityLabelOf } from './productNames';
 import { Card, ErrorBanner, Heading, formatPaise, shared } from './Shared';
-import { useProductPhoto } from './useProductPhoto';
 import { agentClient } from '@/src/agent/client';
 import { agentStrings } from '@/src/agent/strings';
 import { useRefresh } from '@/hooks/useRefresh';
 
-type DisplayItem = CatalogItem | CatalogPreviewItem;
 type ProductSelection = { item: DisplayItem; userId?: string; addressId: string | null; unavailable?: boolean; error?: string };
 /** One tile per product family: Apple 100 g / Apple 1 kg merge into "Apple". */
 type ProductGroup = { key: string; productId: string; baseName: string; representative: DisplayItem; variants: DisplayItem[] };
-// Live catalog shape (seed-catalog.ts): weight lives in product NAME
-// ("Apple 400 g", "Fresh Milk 500 g") and variantName is "Standard pack";
-// real products invert it ("A2 milk" / "500 ml"). Normalise both ways:
-// quantity = trailing size in name, else variantName (unless generic).
-const SIZE_SUFFIX = /\s*(\d+(?:\.\d+)?\s*(?:g|kg|ml|l|litre|litres|liter|liters))\s*$/i;
-const GENERIC_VARIANT = /^(standard pack|pack|piece|pc|unit|item)$/i;
-function splitSize(name: string): { base: string; size?: string } {
-  const match = SIZE_SUFFIX.exec(name.trim());
-  if (!match) return { base: name.trim() };
-  const base = name.trim().slice(0, match.index).trim();
-  return base ? { base, size: match[1]!.replace(/\s+/g, ' ').trim() } : { base: name.trim() };
-}
-function quantityLabelOf(item: DisplayItem): string {
-  const fromName = splitSize(item.name).size;
-  if (fromName) return fromName;
-  return GENERIC_VARIANT.test(item.variantName.trim()) ? '' : item.variantName.trim();
-}
-function baseNameOf(item: DisplayItem): string {
-  const fromName = splitSize(item.name).base;
-  if (fromName && fromName !== item.name.trim()) return fromName;
-  // Same productId with sized variants: name already is the base.
-  return item.name.trim();
-}
 function groupByProduct(items: DisplayItem[]): ProductGroup[] {
   const groups = new Map<string, ProductGroup>();
   for (const item of items) {
@@ -77,58 +53,18 @@ function groupByProduct(items: DisplayItem[]): ProductGroup[] {
   return [...groups.values()];
 }
 const INITIAL_GROUPS = 8;
-function isDiscounted(item: DisplayItem): boolean {
-  if (!/^\d+$/.test(item.mrpPaise) || !/^\d+$/.test(item.sellingPaise)) return false;
-  const mrp = item.mrpPaise.replace(/^0+(?=\d)/, '');
-  const price = item.sellingPaise.replace(/^0+(?=\d)/, '');
-  return mrp.length > price.length || (mrp.length === price.length && mrp > price);
-}
-function Price({ item }: { item: DisplayItem }) {
-  return <View><View style={styles.prices}><AppText style={styles.price}>{formatPaise(item.sellingPaise)}</AppText>{isDiscounted(item) && <AppText style={styles.mrp}>{formatPaise(item.mrpPaise)}</AppText>}</View>{isDiscounted(item) && item.discountPercent > 0 && <AppText style={styles.discount}>{item.discountPercent}% off</AppText>}</View>;
-}
-const ProductTile = memo(function ProductTile({ item, select, variantCount = 1, baseName, groupProductIds, agentVariantIds, agentVariantItems, agentActive }: { item: DisplayItem; select: (item: DisplayItem) => void; variantCount?: number; baseName?: string; groupProductIds?: string[]; agentVariantIds?: string[]; agentVariantItems?: DisplayItem[]; agentActive?: boolean }) {
-  const ref = useRef<PressableInstance>(null);
-  const tileRef = useRef<ComponentRef<typeof View>>(null);
-  const tileAgentIds = agentActive ? [...new Set([item.variantId, ...(agentVariantIds ?? [])])] : [];
-  useAgentTargets(tileAgentIds.map(id => `product:${id}`), { measure: () => measureNode(tileRef.current), activate: () => select(item), meta: { label: item.name, kind: 'product' } });
-  useAgentTargets(tileAgentIds.map(id => `product:${id}.add`), (id) => { const vid = id.slice('product:'.length, -'.add'.length); const targetItem = agentVariantItems?.find(v => v.variantId === vid) ?? item; return { measure: () => measureNode(ref.current), activate: () => { if (!disabled && !('availability' in targetItem && targetItem.availability === 'OUT_OF_STOCK')) void add(targetItem.variantId, 1, targetItem); }, meta: { label: `Add ${targetItem.name} to cart`, kind: 'add-button' } }; });
-  const { fly } = useFlyToCart();
-  const quantity = useCustomer(s => Number(s.cart?.lines.find(l => l.variantId === item.variantId)?.quantity ?? 0));
-  const add = useCustomer(s => s.updateCart);
-  // REWORK-2D: a merged tile is favorited if ANY sibling productId is.
-  const favoriteIds = groupProductIds?.length ? groupProductIds : [item.productId];
-  const favorite = useCustomer(s => favoriteIds.some(id => s.favorites.includes(id)));
-  const favoritesReady = useCustomer(s => s.favoritesLoaded);
-  const toggleFavorite = useCustomer(s => s.toggleFavorite);
-  const onToggleFavorite = () => {
-    const state = useCustomer.getState();
-    const activeId = favoriteIds.find(id => state.favorites.includes(id));
-    // Favoriting toggles the representative; unfavoriting clears whichever
-    // sibling productId currently holds the favorite.
-    void toggleFavorite(activeId ?? item.productId);
-  };
-  const blocked = useCustomer(s => !!s.pendingPlacement);
-  const outOfStock = 'availability' in item && item.availability === 'OUT_OF_STOCK';
-  const disabled = outOfStock || blocked;
-  const photo = useProductPhoto(item.images[0], item.name);
-  const onAdd = (event: GestureResponderEvent) => { const line=useCustomer.getState().cart?.lines.find(value => value.variantId === item.variantId); if (!line || line.unitPricePaise === item.sellingPaise) fly(photo.source ?? images.logoEmblem, ref, event); void add(item.variantId, 1, item); };
-  return <View ref={tileRef} style={styles.tile}>
-    <Pressable onPress={() => select(item)} accessibilityRole="button" accessibilityLabel={`View ${item.name}`}>
-      <View style={styles.imageBox}>{photo.source ? <Image source={photo.source} placeholder={photo.placeholder} cachePolicy="memory-disk" onError={photo.onError} style={styles.productImage} contentFit="contain" placeholderContentFit="contain" /> : <Ionicons name="leaf-outline" size={30} color={colors.green} />}{photo.illustrative && <AppText style={styles.illustration}>Illustration</AppText>}</View>
-      <AppText style={styles.productName} numberOfLines={2}>{baseName ?? item.name}</AppText>
-      <AppText style={shared.muted}>{quantityLabelOf(item) || 'Select quantity'}{variantCount > 1 ? ` · +${variantCount - 1} sizes` : ''}</AppText>
-    </Pressable>
-    <Pressable style={styles.favorite} disabled={!favoritesReady} onPress={onToggleFavorite} accessibilityRole="button" accessibilityLabel={`${favorite ? 'Remove' : 'Add'} ${baseName ?? item.name} ${favorite ? 'from' : 'to'} favorites`} accessibilityState={{selected:favorite,disabled:!favoritesReady}}><Ionicons name={favorite ? 'heart' : 'heart-outline'} size={20} color={favorite ? colors.danger : colors.textSecondary} /></Pressable>
-    <View style={styles.tileFooter}><View><Price item={item} />{outOfStock && <AppText style={shared.muted}>Out of stock</AppText>}</View>
-      <PressableScale ref={ref} style={[styles.add, disabled ? { opacity: 0.4 } : null]} onPress={onAdd} disabled={disabled} accessibilityRole="button" accessibilityLabel={`Add ${item.name} to cart`}><Ionicons name="add" size={22} color={colors.inverse} />{quantity > 0 && <View style={styles.count}><AppText style={styles.countText}>{quantity}</AppText></View>}</PressableScale>
-    </View>
-  </View>;
-});
 /** Product-sheet size chip: registers as a screen-agent target while the sheet is open. */
-function SheetVariantChip({ variantId, text, chooseLabel, active, disabled, onChoose }: { variantId: string; text: string; chooseLabel: string; active: boolean; disabled: boolean; onChoose: () => void }) {
+function SheetVariantChip({ variantId, text, chooseLabel, price, active, disabled, onChoose }: { variantId: string; text: string; chooseLabel: string; price: string; active: boolean; disabled: boolean; onChoose: () => void }) {
   const ref = useRef<ComponentRef<typeof Pressable>>(null);
-  useAgentTarget(`sheet.variant:${variantId}`, { measure: () => measureNode(ref.current), activate: () => { if (!disabled) onChoose(); }, meta: { label: `Choose ${chooseLabel}`, kind: 'button' } });
+  useAgentTarget(`sheet.variant:${variantId}`, { measure: () => measureNode(ref.current), activate: () => { if (!disabled) onChoose(); }, meta: { label: `Choose ${chooseLabel}, ${price}${active ? ', selected' : ''}`, kind: 'button' } });
   return <Pressable ref={ref} disabled={disabled} accessibilityRole="button" accessibilityState={{ selected: active, disabled }} accessibilityLabel={`Choose ${chooseLabel}`} onPress={onChoose} style={[styles.variantChip, active ? styles.variantChipActive : null, disabled ? { opacity: 0.45 } : null]}><AppText style={[styles.variantChipText, active ? { color: colors.inverse } : null]}>{text}</AppText></Pressable>;
+}
+
+/** Catalog filter chip (All / Favorites / category): registers as a screen-agent target while its scene is active. */
+function CatalogFilterChip({ agentId, label, variant, icon, onPress }: { agentId: string; label: string; variant: React.ComponentProps<typeof Button>['variant']; icon?: React.ComponentProps<typeof Ionicons>['name']; onPress: () => void }) {
+  const ref = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget(agentId, { measure: () => measureNode(ref.current), activate: onPress, meta: { label: `${label} filter`, kind: 'button' } });
+  return <View ref={ref}><Button label={label} icon={icon} size="sm" variant={variant} onPress={onPress} /></View>;
 }
 
 export function Catalog({ home = false }: { home?: boolean }) {
@@ -277,6 +213,16 @@ export function Catalog({ home = false }: { home?: boolean }) {
   const showAll = () => { requestNumber.current++; setResults(null); setQuery(''); setPreviewSearch(''); setPreviewFilter('all'); setSearching(false); setBrowseFailedKind(null); };
   const search = () => { const key = query.trim(); if (!selectedAddress) { setPreviewSearch(key); return; } if (!key) { showAll(); return; } activate('search', key); };
   const searchInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  // Screen-agent real scroll (Phase 3): register this list's scroller
+  // only while this Catalog scene is the active one; offset tracks onScroll.
+  const listRef = useRef<FlatList<ProductGroup>>(null);
+  const listOffsetRef = useRef(0);
+  const scrollListBy = useCallback((dy: number) => {
+    const list = listRef.current as { scrollToOffset?: (args: { offset: number; animated?: boolean }) => void } | null;
+    if (!list?.scrollToOffset) throw new Error('list unavailable');
+    list.scrollToOffset({ offset: Math.max(0, listOffsetRef.current + dy), animated: true });
+  }, []);
+  useAgentScroller(screenActive, scrollListBy);
   const offersRef = useRef<ComponentRef<typeof Pressable>>(null);
   const sheetAddRef = useRef<ComponentRef<typeof View>>(null);
   const sheetDetailsRef = useRef<ComponentRef<typeof View>>(null);
@@ -293,6 +239,15 @@ export function Catalog({ home = false }: { home?: boolean }) {
   });
   const showMoreRef = useRef<ComponentRef<typeof View>>(null);
   const loadMoreRef = useRef<ComponentRef<typeof View>>(null);
+  const goCartRef = useRef<ComponentRef<typeof View>>(null);
+  const goCartPendingRef = useRef<ComponentRef<typeof View>>(null);
+  const refreshProductsRef = useRef<ComponentRef<typeof View>>(null);
+  const retryFavoritesRef = useRef<ComponentRef<typeof View>>(null);
+  const retryLoadingRef = useRef<ComponentRef<typeof View>>(null);
+  const retryAddressedRef = useRef<ComponentRef<typeof View>>(null);
+  const retryGridRef = useRef<ComponentRef<typeof View>>(null);
+  const retryBrowseRef = useRef<ComponentRef<typeof View>>(null);
+  const announcementRef = useRef<ComponentRef<typeof Pressable>>(null);
   useAgentTarget(screenActive && !home ? 'catalog.show-more' : '', { measure: () => measureNode(showMoreRef.current), activate: () => { if (!expanded && groups.length > INITIAL_GROUPS) setExpanded(true); }, meta: { label: 'Show more products button', kind: 'button' } });
   useAgentTarget(screenActive && !home ? 'catalog.load-more' : '', { measure: () => measureNode(loadMoreRef.current), activate: () => { if (searching) return; if (selectedAddress && currentResults?.nextCursor) void browse(currentResults.kind, currentResults.key, currentResults.nextCursor ?? undefined); else if (!currentResults && cursor) void loadCatalog(cursor); }, meta: { label: 'Load more products button', kind: 'button' } });
   useAgentTarget(home && screenActive ? 'home.offers' : '', { measure: () => measureNode(offersRef.current), activate: () => { const href = offerItem?.state === 'VISIBLE' ? (mapDestination(offerItem.destination) ?? '/cart' as Href) : '/cart' as Href; router.push(href); }, meta: { label: 'Offers for your cart banner', kind: 'button' } });
@@ -367,17 +322,29 @@ export function Catalog({ home = false }: { home?: boolean }) {
   const renderTile = useCallback(({ item: group }: { item: ProductGroup }) => <ProductTile item={group.representative} select={selectProduct} variantCount={group.variants.length} baseName={group.baseName} groupProductIds={group.variants.map(v => v.productId)} agentVariantIds={group.variants.map(v => v.variantId)} agentVariantItems={group.variants} agentActive={screenActive} />, [selectProduct, home, screenActive]);
   const gridLoading = freshBrowsePending || (shown.length === 0 && (catalogPending || (usePreview && previewLoading)));
   const gridFailed = !gridLoading && shown.length === 0 && catalogFailed;
-  return <Screen><FlatList style={{flex:1}} data={visibleGroups} keyExtractor={(group: ProductGroup) => group.productId} numColumns={2} columnWrapperStyle={styles.row} renderItem={renderTile}
+  // Error/recovery cluster: same screenActive gating and exact handlers as the buttons below.
+  // The two Go-to-cart buttons are separate && branches (price-changed error vs pending
+  // placement) and can mount together, so the pending one gets a suffixed id.
+  useAgentTarget(screenActive && error?.includes('Price changed. Review your cart.') ? 'catalog.go-cart' : '', { measure: () => measureNode(goCartRef.current), activate: () => router.push('/cart'), meta: { label: 'Go to cart button', kind: 'button' } });
+  useAgentTarget(screenActive && !!pendingPlacement ? 'catalog.go-cart-pending' : '', { measure: () => measureNode(goCartPendingRef.current), activate: () => router.push('/cart'), meta: { label: 'Go to cart pending button', kind: 'button' } });
+  useAgentTarget(screenActive && error?.includes('Price changed. Review your cart.') ? 'catalog.refresh-products' : '', { measure: () => measureNode(refreshProductsRef.current), activate: () => { showAll(); setPreviewAttempt(value => value + 1); if (selectedAddress) void loadCatalog(); }, meta: { label: 'Refresh products button', kind: 'button' } });
+  useAgentTarget(screenActive && !!favoriteError ? 'catalog.retry-favorites' : '', { measure: () => measureNode(retryFavoritesRef.current), activate: () => void retryFavorites?.(), meta: { label: 'Retry favorites button', kind: 'button' } });
+  useAgentTarget(screenActive && usePreview && previewError ? 'catalog.retry-loading' : '', { measure: () => measureNode(retryLoadingRef.current), activate: () => setPreviewAttempt(value => value + 1), meta: { label: 'Retry loading products button', kind: 'button' } });
+  useAgentTarget(screenActive && addressedFallback ? 'catalog.retry-addressed' : '', { measure: () => measureNode(retryAddressedRef.current), activate: () => { void loadCatalog(); setPreviewAttempt(value => value + 1); }, meta: { label: 'Try again loading products for your address button', kind: 'button' } });
+  useAgentTarget(screenActive && gridFailed ? 'catalog.retry-grid' : '', { measure: () => measureNode(retryGridRef.current), activate: () => { void loadCatalog(); setPreviewAttempt(value => value + 1); }, meta: { label: 'Try again loading products button', kind: 'button' } });
+  useAgentTarget(screenActive && browseFailedKind && currentResults?.kind === browseFailedKind ? 'catalog.retry-browse' : '', { measure: () => measureNode(retryBrowseRef.current), activate: () => { if (currentResults) void browse(currentResults.kind, currentResults.key); }, meta: { label: 'Try again loading browsed products button', kind: 'button' } });
+  useAgentTarget(screenActive && home && bannerItem?.state === 'VISIBLE' ? 'catalog.announcement' : '', { measure: () => measureNode(announcementRef.current), activate: () => { if (!bannerItem) return; const href = mapDestination(bannerItem.destination); if (href) router.push(href); }, meta: { label: 'Announcement banner button', kind: 'button' } });
+  return <Screen><FlatList ref={listRef} onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} style={{flex:1}} data={visibleGroups} keyExtractor={(group: ProductGroup) => group.productId} numColumns={2} columnWrapperStyle={styles.row} renderItem={renderTile}
     contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled"
     refreshControl={<RefreshControl refreshing={catalogRefreshing} onRefresh={() => void onCatalogRefresh()} tintColor={colors.green} />}
     ListHeaderComponent={<View style={{gap:12}}>
     <View style={styles.header}><PressableScale ref={headerLocationRef} onPress={() => setAddressOpen(true)} style={styles.location}><Ionicons name="location" color={colors.green} size={17} /><AppText style={styles.locationText} numberOfLines={1}>{selectedAddressValue?.line1 ?? 'Select delivery address'}</AppText><Ionicons name="chevron-down" color={colors.green} size={15} /></PressableScale><View style={shared.row}>{home && assistantEnabled && <Pressable ref={headerChatRef} onPress={() => router.push('/agent' as Href)} accessibilityRole="button" accessibilityLabel={agentStrings(profile?.locale).title} hitSlop={10}><Ionicons name="chatbubble-ellipses-outline" size={24} color={colors.brownDark} /></Pressable>}<Pressable ref={headerBellRef} onPress={() => {void loadNotifications(); router.push('/notifications');}} accessibilityRole="button" accessibilityLabel="Notifications"><Ionicons name="notifications-outline" size={24} color={colors.brownDark} /></Pressable><Pressable ref={headerProfileRef} onPress={() => router.push('/profile')} accessibilityRole="button" accessibilityLabel="Profile"><Ionicons name="person-circle-outline" size={27} color={colors.brownDark} /></Pressable></View></View>
     <ErrorBanner />
-    {error?.includes('Price changed. Review your cart.') && <Button label="Go to cart" size="sm" variant="soft" onPress={() => router.push('/cart')} />}
-    {error?.includes('Price changed. Review your cart.') && <Button label="Refresh products" size="sm" variant="soft" onPress={() => {showAll();setPreviewAttempt(value => value+1);if (selectedAddress) void loadCatalog();}} />}
-    {pendingPlacement && <View style={{gap:8}}><AppText style={shared.muted}>Check your pending order before adding more items.</AppText><Button label="Go to cart" size="sm" variant="soft" onPress={() => router.push('/cart')} /></View>}
+    {error?.includes('Price changed. Review your cart.') && <View ref={goCartRef}><Button label="Go to cart" size="sm" variant="soft" onPress={() => router.push('/cart')} /></View>}
+    {error?.includes('Price changed. Review your cart.') && <View ref={refreshProductsRef}><Button label="Refresh products" size="sm" variant="soft" onPress={() => {showAll();setPreviewAttempt(value => value+1);if (selectedAddress) void loadCatalog();}} /></View>}
+    {pendingPlacement && <View style={{gap:8}}><AppText style={shared.muted}>Check your pending order before adding more items.</AppText><View ref={goCartPendingRef}><Button label="Go to cart" size="sm" variant="soft" onPress={() => router.push('/cart')} /></View></View>}
     {home ? <><Heading title={`Hello${profile?.name ? `, ${profile.name.split(' ')[0]}` : ''}`} sub="Fresh dairy for your day" />
-    {bannerItem?.state === 'VISIBLE' ? <Pressable onPress={() => { const href = mapDestination(bannerItem.destination); if (href) router.push(href); }} accessibilityRole="button" accessibilityLabel={bannerItem.title ?? 'Announcement'}><View style={styles.hero}>{bannerItem.imageUrl ? <Image source={{ uri: `${apiBaseUrl()}${bannerItem.imageUrl}` }} style={StyleSheet.absoluteFill} contentFit="cover" /> : <Image source={images.homeHero} style={StyleSheet.absoluteFill} contentFit="cover" />}<LinearGradient pointerEvents="none" colors={['rgba(255,248,235,0.98)','rgba(255,248,235,0.82)','rgba(255,248,235,0)']} start={{x:0,y:0.5}} end={{x:1,y:0.5}} style={StyleSheet.absoluteFill} /><View style={styles.heroText}>{bannerItem.title ? <AppText style={styles.heroTitle}>{bannerItem.title}</AppText> : null}{bannerItem.body ? <AppText style={shared.body}>{bannerItem.body}</AppText> : null}</View></View></Pressable>
+    {bannerItem?.state === 'VISIBLE' ? <Pressable ref={announcementRef} onPress={() => { const href = mapDestination(bannerItem.destination); if (href) router.push(href); }} accessibilityRole="button" accessibilityLabel={bannerItem.title ?? 'Announcement'}><View style={styles.hero}>{bannerItem.imageUrl ? <Image source={{ uri: `${apiBaseUrl()}${bannerItem.imageUrl}` }} style={StyleSheet.absoluteFill} contentFit="cover" /> : <Image source={images.homeHero} style={StyleSheet.absoluteFill} contentFit="cover" />}<LinearGradient pointerEvents="none" colors={['rgba(255,248,235,0.98)','rgba(255,248,235,0.82)','rgba(255,248,235,0)']} start={{x:0,y:0.5}} end={{x:1,y:0.5}} style={StyleSheet.absoluteFill} /><View style={styles.heroText}>{bannerItem.title ? <AppText style={styles.heroTitle}>{bannerItem.title}</AppText> : null}{bannerItem.body ? <AppText style={shared.body}>{bannerItem.body}</AppText> : null}</View></View></Pressable>
     : bannerItem?.state === 'DISABLED' || bannerItem?.state === 'INACTIVE' ? null
     : <View style={styles.hero}><Image source={images.homeHero} style={StyleSheet.absoluteFill} contentFit="cover" /><LinearGradient pointerEvents="none" colors={['rgba(255,248,235,0.98)','rgba(255,248,235,0.82)','rgba(255,248,235,0)']} start={{x:0,y:0.5}} end={{x:1,y:0.5}} style={StyleSheet.absoluteFill} /><View style={styles.heroText}><AppText style={styles.heroTitle}>Freshness at your door</AppText><AppText style={shared.body}>Find fresh dairy for your cart.</AppText></View></View>}
     {offerItem?.state === 'VISIBLE' ? <Pressable ref={offersRef} onPress={() => { const href = mapDestination(offerItem.destination) ?? '/cart' as Href; router.push(href); }} accessibilityRole="button" accessibilityLabel={offerItem.title ?? 'Offers for your cart'}><LinearGradient colors={['#FBE6CC','#F5CF9E']} start={{x:0,y:0}} end={{x:1,y:1}} style={styles.offer}>{offerItem.imageUrl ? <Image source={{ uri: `${apiBaseUrl()}${offerItem.imageUrl}` }} style={styles.offerImage} contentFit="cover" /> : <Ionicons name="pricetag-outline" size={24} color={colors.brown} />}<View style={{flex:1}}>{offerItem.title ? <AppText style={shared.label}>{offerItem.title}</AppText> : null}{offerItem.body ? <AppText style={shared.muted}>{offerItem.body}</AppText> : null}</View><Ionicons name="arrow-forward" color={colors.brown} size={18} /></LinearGradient></Pressable>
@@ -385,19 +352,19 @@ export function Catalog({ home = false }: { home?: boolean }) {
     : <Pressable ref={offersRef} onPress={() => router.push('/cart')} accessibilityRole="button" accessibilityLabel="View offers for your cart"><LinearGradient colors={['#FBE6CC','#F5CF9E']} start={{x:0,y:0}} end={{x:1,y:1}} style={styles.offer}><Ionicons name="pricetag-outline" size={24} color={colors.brown} /><View style={{flex:1}}><AppText style={shared.label}>Offers for your cart</AppText><AppText style={shared.muted}>Check available savings at checkout</AppText></View><Ionicons name="arrow-forward" color={colors.brown} size={18} /></LinearGradient></Pressable>}
     </> : <Heading title="Products" sub="Fresh dairy for your cart" />}
     {!home && <View style={shared.row}><TextInput ref={searchInputRef} style={[shared.input, { flex: 1 }]} value={query} onChangeText={text => { setQuery(text); if (!text) {showAll();setPreviewSearch('');} }} placeholder="Search products" placeholderTextColor="#98866F" accessibilityLabel="Search products" onSubmitEditing={search} /><Button label="Search" size="sm" variant="soft" onPress={search} disabled={searching} /></View>}
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:8}}><Button label="All" size="sm" variant={selectedAddress ? !currentResults ? 'primary' : 'soft' : previewFilter === 'all' ? 'primary' : 'soft'} onPress={showAll} /><Button label="Favorites" icon="heart-outline" size="sm" variant={(selectedAddress ? currentResults?.kind === 'favorites' : previewFilter === 'favorites') ? 'primary' : 'soft'} onPress={() => activate('favorites','favorites')} />{(selectedAddress && categories?.addressId === selectedAddress ? categories.items : previewCategories).map(category => <Button key={category.id} label={category.name} size="sm" variant={(selectedAddress ? currentResults?.kind === 'category' && currentResults.key === category.id : previewFilter === category.id) ? 'primary' : 'soft'} onPress={() => activate('category',category.id)} />)}</ScrollView>
-    {!!favoriteError && <View style={shared.row}><AppText style={[shared.muted,{flex:1}]}>{favoriteError}</AppText><Button label="Retry" size="sm" variant="soft" onPress={() => void retryFavorites?.()} /></View>}
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:8}}><CatalogFilterChip agentId={screenActive ? 'catalog.filter:all' : ''} label="All" variant={selectedAddress ? !currentResults ? 'primary' : 'soft' : previewFilter === 'all' ? 'primary' : 'soft'} onPress={showAll} /><CatalogFilterChip agentId={screenActive ? 'catalog.filter:favorites' : ''} label="Favorites" icon="heart-outline" variant={(selectedAddress ? currentResults?.kind === 'favorites' : previewFilter === 'favorites') ? 'primary' : 'soft'} onPress={() => activate('favorites','favorites')} />{(selectedAddress && categories?.addressId === selectedAddress ? categories.items : previewCategories).map(category => <CatalogFilterChip key={category.id} agentId={screenActive ? `catalog.filter:${category.id}` : ''} label={category.name} variant={(selectedAddress ? currentResults?.kind === 'category' && currentResults.key === category.id : previewFilter === category.id) ? 'primary' : 'soft'} onPress={() => activate('category',category.id)} />)}</ScrollView>
+    {!!favoriteError && <View style={shared.row}><AppText style={[shared.muted,{flex:1}]}>{favoriteError}</AppText><View ref={retryFavoritesRef}><Button label="Retry" size="sm" variant="soft" onPress={() => void retryFavorites?.()} /></View></View>}
     {!!searchError && <AppText style={{color: colors.danger}}>{searchError}</AppText>}
-    {usePreview && <><AppText style={shared.muted}>Delivery availability is checked when you review your order.</AppText>{previewError && <Button label="Retry loading products" variant="soft" onPress={() => setPreviewAttempt(value => value + 1)} />}</>}
-    {addressedFallback && <><AppText style={shared.muted}>Couldn’t load products for your address.</AppText><Button label="Try again" variant="soft" size="sm" onPress={() => {void loadCatalog();setPreviewAttempt(value => value+1);}} /></>}
+    {usePreview && <><AppText style={shared.muted}>Delivery availability is checked when you review your order.</AppText>{previewError && <View ref={retryLoadingRef}><Button label="Retry loading products" variant="soft" onPress={() => setPreviewAttempt(value => value + 1)} /></View>}</>}
+    {addressedFallback && <><AppText style={shared.muted}>Couldn’t load products for your address.</AppText><View ref={retryAddressedRef}><Button label="Try again" variant="soft" size="sm" onPress={() => {void loadCatalog();setPreviewAttempt(value => value+1);}} /></View></>}
     <Heading title={currentResults?.kind === 'favorites' || (!selectedAddress && previewFilter === 'favorites') ? 'Favorites' : home ? selectedAddress && !usePreview ? 'Available near you' : 'Explore our dairy' : currentResults?.kind === 'search' ? 'Search results' : 'Products'} />
     </View>}
     ListEmptyComponent={gridLoading ? <ProductGridSkeleton />
-      : gridFailed ? <View style={{gap:8}}><AppText style={shared.muted}>Couldn’t load products.</AppText><Button label="Try again" variant="soft" size="sm" onPress={() => {void loadCatalog();setPreviewAttempt(value => value+1);}} /></View>
-      : browseFailedKind && currentResults?.kind === browseFailedKind ? <View style={{gap:8}}><AppText style={shared.muted}>{searchError || 'Couldn’t load products.'}</AppText><Button label="Try again" variant="soft" size="sm" onPress={() => void browse(currentResults.kind, currentResults.key)} /></View>
+      : gridFailed ? <View style={{gap:8}}><AppText style={shared.muted}>Couldn’t load products.</AppText><View ref={retryGridRef}><Button label="Try again" variant="soft" size="sm" onPress={() => {void loadCatalog();setPreviewAttempt(value => value+1);}} /></View></View>
+      : browseFailedKind && currentResults?.kind === browseFailedKind ? <View style={{gap:8}}><AppText style={shared.muted}>{searchError || 'Couldn’t load products.'}</AppText><View ref={retryBrowseRef}><Button label="Try again" variant="soft" size="sm" onPress={() => void browse(currentResults.kind, currentResults.key)} /></View></View>
       : <AppText style={shared.muted}>{!selectedAddress && previewError ? 'Couldn’t load the product preview.' : !selectedAddress && previewSearch ? 'No matching products in the preview.' : currentResults?.kind === 'favorites' ? 'No favorites available at this address yet.' : 'No products available here right now.'}</AppText>}
     ListFooterComponent={<View style={{gap:10}}>{!expanded && groups.length > INITIAL_GROUPS ? <View ref={showMoreRef}><Button label={`Show more (${groups.length - INITIAL_GROUPS} more)`} variant="soft" onPress={() => setExpanded(true)} /></View> : null}{selectedAddress && (currentResults?.nextCursor ? <View ref={loadMoreRef}><Button label="Load more" variant="soft" loading={searching} onPress={() => void browse(currentResults.kind,currentResults.key,currentResults.nextCursor ?? undefined)} /></View> : !currentResults && cursor ? <View ref={loadMoreRef}><Button label="Load more" variant="soft" onPress={() => void loadCatalog(cursor)} /></View> : <></>) || <></>}</View>}
-  /><AddressPanel visible={addressOpen} onClose={() => setAddressOpen(false)} /><BottomSheet visible={!!selected} onClose={() => setSelection(null)} title={selectedGroup?.baseName ?? selected?.name} subtitle={selected ? quantityLabelOf(selected) : undefined} refreshControl={
+  /><AddressPanel visible={addressOpen} onClose={() => setAddressOpen(false)} /><BottomSheet visible={!!selected} onClose={() => setSelection(null)} agentCloseId={screenActive ? 'sheet.close' : undefined} title={selectedGroup?.baseName ?? selected?.name} subtitle={selected ? quantityLabelOf(selected) : undefined} refreshControl={
       <RefreshControl refreshing={productRefresh.refreshing} onRefresh={() => void productRefresh.onRefresh()} tintColor={colors.green} />
     }>{selected && <View style={{gap:12}}>
       {!!selection?.error && <AppText accessibilityLiveRegion="polite" style={shared.muted}>{selection.error}</AppText>}
@@ -409,7 +376,7 @@ export function Catalog({ home = false }: { home?: boolean }) {
             const isOut = 'availability' in variant && variant.availability === 'OUT_OF_STOCK';
             const active = variant.variantId === selected.variantId;
             const qty = quantityLabelOf(variant) || variant.variantName;
-            return <SheetVariantChip key={variant.variantId} variantId={variant.variantId} text={`${qty} · ${formatPaise(variant.sellingPaise)}`} chooseLabel={qty} active={active} disabled={isOut} onChoose={() => setSelection(current => current ? {...current, item: variant} : current)} />;
+            return <SheetVariantChip key={variant.variantId} variantId={variant.variantId} text={`${qty} · ${formatPaise(variant.sellingPaise)}`} chooseLabel={qty} price={formatPaise(variant.sellingPaise)} active={active} disabled={isOut} onChoose={() => setSelection(current => current ? {...current, item: variant} : current)} />;
           })}</View>
         </View> : null}
         <Price item={selected} />

@@ -22,7 +22,7 @@ import {
 import { VoiceConversationController, type VoiceState } from '@/src/agent/voice';
 import { useCustomer } from '@/src/store/customer';
 import { useVoiceSessionStore } from '@/store/voiceSessionStore';
-import { useAgentUiStore } from '@/store/agentUiStore';
+import { setAgentRoute, useAgentUiStore } from '@/store/agentUiStore';
 import { requestVoiceAccess } from '@/src/agent/voice-native';
 
 /**
@@ -45,6 +45,12 @@ export function VoiceOverlay() {
   const pathname = usePathname();
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+  // Route-stamp source for the agent registry: mirrors the same pathname
+  // tracking above (no second router source). Set during render — like
+  // pathnameRef — so it lands before any screen's registration effects
+  // run in the commit, letting re-registrations on a route switch stamp
+  // the new route instead of the previous one.
+  setAgentRoute(pathname);
   const userId = useCustomer(state => state.profile?.userId);
   const localeStored = useCustomer(state => state.profile?.locale);
   const locale: AgentLocale = localeStored === 'hi' || localeStored === 'te' ? localeStored : 'en';

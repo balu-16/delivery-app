@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
-import { ScrollView, StyleSheet } from 'react-native';
+import { useRef, useState, type ComponentRef } from 'react';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
@@ -11,6 +11,7 @@ import { Card, shared } from '@/components/connected/Shared';
 import { CardListSkeleton } from '@/components/animations/Skeleton';
 import { useCustomer } from '@/src/store/customer';
 import { UUID_RE } from '@/src/utils/order-groups';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 export default function EditAddressPage() {
   const insets = useSafeAreaInsets();
@@ -21,11 +22,15 @@ export default function EditAddressPage() {
   const saving = useCustomer(s => s.addressBusy);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const backRef = useRef<ComponentRef<typeof View>>(null);
+  const reviewRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('address-edit.back', { measure: () => measureNode(backRef.current), activate: () => router.replace('/addresses'), meta: { label: 'Back to Addresses button', kind: 'button' } });
+  useAgentTarget('address-edit.review-addresses', { measure: () => measureNode(reviewRef.current), activate: () => router.push('/addresses'), meta: { label: 'Review addresses button', kind: 'button' } });
 
   if (!id) return (
     <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
       <PageHeader title="Edit address" />
-      <Card><AppText style={shared.body}>Address not found.</AppText><Button label="Back to Addresses" variant="soft" size="sm" onPress={() => router.replace('/addresses')} /></Card>
+      <Card><AppText style={shared.body}>Address not found.</AppText><View ref={backRef}><Button label="Back to Addresses" variant="soft" size="sm" onPress={() => router.replace('/addresses')} /></View></Card>
     </ScrollView></Screen>
   );
 
@@ -62,7 +67,7 @@ export default function EditAddressPage() {
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Edit address" sub={existing.line1} />
         {!!notice && <Card><AppText style={shared.body}>{notice}</AppText></Card>}
-        {!!error && <Card><AppText style={shared.body}>{error}</AppText><Button label="Review addresses" variant="soft" size="sm" onPress={() => router.push('/addresses')} /></Card>}
+        {!!error && <Card><AppText style={shared.body}>{error}</AppText><View ref={reviewRef}><Button label="Review addresses" variant="soft" size="sm" onPress={() => router.push('/addresses')} /></View></Card>}
         <AddressForm
           initial={{ line1: existing.line1, line2: existing.line2 ?? '', pincode: existing.pincode, contact: existing.contactName, phone: existing.contactPhone.replace(/^\+91/, '') }}
           onSave={onSave}

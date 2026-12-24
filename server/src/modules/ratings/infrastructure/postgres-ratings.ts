@@ -8,7 +8,7 @@ import {
   type TransactionContext,
 } from '../../../platform/database/database.js';
 import type { AppConfig } from '../../app-config/contracts/config.js';
-import type { Ratings, RatingTarget } from '../contracts/ratings.js';
+import type { ProductReview, Ratings, RatingTarget } from '../contracts/ratings.js';
 function text(input?: string): string | null {
   if (input === undefined) return null;
   const value = input.trim();
@@ -49,6 +49,32 @@ export class PostgresRatings implements Ratings {
       tx,
     );
   }
+  /** Shared insert core for create() and createForProduct(): sanitisation
+   *  and the low-rating ticket live here exactly once. */
+  private async insertRating(
+    tx: TransactionContext,
+    args: {
+      userId: string;
+      orderId: string;
+      targetType: RatingTarget;
+      targetId: string;
+      stars: number;
+      comment: string | null;
+      now: Date;
+      deadline: number;
+      editHours: number;
+    },
+  ): Promise<string> {
+    const id = uuidV7();
+    const inserted = await sql<{
+      id: string;
+    }>`INSERT INTO ratings(id,order_id,rater_id,target_type,target_id,stars,comment,edit_until) VALUES(${id}::uuid,${args.orderId}::uuid,${args.userId}::uuid,${args.targetType},${args.targetId}::uuid,${args.stars},${args.comment},${new Date(Math.min(args.deadline, args.now.getTime() + args.editHours * 3600000)).toISOString()}::timestamptz) ON CONFLICT(order_id,rater_id,target_type,target_id) DO NOTHING RETURNING id`.execute(
+      tx,
+    );
+    if (!inserted.rows.length) throw new Error('RATING_EXISTS');
+    await this.low(tx, id, args.userId, args.orderId, args.stars);
+    return id;
+  }
   async create(
     userId: string,
     orderId: string,
@@ -88,15 +114,69 @@ export class PostgresRatings implements Ratings {
           );
         if (!rider.rows.length) throw new Error('RATING_TARGET_INVALID');
       }
-      const id = uuidV7();
-      const inserted = await sql<{
+      return this.insertRating(tx, {
+        userId,
+        orderId,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        stars: input.stars,
+        comment,
+        now,
+        deadline,
+        editHours: edit,
+      });
+    });
+  }
+  async createForProduct(
+    userId: string,
+    variantId: string,
+    input: { stars: number; comment?: string },
+  ): Promise<string> {
+    valid(input.stars);
+    const comment = text(input.comment);
+    return transactionWithRetry(this.db, async (tx) => {
+      await lockActiveAccount(userId, tx);
+      // Already rated this variant on ANY order -> reject (client shows theirs).
+      const existing =
+        await sql`SELECT id FROM ratings WHERE rater_id=${userId}::uuid AND target_type='PRODUCT' AND target_id=${variantId}::uuid LIMIT 1`.execute(
+          tx,
+        );
+      if (existing.rows.length) throw new Error('RATING_EXISTS');
+      const now = await databaseTimeAfterLock(tx),
+        window = await this.config.get('ratingWindowHours', tx),
+        edit = await this.config.get('ratingEditHours', tx);
+      const candidates = await sql<{
         id: string;
-      }>`INSERT INTO ratings(id,order_id,rater_id,target_type,target_id,stars,comment,edit_until) VALUES(${id}::uuid,${orderId}::uuid,${userId}::uuid,${input.targetType},${input.targetId}::uuid,${input.stars},${comment},${new Date(Math.min(deadline, now.getTime() + edit * 3600000)).toISOString()}::timestamptz) ON CONFLICT(order_id,rater_id,target_type,target_id) DO NOTHING RETURNING id`.execute(
+        delivered_at: Date;
+      }>`SELECT o.id,o.delivered_at FROM orders o JOIN order_items oi ON oi.order_id=o.id WHERE o.user_id=${userId}::uuid AND o.status='DELIVERED' AND o.delivered_at IS NOT NULL AND oi.variant_id=${variantId}::uuid AND oi.fulfilled_qty>0 ORDER BY o.delivered_at DESC LIMIT 20`.execute(
         tx,
       );
-      if (!inserted.rows.length) throw new Error('RATING_EXISTS');
-      await this.low(tx, id, userId, orderId, input.stars);
-      return id;
+      if (!candidates.rows.length) throw new Error('RATING_NOT_ALLOWED');
+      const eligible = candidates.rows.find(
+        (row) => now.getTime() <= row.delivered_at.getTime() + window * 3600000,
+      );
+      if (!eligible) throw new Error('RATING_WINDOW_EXPIRED');
+      const locked = await sql<{
+        status: string;
+        delivered_at: Date | null;
+      }>`SELECT status,delivered_at FROM orders WHERE id=${eligible.id}::uuid AND user_id=${userId}::uuid FOR UPDATE`.execute(
+        tx,
+      );
+      if (!locked.rows[0] || locked.rows[0].status !== 'DELIVERED' || !locked.rows[0].delivered_at)
+        throw new Error('RATING_NOT_ALLOWED');
+      const deadline = locked.rows[0].delivered_at.getTime() + window * 3600000;
+      if (now.getTime() > deadline) throw new Error('RATING_WINDOW_EXPIRED');
+      return this.insertRating(tx, {
+        userId,
+        orderId: eligible.id,
+        targetType: 'PRODUCT',
+        targetId: variantId,
+        stars: input.stars,
+        comment,
+        now,
+        deadline,
+        editHours: edit,
+      });
     });
   }
   async edit(
@@ -150,15 +230,66 @@ export class PostgresRatings implements Ratings {
   async aggregate(
     targetType: RatingTarget,
     targetId: string,
+    variantIds?: string[],
   ): Promise<{ count: number; average: number } | null> {
-    const result = await sql<{
-      count: string;
-      average: string;
-    }>`SELECT COUNT(*)::text AS count,AVG(stars)::text AS average FROM ratings WHERE target_type=${targetType} AND target_id=${targetId}::uuid AND NOT hidden`.execute(
-      this.db,
-    );
+    // PRODUCT family union: when variantIds are supplied, union counts/stars
+    // across the family (targetId included). Single-target behaviour and
+    // minimum-count suppression on the combined count are unchanged.
+    const ids =
+      targetType === 'PRODUCT' && variantIds?.length
+        ? [...new Set([targetId, ...variantIds])].slice(0, 21)
+        : null;
+    const result = ids
+      ? await sql<{
+          count: string;
+          average: string;
+        }>`SELECT COUNT(*)::text AS count,AVG(stars)::text AS average FROM ratings WHERE target_type=${targetType} AND target_id=ANY(${ids}::uuid[]) AND NOT hidden`.execute(
+          this.db,
+        )
+      : await sql<{
+          count: string;
+          average: string;
+        }>`SELECT COUNT(*)::text AS count,AVG(stars)::text AS average FROM ratings WHERE target_type=${targetType} AND target_id=${targetId}::uuid AND NOT hidden`.execute(
+          this.db,
+        );
     const count = Number(result.rows[0]?.count ?? '0');
     if (count < (await this.config.get('ratingAggregateMinimumCount'))) return null;
     return { count, average: Number(result.rows[0]!.average) };
+  }
+  async listProductReviews(
+    callerId: string,
+    variantId: string,
+    cursor?: string,
+    limit?: number,
+  ): Promise<{ items: ProductReview[]; nextCursor: string | null }> {
+    const pageSize = Math.min(100, Math.max(1, Math.floor(limit ?? 20) || 20));
+    // Cursor pagination following the codebase pattern (support list):
+    // uuidv7 ids are time-ordered, so id<cursor + ORDER BY id DESC is
+    // newest-first with a stable cursor.
+    const result = await sql<{
+      id: string;
+      stars: number;
+      comment: string | null;
+      created_at: Date | string;
+      target_id: string;
+      rater_name: string | null;
+      mine: boolean;
+    }>`SELECT r.id,r.stars,r.comment,r.created_at,r.target_id,COALESCE(NULLIF(trim(u.name),''),'Customer') AS rater_name,(r.rater_id=${callerId}::uuid) AS mine FROM ratings r LEFT JOIN users u ON u.id=r.rater_id WHERE r.target_type='PRODUCT' AND r.target_id=${variantId}::uuid AND NOT r.hidden AND (${cursor ?? null}::uuid IS NULL OR r.id<${cursor ?? null}::uuid) ORDER BY r.id DESC LIMIT ${pageSize + 1}`.execute(
+      this.db,
+    );
+    const rows = result.rows;
+    const page = rows.slice(0, pageSize);
+    return {
+      items: page.map((row) => ({
+        id: row.id,
+        stars: Number(row.stars),
+        comment: row.comment,
+        createdAt: new Date(row.created_at).toISOString(),
+        raterName: row.rater_name?.trim() ? row.rater_name.trim() : 'Customer',
+        mine: Boolean(row.mine),
+        targetId: row.target_id,
+      })),
+      nextCursor: rows.length > pageSize ? page[page.length - 1]!.id : null,
+    };
   }
 }

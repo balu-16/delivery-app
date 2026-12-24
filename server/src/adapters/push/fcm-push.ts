@@ -110,7 +110,10 @@ export class FcmPush implements PushPort {
           apns: {
             headers: {
               'apns-priority': payload.priority === 'HIGH' ? '10' : '5',
-              'apns-collapse-id': payload.data['collapseKey'] ?? '',
+              // FCM rejects the whole message when apns-collapse-id is ''.
+              ...(payload.data['collapseKey']
+                ? { 'apns-collapse-id': payload.data['collapseKey'] }
+                : {}),
             },
           },
         }),

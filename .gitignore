@@ -22,3 +22,8 @@ artifacts/
 # Generated Expo caches and local worktrees (never committed)
 .expo/
 .worktrees/
+
+# Firebase credentials (client config + server service account private key)
+**/google-services.json
+*firebase-adminsdk*.json
+server/secrets/

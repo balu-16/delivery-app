@@ -44,9 +44,15 @@ function profileSlug(label: string): string {
   return `${base}-${hash.toString(36).slice(0, 4)}`;
 }
 
-function Row({ icon, label, onPress }: { icon: ProfileIcon; label: string; onPress: () => void }) {
+function Row({ icon, label, onPress, sensitive }: { icon: ProfileIcon; label: string; onPress: () => void; sensitive?: boolean }) {
   const ref = useRef<ComponentRef<typeof Pressable>>(null);
-  useAgentTarget(`profile.row:${profileSlug(label)}`, { measure: () => measureNode(ref.current), activate: onPress, meta: { label: `${label} row`, kind: 'button' } });
+  // Sensitive rows (Sign out) register measure-only under a fixed id: no
+  // activate, so the agent can locate them but a human taps them.
+  useAgentTarget(sensitive ? 'profile.signout' : `profile.row:${profileSlug(label)}`, {
+    measure: () => measureNode(ref.current),
+    ...(sensitive ? {} : { activate: onPress }),
+    meta: { label: `${label} row`, kind: sensitive ? 'sensitive' : 'button' },
+  });
   return (
     <Pressable
       ref={ref}
@@ -108,6 +114,14 @@ export default function Profile() {
   const [coverEditor, setCoverEditor] = useState<string>();
   const [brokenCoverUrl, setBrokenCoverUrl] = useState<string>();
   const coverRetry = useRef<string | null>(null);
+  const settingsRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const coverRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const identityRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const referralRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const nameInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const saveNameRef = useRef<ComponentRef<typeof View>>(null);
+  const languageRef = useRef<ComponentRef<typeof View>>(null);
+  const withdrawRef = useRef<ComponentRef<typeof View>>(null);
   const [details, setDetails] = useState<{ userId: string; referral?: ReferralView; unread?: number }>();
   const assistantText = agentStrings(profile?.locale);
   const [assistantPrivacyAvailable, setAssistantPrivacyAvailable] = useState(false);
@@ -245,6 +259,15 @@ export default function Profile() {
     ]);
   };
 
+  useAgentTarget('profile.settings', { measure: () => measureNode(settingsRef.current), activate: () => showSheet('settings'), meta: { label: 'Account settings button', kind: 'button' } });
+  useAgentTarget('profile.change-cover', { measure: () => measureNode(coverRef.current), activate: () => setCoverEditor(userId), meta: { label: 'Change cover button', kind: 'button' } });
+  useAgentTarget('profile.edit', { measure: () => measureNode(identityRef.current), activate: () => showSheet('edit'), meta: { label: 'Edit profile button', kind: 'button' } });
+  useAgentTarget('profile.referral-banner', { measure: () => measureNode(referralRef.current), activate: () => router.push('/referrals'), meta: { label: 'Invite friends and earn banner', kind: 'button' } });
+  useAgentTarget('profile.edit-name', { measure: () => measureNode(nameInputRef.current), focus: () => nameInputRef.current?.focus(), setText: (value) => setName(value.slice(0, 100)), meta: { label: 'Your name field', kind: 'input' } });
+  useAgentTarget('profile.save', { measure: () => measureNode(saveNameRef.current), meta: { label: 'Save name button', kind: 'sensitive' } });
+  useAgentTarget('profile.language-english', { measure: () => measureNode(languageRef.current), activate: () => setSheet(null), meta: { label: 'English language button', kind: 'button' } });
+  useAgentTarget('profile.withdraw-consent', { measure: () => measureNode(withdrawRef.current), meta: { label: assistantText.withdraw, kind: 'sensitive' } });
+
   const summary = details?.userId === userId ? details : undefined;
   const referral = summary?.referral;
   const displayName = profile?.name.trim() || 'Customer';
@@ -313,6 +336,7 @@ export default function Profile() {
               Profile
             </AppText>
             <Pressable
+              ref={settingsRef}
               accessibilityRole="button"
               accessibilityLabel="Account settings"
               onPress={() => showSheet('settings')}
@@ -322,6 +346,7 @@ export default function Profile() {
             </Pressable>
           </View>
           <Pressable
+            ref={coverRef}
             accessibilityRole="button"
             accessibilityLabel="Change cover"
             onPress={() => setCoverEditor(userId)}
@@ -337,6 +362,7 @@ export default function Profile() {
         <View style={styles.panel}>
           <ErrorBanner />
           <Pressable
+            ref={identityRef}
             accessibilityRole="button"
             accessibilityLabel={[
               displayName,
@@ -406,6 +432,7 @@ export default function Profile() {
 
           {referral?.enabled && (
             <Pressable
+              ref={referralRef}
               accessibilityRole="button"
               accessibilityLabel={'Invite friends and earn ' + formatPaise(referral.rewardPaise)}
               accessibilityHint="Earn a reward when a friend signs up with your code and verifies their email"
@@ -448,6 +475,7 @@ export default function Profile() {
       <BottomSheet
         visible={!!sheet}
         onClose={() => setSheet(null)}
+        agentCloseId="profile-sheet.close"
         title={
           sheet === 'edit'
             ? 'Edit profile'
@@ -465,24 +493,25 @@ export default function Profile() {
           {sheet === 'edit' && (
             <>
               <TextInput
+                ref={nameInputRef}
                 style={shared.input}
                 value={name}
                 onChangeText={setName}
                 placeholder="Your name"
                 maxLength={100}
                 accessibilityLabel="Your name" placeholderTextColor="#98866F" />
-              <Button
+              <View ref={saveNameRef}><Button
                 label="Save"
                 fullWidth
                 onPress={() => void saveName()}
                 loading={working}
                 disabled={!name.trim()}
-              />
+              /></View>
             </>
           )}
           {sheet === 'language' && (
             <>
-              <Button label="English" fullWidth onPress={() => setSheet(null)} />
+              <View ref={languageRef}><Button label="English" fullWidth onPress={() => setSheet(null)} /></View>
             </>
           )}
           {sheet === 'settings' && (
@@ -498,6 +527,7 @@ export default function Profile() {
               <Row
                 icon="log-out-outline"
                 label="Sign out"
+                sensitive
                 onPress={() => {
                   setSheet(null);
                   void logout();
@@ -517,13 +547,13 @@ export default function Profile() {
                 </AppText>
               )}
               {assistantConsent && (
-                <Button
+                <View ref={withdrawRef}><Button
                   label={assistantText.withdraw}
                   fullWidth
                   variant="outline"
                   disabled={working}
                   onPress={managePrivacy}
-                />
+                /></View>
               )}
             </>
           )}

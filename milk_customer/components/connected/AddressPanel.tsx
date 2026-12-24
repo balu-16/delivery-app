@@ -204,6 +204,13 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
   const placeSearchRef = useRef<ComponentRef<typeof TextInput>>(null);
   const useLocRef = useRef<ComponentRef<typeof View>>(null);
   const confirmLocRef = useRef<ComponentRef<typeof View>>(null);
+  const confirmLocationRef = useRef<ComponentRef<typeof View>>(null);
+  const notNowRef = useRef<ComponentRef<typeof View>>(null);
+  const searchRetryRef = useRef<ComponentRef<typeof View>>(null);
+  const cancelRef = useRef<ComponentRef<typeof View>>(null);
+  const gotItRef = useRef<ComponentRef<typeof View>>(null);
+  const openSettingsRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const privacyLinkRef = useRef<ComponentRef<typeof Pressable>>(null);
   const panelActive = visible && adding;
   useAgentTarget(panelActive ? 'address.contact' : '', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); }, meta: { label: 'Contact name field', kind: 'input' } });
   useAgentTarget(panelActive ? 'address.line1' : '', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); }, meta: { label: 'Address line 1 field', kind: 'input' } });
@@ -215,7 +222,15 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
   useAgentTarget(panelActive ? 'address.place-search' : '', { measure: () => measureNode(placeSearchRef.current), focus: () => placeSearchRef.current?.focus(), setText: (v) => onSearchChange(v.slice(0, 200)), submit: () => runSearch(searchQuery), meta: { label: 'Search places box', kind: 'input' } });
   useAgentTarget(panelActive ? 'address.use-location' : '', { measure: () => measureNode(useLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' } });
   useAgentTarget(visible && confirming && !adding ? 'address.confirm-use-location' : '', { measure: () => measureNode(confirmLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' } });
-  const fieldError = (field: AddressField) => errors[field] ? <View><AppText accessibilityLiveRegion="polite" style={styles.error}>{errors[field]}</AppText>{errors[field]?.startsWith('Allow location') ? <Pressable accessibilityRole="button" accessibilityLabel="Open settings to allow location" onPress={() => { void Linking.openSettings().catch(() => undefined); }}><AppText style={styles.settingsLink}>Open Settings</AppText></Pressable> : null}</View> : null;
+  // SENSITIVE: confirming a location commits it — measure only, a human taps it (mirrors location-confirm.confirm).
+  useAgentTarget(visible && confirming && !adding ? 'address.confirm-location' : '', { measure: () => measureNode(confirmLocationRef.current), meta: { label: 'Confirm location button', kind: 'sensitive' } });
+  useAgentTarget(visible && confirming && !adding ? 'address.not-now' : '', { measure: () => measureNode(notNowRef.current), activate: () => { setConfirming(null); setPoint(null); setNotice(''); setError(''); onClose(); }, meta: { label: 'Not now button', kind: 'button' } });
+  useAgentTarget(panelActive && searchState === 'error' ? 'address.search-retry' : '', { measure: () => measureNode(searchRetryRef.current), activate: () => void runSearch(searchQuery), meta: { label: 'Retry address search button', kind: 'button' } });
+  useAgentTarget(panelActive ? 'address.cancel' : '', { measure: () => measureNode(cancelRef.current), activate: () => { setAdding(false); setErrors({}); setError(''); }, meta: { label: 'Cancel button', kind: 'button' } });
+  useAgentTarget(visible && !adding && !confirming && !!notice ? 'address.got-it' : '', { measure: () => measureNode(gotItRef.current), activate: () => { setNotice(''); onClose(); }, meta: { label: 'Got it button', kind: 'button' } });
+  useAgentTarget(visible && Object.values(errors).some(message => message?.startsWith('Allow location')) ? 'address.open-settings' : '', { measure: () => measureNode(openSettingsRef.current), activate: () => { void Linking.openSettings().catch(() => undefined); }, meta: { label: 'Open settings to allow location button', kind: 'button' } });
+  useAgentTarget(panelActive && !hasSearched ? 'address.privacy-link' : '', { measure: () => measureNode(privacyLinkRef.current), activate: () => void Linking.openURL('https://maps.olakrutrim.com/legal/platform-privacy-policy').catch(() => undefined), meta: { label: 'Ola privacy notice link', kind: 'button' } });
+  const fieldError = (field: AddressField) => errors[field] ? <View><AppText accessibilityLiveRegion="polite" style={styles.error}>{errors[field]}</AppText>{errors[field]?.startsWith('Allow location') ? <Pressable ref={openSettingsRef} accessibilityRole="button" accessibilityLabel="Open settings to allow location" onPress={() => { void Linking.openSettings().catch(() => undefined); }}><AppText style={styles.settingsLink}>Open Settings</AppText></Pressable> : null}</View> : null;
   const savedRefresh = useRefresh(async () => {
     const userId = profile?.userId;
     try { await refreshAddresses(); }
@@ -287,7 +302,7 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
       else setError(cause instanceof Error && cause.message.includes('outside') ? 'We do not deliver to this location yet. Choose another address or contact support.' : 'Couldn’t confirm this location.');
     }
   };
-  return <BottomSheet visible={visible} onClose={onClose} title="Delivery address" subtitle="Choose a saved address or add a new one." keyboardAware={adding} refreshControl={adding ? undefined : <RefreshControl refreshing={savedRefresh.refreshing} onRefresh={() => void savedRefresh.onRefresh()} tintColor={colors.green} />}>
+  return <BottomSheet visible={visible} onClose={onClose} agentCloseId="address-panel.close" title="Delivery address" subtitle="Choose a saved address or add a new one." keyboardAware={adding} refreshControl={adding ? undefined : <RefreshControl refreshing={savedRefresh.refreshing} onRefresh={() => void savedRefresh.onRefresh()} tintColor={colors.green} />}>
     {confirming && !adding ? <View style={{gap:10}}>
       {!!notice && <AppText accessibilityLiveRegion="polite" style={shared.body}>{notice}</AppText>}
       <AppText style={shared.label}>{addresses.find(item => item.id === confirming)?.line1 ?? 'Saved address'}</AppText>
@@ -297,19 +312,19 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
       {!!deviceLocation && <AppText style={shared.muted}>Selected: {deviceLocation}</AppText>}
       {fieldError('location')}
       {!!error && <AppText accessibilityLiveRegion="polite" style={styles.error}>{error}</AppText>}
-      <Button label="Confirm location" fullWidth disabled={!point || busy || locating} loading={busy} onPress={() => void confirmLocation()} />
-      <Button label="Not now" variant="soft" fullWidth onPress={() => {setConfirming(null);setPoint(null);setNotice('');setError('');onClose();}} />
+      <View ref={confirmLocationRef}><Button label="Confirm location" fullWidth disabled={!point || busy || locating} loading={busy} onPress={() => void confirmLocation()} /></View>
+      <View ref={notNowRef}><Button label="Not now" variant="soft" fullWidth onPress={() => {setConfirming(null);setPoint(null);setNotice('');setError('');onClose();}} /></View>
     </View> : adding ? <View style={{ gap: 9 }}>
       <TextInput ref={placeSearchRef} style={[shared.input]} placeholder="Search a place or landmark" value={searchQuery} onChangeText={onSearchChange} maxLength={200} accessibilityLabel="Search a place or landmark" returnKeyType="search" onSubmitEditing={() => void runSearch(searchQuery)} placeholderTextColor="#98866F" />
       {!hasSearched && <View style={{ gap: 4 }}>
         <AppText style={shared.muted}>Location search by Ola Maps. Your search and the place you choose are shared with Ola Maps to show results.</AppText>
-        <Pressable onPress={() => void Linking.openURL('https://maps.olakrutrim.com/legal/platform-privacy-policy').catch(() => undefined)} accessibilityRole="link" accessibilityLabel="Ola privacy notice"><AppText style={shared.muted}>Ola privacy notice</AppText></Pressable>
+        <Pressable ref={privacyLinkRef} onPress={() => void Linking.openURL('https://maps.olakrutrim.com/legal/platform-privacy-policy').catch(() => undefined)} accessibilityRole="link" accessibilityLabel="Ola privacy notice"><AppText style={shared.muted}>Ola privacy notice</AppText></Pressable>
       </View>}
       {searchState === 'loading' && <View style={styles.searchStatus}><ActivityIndicator size="small" color={colors.green} /><AppText accessibilityLiveRegion="polite" style={shared.muted}>Searching…</AppText></View>}
       {searchState === 'empty' && <AppText style={shared.muted}>No places found. Try a nearby landmark.</AppText>}
       {searchState === 'error' && <View style={{ gap: 4 }}>
         <AppText style={shared.body}>{searchError}</AppText>
-        <Button label="Retry" size="sm" variant="soft" onPress={() => void runSearch(searchQuery)} />
+        <View ref={searchRetryRef}><Button label="Retry" size="sm" variant="soft" onPress={() => void runSearch(searchQuery)} /></View>
       </View>}
       {suggestions.map(suggestion => <PlaceSuggestionRow key={suggestion.id} suggestionId={suggestion.id} description={suggestion.description} onChoose={() => selectSuggestion(suggestion)} />)}
       {detailsPending && <View style={styles.searchStatus}><ActivityIndicator size="small" color={colors.green} /><AppText accessibilityLiveRegion="polite" style={shared.muted}>Loading place…</AppText></View>}
@@ -332,9 +347,9 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
       {fieldError('phone')}
       {!!error && <AppText accessibilityLiveRegion="polite" style={styles.error}>{error}</AppText>}
       <View ref={saveRef}><Button label="Save address" fullWidth onPress={() => void save()} disabled={busy || locating} loading={busy} /></View>
-      <Button label="Cancel" fullWidth variant="soft" onPress={() => { setAdding(false); setErrors({}); setError(''); }} />
+      <View ref={cancelRef}><Button label="Cancel" fullWidth variant="soft" onPress={() => { setAdding(false); setErrors({}); setError(''); }} /></View>
     </View> : <View style={{ gap: 10 }}>
-      {!!notice && <Card><AppText style={shared.body}>{notice}</AppText><Button label="Got it" size="sm" variant="soft" onPress={() => { setNotice(''); onClose(); }} /></Card>}
+      {!!notice && <Card><AppText style={shared.body}>{notice}</AppText><View ref={gotItRef}><Button label="Got it" size="sm" variant="soft" onPress={() => { setNotice(''); onClose(); }} /></View></Card>}
       {!!error && <AppText accessibilityLiveRegion="polite" style={styles.error}>{error}</AppText>}
       {addresses.length === 0 ? <AppText style={shared.muted}>Add an address to see products available near you.</AppText> : addresses.map(address => <SavedAddressCard key={address.id} addressId={address.id} line1={address.line1} subText={[address.line2, address.pincode].filter(Boolean).join(', ')} selected={selectedAddress === address.id} locationNeeded={locationRequired && !address.point} active={visible} onChoose={() => {if (locationRequired && !address.point) {setConfirming(address.id);onAddressSaved?.(address.id);setError('');setNotice('');} else void chooseAddress(address.id).then(() => {onLocationConfirmed?.(address.id);onClose();}).catch(() => setError(busy ? ORDER_CONFIRMATION_WAIT : 'Couldn’t select this address.'));}} />)}
       <View ref={addNewRef}><Button label="Add address" variant="soft" fullWidth icon="add" onPress={() => setAdding(true)} /></View>

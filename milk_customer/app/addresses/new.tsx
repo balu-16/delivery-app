@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -11,6 +11,7 @@ import { Card, shared } from '@/components/connected/Shared';
 import { colors } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
 import { UUID_RE } from '@/src/utils/order-groups';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 export default function NewAddressPage() {
   const insets = useSafeAreaInsets();
@@ -43,11 +44,14 @@ export default function NewAddressPage() {
     }
   };
 
+  const gotItRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('address-new.got-it', { measure: () => measureNode(gotItRef.current), activate: navigateBack, meta: { label: 'Got it button', kind: 'button' } });
+
   return (
     <Screen>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Add address" sub="Delivery address" onBack={() => router.canGoBack() ? router.back() : router.push('/addresses')} />
-        {!!notice && <Card><AppText style={shared.body}>{notice}</AppText><Button label="Got it" size="sm" variant="soft" onPress={navigateBack} /></Card>}
+        {!!notice && <Card><AppText style={shared.body}>{notice}</AppText><View ref={gotItRef}><Button label="Got it" size="sm" variant="soft" onPress={navigateBack} /></View></Card>}
         <AddressForm onSave={onSave} saving={saving} saveLabel="Save address" />
         <AppText style={[shared.muted, styles.foot]}>Saved addresses are scoped to your account. Drafts stay on this phone until saved.</AppText>
       </ScrollView>

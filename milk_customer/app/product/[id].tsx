@@ -1,51 +1,40 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View, type PressableInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
+import { QuantityStepper } from '@/components/ui/QuantityStepper';
 import { Screen } from '@/components/ui/Screen';
 import { PageHeader } from '@/components/connected/PageHeader';
 import { Card, ErrorBanner, formatPaise, shared } from '@/components/connected/Shared';
-import { useProductPhoto } from '@/components/connected/useProductPhoto';
+import { baseNameOf, perUnitLabelOf, quantityLabelOf } from '@/components/connected/productNames';
 import { CardListSkeleton } from '@/components/animations/Skeleton';
+import { ProductGallery } from '@/components/product/ProductGallery';
+import { VariantDropdown } from '@/components/product/VariantDropdown';
+import { RatingStars } from '@/components/product/RatingStars';
+import { ReviewsSection } from '@/components/product/ReviewsSection';
+import { SimilarProducts } from '@/components/product/SimilarProducts';
 import { colors, fonts } from '@/constants/theme';
-import { customerApi, type CatalogItem } from '@/src/api/customer';
+import { customerApi, type CatalogItem, type RatingAggregateView } from '@/src/api/customer';
 import { accessToken } from '@/src/auth/session';
 import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
 import { UUID_RE } from '@/src/utils/order-groups';
-
-// REWORK-1 (detail page): same normalisation as Catalog — live data puts the
-// weight in the product NAME ("Apple 400 g") with variantName "Standard pack",
-// while real products invert it ("A2 milk" / "500 ml").
-const SIZE_SUFFIX = /\s*(\d+(?:\.\d+)?\s*(?:g|kg|ml|l|litre|litres|liter|liters))\s*$/i;
-const GENERIC_VARIANT = /^(standard pack|pack|piece|pc|unit|item)$/i;
-function splitSize(name: string): { base: string; size?: string } {
-  const match = SIZE_SUFFIX.exec(name.trim());
-  if (!match) return { base: name.trim() };
-  const base = name.trim().slice(0, match.index).trim();
-  return base ? { base, size: match[1]!.replace(/\s+/g, ' ').trim() } : { base: name.trim() };
-}
-function quantityLabelOf(v: CatalogItem): string {
-  const fromName = splitSize(v.name).size;
-  if (fromName) return fromName;
-  return GENERIC_VARIANT.test(v.variantName.trim()) ? '' : v.variantName.trim();
-}
-function baseNameOf(v: CatalogItem): string {
-  return splitSize(v.name).base || v.name.trim();
-}
-
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
-function DetailVariantButton({ variantId, label, active, onChoose }: { variantId: string; label: string; active: boolean; onChoose: () => void }) {
-  const ref = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget(`product-detail.variant:${variantId}`, { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Choose ${label}`, kind: 'button' } });
-  return <View ref={ref}><Button label={label} size="sm" variant={active ? 'primary' : 'soft'} onPress={onChoose} /></View>;
-}
-
+/**
+ * Sticky-bar / stepper UX model (ONE coherent model, Phase 6):
+ * - The quantity stepper (in the scrollable quantity card) DIRECTLY
+ *   manipulates the cart quantity for the selected variant via
+ *   updateCart(variantId, ±1), respecting maxPerOrder and the same
+ *   pendingPlacement / out-of-stock guards as the original Add button.
+ * - The sticky bottom bar is only the qty==0 entry point: when the cart
+ *   qty for this variant is 0 it shows "Add to cart" (adds 1, same
+ *   guards); when qty>0 it shows the in-cart count + View cart instead
+ *   of ever adding again. Adjusting quantity always happens via the stepper.
+ */
 export default function ProductDetailPage() {
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ id?: string; variantId?: string }>();
@@ -56,12 +45,17 @@ export default function ProductDetailPage() {
   const favoritesLoaded = useCustomer(s => s.favoritesLoaded);
   const toggleFavorite = useCustomer(s => s.toggleFavorite);
   const updateCart = useCustomer(s => s.updateCart);
+  const cartLines = useCustomer(s => s.cart?.lines);
   const detailAddRef = useRef<ComponentRef<typeof View>>(null);
   const detailFavRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const detailBackRef = useRef<ComponentRef<typeof Pressable>>(null);
   const detailChooseRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget('product-detail.add', { measure: () => measureNode(detailAddRef.current), activate: () => { if (!item || pendingPlacement || (selectedAddress && outOfStock)) return; void updateCart(item.variantId, 1, item); }, meta: { label: 'Add to cart button', kind: 'button' } });
-  useAgentTarget('product-detail.favorite', { measure: () => measureNode(detailFavRef.current), activate: () => { if (favoritesLoaded) onToggleFavorite(); }, meta: { label: 'Favorite button', kind: 'button' } });
-  useAgentTarget('product-detail.choose-address', { measure: () => measureNode(detailChooseRef.current), activate: () => router.push('/addresses'), meta: { label: 'Choose address button', kind: 'button' } });
+  const detailRetryRef = useRef<ComponentRef<typeof View>>(null);
+  const qtyMinusRef = useRef<PressableInstance>(null);
+  const detailPriceRef = useRef<ComponentRef<typeof View>>(null);
+  const detailDescRef = useRef<ComponentRef<typeof View>>(null);
+  const detailViewCartRef = useRef<ComponentRef<typeof View>>(null);
+  const qtyPlusRef = useRef<PressableInstance>(null);
   const pendingPlacement = useCustomer(s => s.pendingPlacement);
 
   const [item, setItem] = useState<CatalogItem | null>(null);
@@ -72,8 +66,43 @@ export default function ProductDetailPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+  const [aggregate, setAggregate] = useState<RatingAggregateView | null>(null);
+  const [reviewInfo, setReviewInfo] = useState<{ count: number; hasMore: boolean } | null>(null);
 
-  // Hooks must run before early returns; photo is derived after item is available via separate component.
+  const cartQuantity = item ? Number(cartLines?.find(l => l.variantId === item.variantId)?.quantity ?? 0) : 0;
+  const maxPerOrder = item && typeof item.maxPerOrder === 'number' && item.maxPerOrder > 0 ? item.maxPerOrder : Infinity;
+  const outOfStockNow = item?.availability === 'OUT_OF_STOCK';
+  const addBlocked = !!pendingPlacement || (!!selectedAddress && !!outOfStockNow);
+  const incrementDisabled = addBlocked || cartQuantity >= maxPerOrder;
+  const decrementDisabled = !!pendingPlacement || cartQuantity <= 0;
+
+  const onIncrement = () => {
+    if (!item || incrementDisabled) return;
+    void updateCart(item.variantId, 1, item);
+  };
+  const onDecrement = () => {
+    if (!item || decrementDisabled) return;
+    void updateCart(item.variantId, -1, item);
+  };
+
+  useAgentTarget('product-detail.add', { measure: () => measureNode(detailAddRef.current), activate: () => { if (!item || addBlocked || cartQuantity > 0) return; void updateCart(item.variantId, 1, item); }, meta: { label: 'Add to cart button', kind: 'button' } });
+  useAgentTarget('product-detail.qty-minus', { measure: () => measureNode(qtyMinusRef.current), activate: onDecrement, meta: { label: 'Decrease quantity button', kind: 'button' } });
+  useAgentTarget('product-detail.qty-plus', { measure: () => measureNode(qtyPlusRef.current), activate: onIncrement, meta: { label: 'Increase quantity button', kind: 'button' } });
+  useAgentTarget('product-detail.favorite', { measure: () => measureNode(detailFavRef.current), activate: () => { if (favoritesLoaded) onToggleFavorite(); }, meta: { label: 'Favorite button', kind: 'button' } });
+  useAgentTarget('product-detail.back', { measure: () => measureNode(detailBackRef.current), activate: () => { if (router.canGoBack()) router.back(); else router.replace('/products'); }, meta: { label: 'Back button', kind: 'button' } });
+  useAgentTarget('product-detail.choose-address', { measure: () => measureNode(detailChooseRef.current), activate: () => router.push('/addresses'), meta: { label: 'Choose address button', kind: 'button' } });
+  // Measure-only INFO targets: price + description labels carry live
+  // selling/MRP/per-unit and description text so the model can read the
+  // latest snapshot evidence instead of guessing. Labels capped at 160.
+  const priceInfoLabel = item
+    ? (`Price ${formatPaise(item.sellingPaise)}${Number(item.mrpPaise) > Number(item.sellingPaise) ? `, MRP ${formatPaise(item.mrpPaise)}, ${item.discountPercent}% off` : ''}${perUnitLabelOf(item, item.sellingPaise, formatPaise) ? `, ${perUnitLabelOf(item, item.sellingPaise, formatPaise)}` : ''}`).slice(0, 160)
+    : 'Price';
+  const descriptionInfoLabel = item ? (item.description || 'Product details are not available.').slice(0, 140) : 'Product details are not available.';
+  useAgentTarget('product-detail.price', { measure: () => measureNode(detailPriceRef.current), meta: { label: priceInfoLabel, kind: 'text' } });
+  useAgentTarget('product-detail.description', { measure: () => measureNode(detailDescRef.current), meta: { label: descriptionInfoLabel, kind: 'text' } });
+  useAgentTarget('product-detail.view-cart', { measure: () => measureNode(detailViewCartRef.current), activate: () => router.push('/cart'), meta: { label: 'View cart button', kind: 'button' } });
+  useAgentTarget('product-detail.retry', { measure: () => measureNode(detailRetryRef.current), activate: () => setRetryCount(c => c + 1), meta: { label: 'Try again button', kind: 'button' } });
+
   const load = async () => {
     if (!productId) return;
     setLoading(true); setError(false);
@@ -141,9 +170,6 @@ export default function ProductDetailPage() {
   useEffect(() => { void load(); }, [productId, variantId, selectedAddress, retryCount]); // eslint-disable-line
   const { refreshing, onRefresh } = useRefresh(async () => { await load(); });
 
-  // Hook order: must be before any early return; fallback when item is null.
-  const photo = useProductPhoto(item?.images[0] ?? null, item?.name ?? '');
-
   if (!productId) {
     return (
       <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
@@ -166,7 +192,7 @@ export default function ProductDetailPage() {
     return (
       <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Product" fallbackHref="/products" />
-        <Card><AppText style={shared.body}>Couldn’t load this product.</AppText><Button label="Try again" variant="soft" size="sm" onPress={() => setRetryCount(c => c + 1)} /></Card>
+        <Card><AppText style={shared.body}>Couldn’t load this product.</AppText><View ref={detailRetryRef}><Button label="Try again" variant="soft" size="sm" onPress={() => setRetryCount(c => c + 1)} /></View></Card>
       </ScrollView></Screen>
     );
   }
@@ -188,7 +214,9 @@ export default function ProductDetailPage() {
   const stockUnknown = previewOnlyIds.has(item.variantId);
   const stockText = stockUnknown
     ? 'Availability is checked at your address.'
-    : outOfStock ? 'Out of stock at this address.' : 'In stock at this address.';
+    : outOfStock ? 'Out of stock at this address.'
+    : item.availability === 'LOW_STOCK' ? (item.remaining ? `Only ${item.remaining} left at this address.` : 'Low stock at this address.')
+    : 'In stock at this address.';
 
   const onSelectVariant = (v: CatalogItem) => {
     if (v.variantId === item.variantId) return;
@@ -196,71 +224,127 @@ export default function ProductDetailPage() {
     setItem(v);
   };
 
+  const perUnit = perUnitLabelOf(item, item.sellingPaise, formatPaise);
+  const familyVariantIds = allVariants.length ? allVariants.map(v => v.variantId) : [item.variantId];
+
+  const loadSimilar = async () => {
+    const token = await accessToken();
+    if (selectedAddress) {
+      const page = await customerApi.category(token, selectedAddress, item.categoryId);
+      return page.items as unknown as CatalogItem[];
+    }
+    const page = await customerApi.catalogPreview(token);
+    return page.items as unknown as CatalogItem[];
+  };
+
   return (
     <Screen>
-      <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
-        <PageHeader title={baseNameOf(item)} sub={quantityLabelOf(item)} onBack={() => router.canGoBack() ? router.back() : router.replace('/products')} />
-        <ErrorBanner />
-        <Card style={styles.hero}>
-          <View style={styles.imageBox}>
-            {photo.source ? <Image source={photo.source} placeholder={photo.placeholder} cachePolicy="memory-disk" onError={photo.onError} style={StyleSheet.absoluteFill} contentFit="contain" accessibilityLabel={photo.illustrative ? `${item.name}, illustration` : item.name} /> : <Ionicons name="leaf-outline" size={48} color={colors.green} />}
-            {photo.illustrative && <AppText style={styles.illustration}>Illustration</AppText>}
+      <View style={{ flex: 1 }}>
+        <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: 150 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
+          <View style={styles.hero}>
+            <ProductGallery images={item.images ?? []} name={item.name} height={320} />
+            <Pressable ref={detailBackRef} style={[styles.circleOverlay, { top: insets.top + 12, left: 12 }]} onPress={() => router.canGoBack() ? router.back() : router.replace('/products')} accessibilityRole="button" accessibilityLabel="Go back">
+              <Ionicons name="arrow-back" size={20} color={colors.brownDark} />
+            </Pressable>
+            <Pressable ref={detailFavRef} style={[styles.circleOverlay, styles.favorite, { top: insets.top + 12, right: 12 }]} disabled={!favoritesLoaded} onPress={onToggleFavorite} accessibilityRole="button" accessibilityLabel={`${isFavorite ? 'Remove' : 'Add'} ${item.name} ${isFavorite ? 'from' : 'to'} favorites`} accessibilityState={{ selected: isFavorite, disabled: !favoritesLoaded }}>
+              <Ionicons name={isFavorite ? 'heart' : 'heart-outline'} size={22} color={isFavorite ? colors.danger : colors.textSecondary} />
+            </Pressable>
           </View>
-          <Pressable ref={detailFavRef} style={styles.favorite} disabled={!favoritesLoaded} onPress={onToggleFavorite} accessibilityRole="button" accessibilityLabel={`${isFavorite ? 'Remove' : 'Add'} ${item.name} ${isFavorite ? 'from' : 'to'} favorites`} accessibilityState={{ selected: isFavorite, disabled: !favoritesLoaded }}>
-            <Ionicons name={isFavorite ? 'heart' : 'heart-outline'} size={24} color={isFavorite ? colors.danger : colors.textSecondary} />
-          </Pressable>
-          <View>
+
+          <View style={styles.body}>
+            <ErrorBanner />
             <AppText style={styles.name}>{baseNameOf(item)}</AppText>
-            <AppText style={shared.muted}>{quantityLabelOf(item)}</AppText>
-            <View style={styles.prices}><AppText style={styles.price}>{formatPaise(item.sellingPaise)}</AppText>{Number(item.mrpPaise) > Number(item.sellingPaise) && <AppText style={styles.mrp}>{formatPaise(item.mrpPaise)}</AppText>}{item.discountPercent > 0 && <AppText style={styles.discount}>{item.discountPercent}% off</AppText>}</View>
-            <AppText style={shared.body}>{item.description || 'Product details are not available.'}</AppText>
+            <View style={styles.ratingRow}>
+              {aggregate ? (
+                <RatingStars value={aggregate.average} count={aggregate.count} size={16} />
+              ) : reviewInfo && reviewInfo.count > 0 ? (
+                <AppText style={shared.muted}>{reviewInfo.count}{reviewInfo.hasMore ? '+' : ''} customer {reviewInfo.count === 1 ? 'review' : 'reviews'}</AppText>
+              ) : (
+                <AppText style={shared.muted}>No ratings yet</AppText>
+              )}
+            </View>
+            <View ref={detailPriceRef} style={styles.prices}>
+              <AppText style={styles.price}>{formatPaise(item.sellingPaise)}</AppText>
+              {Number(item.mrpPaise) > Number(item.sellingPaise) && <AppText style={styles.mrp}>{formatPaise(item.mrpPaise)}</AppText>}
+              {item.discountPercent > 0 && <AppText style={styles.discount}>{item.discountPercent}% off</AppText>}
+            </View>
+            {perUnit ? <AppText style={shared.muted}>{perUnit}</AppText> : null}
+            <AppText style={[shared.muted, outOfStock && !stockUnknown ? styles.outOfStock : null]}>{stockText}</AppText>
+            <View ref={detailDescRef}><AppText style={shared.body}>{item.description || 'Product details are not available.'}</AppText></View>
             {/* Ingredients only when supplied by catalog data — no hardcoded ingredients */}
+
+            <Card>
+              <VariantDropdown variants={allVariants.length ? allVariants : [item]} selected={item} onSelect={onSelectVariant} previewOnlyIds={previewOnlyIds} />
+              <View style={styles.qtyRow}>
+                <AppText style={shared.label}>Quantity</AppText>
+                <QuantityStepper
+                  quantity={cartQuantity}
+                  max={Number.isFinite(maxPerOrder) ? maxPerOrder : 999}
+                  decrementDisabled={decrementDisabled}
+                  minusRef={qtyMinusRef}
+                  plusRef={qtyPlusRef}
+                  onIncrement={onIncrement}
+                  onDecrement={onDecrement}
+                />
+              </View>
+              {cartQuantity >= maxPerOrder && Number.isFinite(maxPerOrder) ? <AppText style={shared.muted}>Maximum {maxPerOrder} per order</AppText> : null}
+              {!selectedAddress ? (
+                <>
+                  <AppText style={shared.muted}>Select a delivery address to see accurate availability.</AppText>
+                  <View ref={detailChooseRef}><Button label="Choose address" variant="soft" size="sm" onPress={() => router.push('/addresses')} /></View>
+                </>
+              ) : null}
+            </Card>
+
+            <ReviewsSection variantId={item.variantId} variantIds={familyVariantIds} onAggregate={setAggregate} onReviewsLoaded={setReviewInfo} />
+
+            <SimilarProducts
+              current={item}
+              familyVariantIds={familyVariantIds}
+              loadItems={loadSimilar}
+              reloadKey={`${selectedAddress ?? 'preview'}:${item.categoryId}:${item.productId}`}
+            />
+
+            {error && <AppText accessibilityLiveRegion="polite" style={shared.muted}>Couldn’t refresh this product.</AppText>}
           </View>
-        </Card>
+        </ScrollView>
 
-        {!selectedAddress ? (
-          <Card>
-            <AppText style={shared.label}>Quantity</AppText>
-            <View style={shared.row}>
-              {allVariants.map(v => (
-                <DetailVariantButton key={v.variantId} variantId={v.variantId} label={`${quantityLabelOf(v) || v.variantName} · ${formatPaise(v.sellingPaise)}`} active={v.variantId === item.variantId} onChoose={() => onSelectVariant(v)} />
-              ))}
+        <View style={[styles.stickyBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+          <View style={{ flex: 1 }}>
+            <AppText style={styles.stickyPrice}>{formatPaise(item.sellingPaise)}</AppText>
+            <AppText style={shared.muted}>{quantityLabelOf(item) || item.variantName}</AppText>
+          </View>
+          {cartQuantity > 0 ? (
+            <View style={styles.stickyInCart}>
+              <AppText style={shared.body}>{cartQuantity} in cart</AppText>
+              <View ref={detailViewCartRef}><Button label="View cart" variant="soft" size="sm" onPress={() => router.push('/cart')} /></View>
             </View>
-            <AppText style={shared.muted}>Select a delivery address to see accurate availability.</AppText>
-            <View ref={detailChooseRef}><Button label="Choose address" variant="soft" size="sm" onPress={() => router.push('/addresses')} /></View>
-            <View style={shared.row}>
-              <View ref={detailAddRef}><Button label="Add to cart" fullWidth disabled={!!pendingPlacement} onPress={() => void updateCart(item.variantId, 1, item)} /></View>
+          ) : (
+            <View ref={detailAddRef} style={{ flex: 1 }}>
+              <Button label="Add to cart" fullWidth disabled={addBlocked} onPress={() => { if (!addBlocked) void updateCart(item.variantId, 1, item); }} />
             </View>
-          </Card>
-        ) : (
-          <Card>
-            <AppText style={shared.label}>Quantity</AppText>
-            <View style={shared.row}>
-              {allVariants.map(v => (
-                <DetailVariantButton key={v.variantId} variantId={v.variantId} label={`${quantityLabelOf(v) || v.variantName} · ${formatPaise(v.sellingPaise)}`} active={v.variantId === item.variantId} onChoose={() => onSelectVariant(v)} />
-              ))}
-            </View>
-            <AppText style={shared.muted}>{stockText}</AppText>
-            <View style={shared.row}>
-              <View ref={detailAddRef}><Button label="Add to cart" fullWidth disabled={outOfStock || !!pendingPlacement} onPress={() => void updateCart(item.variantId, 1, item)} /></View>
-            </View>
-          </Card>
-        )}
-
-        {error && <AppText accessibilityLiveRegion="polite" style={shared.muted}>Couldn’t refresh this product.</AppText>}
-      </ScrollView>
+          )}
+        </View>
+      </View>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  hero: { gap: 12 },
-  imageBox: { height: 220, alignItems: 'center', justifyContent: 'center', borderRadius: 18, overflow: 'hidden', backgroundColor: colors.greenIce, position: 'relative' },
-  illustration: { position: 'absolute', bottom: 6, right: 6, fontSize: 9, color: colors.textSecondary, backgroundColor: 'rgba(255,255,255,0.9)', paddingHorizontal: 4, borderRadius: 4 },
-  favorite: { position: 'absolute', right: 12, top: 12, width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surfaceRaised, alignItems: 'center', justifyContent: 'center' },
-  name: { fontFamily: fonts.bold, fontSize: 18, color: colors.brownDark },
-  prices: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 },
-  price: { fontFamily: fonts.bold, fontSize: 18, color: colors.brownDark },
+  scroll: { gap: 12, flexGrow: 1 },
+  body: { paddingHorizontal: 18, gap: 12 },
+  hero: { position: 'relative' },
+  circleOverlay: { position: 'absolute', width: 40, height: 40, borderRadius: 20, backgroundColor: colors.surfaceRaised, alignItems: 'center', justifyContent: 'center', zIndex: 2 },
+  favorite: { zIndex: 2 },
+  name: { fontFamily: fonts.bold, fontSize: 22, lineHeight: 28, color: colors.brownDark },
+  ratingRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: -4 },
+  prices: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
+  price: { fontFamily: fonts.bold, fontSize: 20, color: colors.brownDark },
   mrp: { color: colors.muted, textDecorationLine: 'line-through', fontSize: 13 },
   discount: { color: colors.green, fontSize: 12, fontFamily: fonts.semibold },
+  outOfStock: { color: colors.danger },
+  qtyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  stickyBar: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: colors.surfaceRaised, borderTopWidth: 1, borderTopColor: colors.line, paddingHorizontal: 18, paddingTop: 12 },
+  stickyPrice: { fontFamily: fonts.bold, fontSize: 17, color: colors.brownDark },
+  stickyInCart: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, justifyContent: 'flex-end' },
 });

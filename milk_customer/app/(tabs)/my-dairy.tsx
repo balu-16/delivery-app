@@ -48,6 +48,24 @@ function OrderCard({ orderId, orderNumber, status, placedAt, totalPaise, agentTa
   );
 }
 
+/** Order-group filter chip: registers as a screen-agent target while listed. */
+function GroupChip({ filterKey, label, selected, onPress }: { filterKey: FilterKey; label: string; selected: boolean; onPress: () => void }) {
+  const ref = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(`my-dairy.filter:${filterKey}`, { measure: () => measureNode(ref.current), activate: onPress, meta: { label: `${label} filter`, kind: 'button' } });
+  return (
+    <Pressable
+      ref={ref}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${label} filter`}
+      accessibilityState={{ selected }}
+      style={[styles.chip, selected && styles.chipActive]}
+    >
+      <AppText style={[styles.chipText, selected && styles.chipTextActive]}>{label}</AppText>
+    </Pressable>
+  );
+}
+
 export default function MyDairy() {
   const insets = useSafeAreaInsets();
   const orders = useCustomer(s => s.orders);
@@ -59,6 +77,14 @@ export default function MyDairy() {
   const [localGroup, setLocalGroup] = useState<FilterKey>(ordersGroup ?? 'all');
   const [cursorByGroup, setCursorByGroup] = useState<Partial<Record<FilterKey, string | null>>>({});
   const listRef = useRef<FlatList>(null);
+  const exploreRef = useRef<ComponentRef<typeof View>>(null);
+  const retryRef = useRef<ComponentRef<typeof View>>(null);
+  const previewRef = useRef<ComponentRef<typeof View>>(null);
+  const loadMoreRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget('my-dairy.explore', { measure: () => measureNode(exploreRef.current), activate: () => router.push('/products'), meta: { label: 'Explore products button', kind: 'button' } });
+  useAgentTarget('my-dairy.retry', { measure: () => measureNode(retryRef.current), activate: () => { void loadActivity({ group: localGroup }); }, meta: { label: 'Try again button', kind: 'button' } });
+  useAgentTarget('my-dairy.preview-view-order', { measure: () => measureNode(previewRef.current), activate: () => { if (preview) router.push({ pathname: '/orders/[orderId]', params: { orderId: preview.orderId } }); }, meta: { label: 'View order button', kind: 'button' } });
+  useAgentTarget('my-dairy.load-more', { measure: () => measureNode(loadMoreRef.current), activate: () => { if (loading || !ordersCursor) return; void loadActivity({ group: localGroup, cursor: ordersCursor }).then(() => { const c = useCustomer.getState().ordersCursor; if (c) setCursorByGroup(prev => ({ ...prev, [localGroup]: c })); }); }, meta: { label: 'Load more orders button', kind: 'button' } });
 
   // Preserve filter across navigation; sync store group when user switches chips.
   useEffect(() => {
@@ -136,16 +162,7 @@ export default function MyDairy() {
             {/* Group chips */}
             <View style={styles.chips}>
               {FILTERS.map(f => (
-                <Pressable
-                  key={f.key}
-                  onPress={() => onGroup(f.key)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${f.label} filter`}
-                  accessibilityState={{ selected: localGroup === f.key }}
-                  style={[styles.chip, localGroup === f.key && styles.chipActive]}
-                >
-                  <AppText style={[styles.chipText, localGroup === f.key && styles.chipTextActive]}>{f.label}</AppText>
-                </Pressable>
+                <GroupChip key={f.key} filterKey={f.key} label={f.label} selected={localGroup === f.key} onPress={() => onGroup(f.key)} />
               ))}
             </View>
             <AppText style={styles.section}>Orders</AppText>
@@ -155,13 +172,13 @@ export default function MyDairy() {
                 <AppText style={shared.label}>Live update</AppText>
                 <AppText style={shared.muted}>Order {preview.orderNumber} · {statusLabel(preview.status)}</AppText>
                 <View style={shared.row}>
-                  <Button label="View order" variant="soft" size="sm" onPress={() => router.push({ pathname: '/orders/[orderId]', params: { orderId: preview.orderId } })} />
+                  <View ref={previewRef}><Button label="View order" variant="soft" size="sm" onPress={() => router.push({ pathname: '/orders/[orderId]', params: { orderId: preview.orderId } })} /></View>
                   <AppText style={styles.total}>{formatPaise(preview.totalPaise)}</AppText>
                 </View>
               </Card>
             )}
             {loading ? <CardListSkeleton label="Loading orders" /> : error ? (
-              <Card><AppText style={shared.body}>Couldn’t load orders.</AppText><Button label="Try again" variant="soft" size="sm" onPress={() => void loadActivity({ group: localGroup })} /></Card>
+              <Card><AppText style={shared.body}>Couldn’t load orders.</AppText><View ref={retryRef}><Button label="Try again" variant="soft" size="sm" onPress={() => void loadActivity({ group: localGroup })} /></View></Card>
             ) : null}
           </View>
         }
@@ -170,12 +187,12 @@ export default function MyDairy() {
             <Card>
               <AppText style={shared.label}>{emptyText}</AppText>
               <AppText style={shared.muted}>Your fresh deliveries will appear here.</AppText>
-              <Button label="Explore products" variant="soft" size="sm" onPress={() => router.push('/products')} />
+              <View ref={exploreRef}><Button label="Explore products" variant="soft" size="sm" onPress={() => router.push('/products')} /></View>
             </Card>
           ) : undefined
         }
         ListFooterComponent={ordersCursor ? (
-          <Button
+          <View ref={loadMoreRef}><Button
             label="Load more"
             variant="soft"
             size="sm"
@@ -186,7 +203,7 @@ export default function MyDairy() {
                 if (c) setCursorByGroup(prev => ({ ...prev, [localGroup]: c }));
               })
             }
-          />
+          /></View>
         ) : undefined}
       />
     </Screen>

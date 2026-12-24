@@ -89,3 +89,27 @@ test('untypeable target fails the type step', async () => {
   expect(report.status).toBe('failed');
   expect(report.failedStep).toBe(0);
 });
+
+test('scroll step executes the adapter scroller with dy and completes', async () => {
+  const scrolled: number[] = [];
+  const { adapters, calls } = fakeAdapters({
+    scrollBy: (dy) => { scrolled.push(dy); return true; },
+  });
+  const report = await runUiPlan([{ kind: 'scroll', dy: 600, label: 'Looking further down' }], adapters, { aborted: false });
+  expect(report).toEqual({ status: 'completed', completedSteps: 1 });
+  expect(scrolled).toEqual([600]);
+  expect(calls).toEqual(['narrate:Looking further down']);
+});
+
+test('scroll step without a scroller fails honestly (unsupported), never fake-ok', async () => {
+  const { adapters } = fakeAdapters();
+  const report = await runUiPlan([{ kind: 'scroll', dy: 600 }], adapters, { aborted: false });
+  expect(report.status).toBe('failed');
+  expect(report.failedStep).toBe(0);
+  expect(report.error).toBe('scroll unsupported');
+
+  const refusing = fakeAdapters({ scrollBy: () => false });
+  const refused = await runUiPlan([{ kind: 'scroll', dy: 600 }], refusing.adapters, { aborted: false });
+  expect(refused.status).toBe('failed');
+  expect(refused.error).toBe('scroll unsupported');
+});

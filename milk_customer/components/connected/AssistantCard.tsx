@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { AgentCard } from '@/src/agent/types';
 import { agentStrings } from '@/src/agent/strings';
 import { cartChoiceExpiresAt, cartChoiceId, cartChoiceQuestion, cartChoiceReference, cartChoiceSelection, cartChoiceSubmitted, cartChoiceVariants } from '@/src/agent/cart-choice';
 import { formatPaise } from '@/src/utils/money';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 type Props = { card: AgentCard; locale?: string | null; busy: boolean; onDecision: (id: string, decision: 'approve' | 'reject') => void; onAction: (cardId: string, action: string, payload: Record<string, unknown>) => void | Promise<void>; onReview: (card: AgentCard) => void };
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
@@ -14,6 +15,32 @@ export function AssistantCard(props: Props) {
     </View>;
   }
   return <StandardCard {...props} />;
+}
+
+/** Product-list item row: qty stepper + Add register as agent targets. */
+function AssistantCardItemRow({ cardId, itemKey, name, variantName, statusText, availabilityText, priceText, quantity, max, busy, adding, hasStepper, quantityText, onDecrement, onIncrement, onAdd }: {
+  cardId: string; itemKey: string; name: string; variantName: string; statusText: string; availabilityText: string; priceText: string;
+  quantity: number; max: number; busy: boolean; adding: boolean; hasStepper: boolean; quantityText: string;
+  onDecrement: () => void; onIncrement: () => void; onAdd: () => void;
+}) {
+  const minusRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const plusRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const addRef = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(hasStepper ? `agent-card:${cardId}:item:${itemKey}.minus` : '', { measure: () => measureNode(minusRef.current), activate: () => { if (!busy && quantity > 1) onDecrement(); }, meta: { label: `Decrease ${name} quantity, currently ${quantity}`, kind: 'button' } });
+  useAgentTarget(hasStepper ? `agent-card:${cardId}:item:${itemKey}.plus` : '', { measure: () => measureNode(plusRef.current), activate: () => { if (!busy && quantity < max) onIncrement(); }, meta: { label: `Increase ${name} quantity, currently ${quantity}`, kind: 'button' } });
+  useAgentTarget(hasStepper ? `agent-card:${cardId}:item:${itemKey}.add` : '', { measure: () => measureNode(addRef.current), activate: () => { if (!busy && !adding) onAdd(); }, meta: { label: `Add ${quantity} ${name} to cart`, kind: 'button' } });
+  return <View style={styles.item}>
+    <View style={styles.grow}><Text style={styles.itemName}>{name}</Text>{!!variantName && <Text style={styles.muted}>{variantName}</Text>}{!!statusText && <Text style={styles.muted}>{statusText}</Text>}{!!availabilityText && <Text style={styles.muted}>{availabilityText}</Text>}</View>
+    {!!priceText && <Text style={styles.itemName}>{priceText}</Text>}
+    {hasStepper ? <View style={styles.itemActions}>
+      <View style={styles.stepper}>
+        <Pressable ref={minusRef} accessibilityRole="button" accessibilityLabel={`Decrease ${name} quantity`} disabled={busy || quantity <= 1} onPress={onDecrement} style={styles.step}><Text style={styles.stepText}>−</Text></Pressable>
+        <Text accessibilityLabel={`${quantity} selected`} style={styles.quantity}>{quantity}</Text>
+        <Pressable ref={plusRef} accessibilityRole="button" accessibilityLabel={`Increase ${name} quantity`} disabled={busy || quantity >= max} onPress={onIncrement} style={styles.step}><Text style={styles.stepText}>+</Text></Pressable>
+      </View>
+      <Pressable ref={addRef} accessibilityRole="button" accessibilityLabel={`Add ${quantity} ${name} to cart`} disabled={busy || adding} onPress={onAdd} style={[styles.add, (busy || adding) && styles.disabled]}><Text style={styles.primaryText}>{adding ? 'Adding' : 'Add'}</Text></Pressable>
+    </View> : !!quantityText && <Text style={styles.muted}>× {quantityText}</Text>}
+  </View>;
 }
 
 function StandardCard({ card, locale, busy, onDecision, onAction, onReview }: Props) {
@@ -42,6 +69,11 @@ function StandardCard({ card, locale, busy, onDecision, onAction, onReview }: Pr
   const items = Array.isArray(payload.items) ? payload.items : [];
   const options = Array.isArray(payload.options) ? payload.options : [];
   const issue = ['out_of_stock', 'delivery_unavailable', 'payment_unavailable', 'cart_attention'].includes(card.type);
+  const approveRef = useRef<ComponentRef<typeof Pressable>>(null);
+  const rejectRef = useRef<ComponentRef<typeof Pressable>>(null);
+  // SENSITIVE: approve/reject are final decisions — measure only, a human taps them.
+  useAgentTarget(confirm && draftId ? `agent-card:${card.cardId}.approve` : '', { measure: () => measureNode(approveRef.current), meta: { label: 'Approve request button', kind: 'sensitive' } });
+  useAgentTarget(confirm && draftId ? `agent-card:${card.cardId}.reject` : '', { measure: () => measureNode(rejectRef.current), meta: { label: 'Reject request button', kind: 'sensitive' } });
   const eta = payload.etaRange && typeof payload.etaRange === 'object' ? payload.etaRange as Record<string, unknown> : null;
   return <View style={styles.card} accessibilityLabel={text(payload.title) || card.type.replaceAll('_', ' ')}>
     {!!text(payload.title) && <Text style={styles.title}>{text(payload.title)}</Text>}
@@ -63,22 +95,29 @@ function StandardCard({ card, locale, busy, onDecision, onAction, onReview }: Pr
       const max = typeof item.maxPerOrder === 'number' && Number.isSafeInteger(item.maxPerOrder) && item.maxPerOrder > 0 ? Math.min(item.maxPerOrder, 100) : 10;
       const initial = Number(item.quantity);
       const quantity = quantities[id] ?? (Number.isSafeInteger(initial) && initial > 0 ? Math.min(initial, max) : 1);
-      return <View key={id || String(index)} style={styles.item}>
-        <View style={styles.grow}><Text style={styles.itemName}>{name}</Text>{!!text(item.variantName) && <Text style={styles.muted}>{text(item.variantName)}</Text>}{!!status && <Text style={styles.muted}>{status.replaceAll('_', ' ').toLowerCase()}</Text>}{!!text(item.availability) && <Text style={styles.muted}>{text(item.availability).replaceAll('_', ' ').toLowerCase()}</Text>}</View>
-        {!!price && <Text style={styles.itemName}>{formatPaise(price)}</Text>}
-        {optionPayload ? <View style={styles.itemActions}>
-          <View style={styles.stepper}>
-            <Pressable accessibilityRole="button" accessibilityLabel={`Decrease ${name} quantity`} disabled={busy || quantity <= 1} onPress={() => setQuantities(current => ({ ...current, [id]: Math.max(1, quantity - 1) }))} style={styles.step}><Text style={styles.stepText}>−</Text></Pressable>
-            <Text accessibilityLabel={`${quantity} selected`} style={styles.quantity}>{quantity}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={`Increase ${name} quantity`} disabled={busy || quantity >= max} onPress={() => setQuantities(current => ({ ...current, [id]: Math.min(max, quantity + 1) }))} style={styles.step}><Text style={styles.stepText}>+</Text></Pressable>
-          </View>
-          <Pressable accessibilityRole="button" accessibilityLabel={`Add ${quantity} ${name} to cart`} disabled={busy || addingId === id} onPress={() => {
-            if (adding.current) return;
-            adding.current = true; setAddingId(id);
-            void Promise.resolve(onAction(card.cardId, 'add_to_cart', { ...optionPayload, quantity })).finally(() => { adding.current = false; setAddingId(''); });
-          }} style={[styles.add, (busy || addingId === id) && styles.disabled]}><Text style={styles.primaryText}>{addingId === id ? 'Adding' : 'Add'}</Text></Pressable>
-        </View> : !!text(item.quantity) && <Text style={styles.muted}>× {text(item.quantity)}</Text>}
-      </View>;
+      return <AssistantCardItemRow
+        key={id || String(index)}
+        cardId={card.cardId}
+        itemKey={id || String(index)}
+        name={name}
+        variantName={text(item.variantName)}
+        statusText={status ? status.replaceAll('_', ' ').toLowerCase() : ''}
+        availabilityText={text(item.availability) ? text(item.availability).replaceAll('_', ' ').toLowerCase() : ''}
+        priceText={price ? formatPaise(price) : ''}
+        quantity={quantity}
+        max={max}
+        busy={busy}
+        adding={addingId === id}
+        hasStepper={!!optionPayload}
+        quantityText={text(item.quantity)}
+        onDecrement={() => setQuantities(current => ({ ...current, [id]: Math.max(1, quantity - 1) }))}
+        onIncrement={() => setQuantities(current => ({ ...current, [id]: Math.min(max, quantity + 1) }))}
+        onAdd={() => {
+          if (adding.current) return;
+          adding.current = true; setAddingId(id);
+          void Promise.resolve(onAction(card.cardId, 'add_to_cart', { ...optionPayload, quantity })).finally(() => { adding.current = false; setAddingId(''); });
+        }}
+      />;
     })}
     {card.type === 'order_confirm' && eta && typeof eta.minMinutes === 'number' && typeof eta.maxMinutes === 'number' && eta.minMinutes >= 0 && eta.maxMinutes >= eta.minMinutes && <Text style={styles.body}>Estimated delivery: {eta.minMinutes}–{eta.maxMinutes} min</Text>}
     {card.type === 'order_confirm' && Array.isArray(payload.fees) && payload.fees.map((raw, index) => {
@@ -108,7 +147,7 @@ function StandardCard({ card, locale, busy, onDecision, onAction, onReview }: Pr
       {!!outcomeLabel && <Text style={styles.body} accessibilityLiveRegion="polite">{outcomeLabel}</Text>}
       {!!expiresAt && (!status || status === 'pending' || status === 'expired') && <Text style={styles.muted}>{expired || status === 'expired' ? t.expired : `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`}</Text>}
       {(expired || status === 'expired' || status === 'stale') && <Pressable accessibilityRole="button" disabled={busy} onPress={() => onAction(card.cardId, 'retry_confirmation', { type: card.type })} style={styles.option}><Text style={styles.optionText}>Refresh details</Text></Pressable>}
-      <View style={styles.actions}><Pressable disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled }} onPress={() => onDecision(draftId, 'approve')} style={[styles.primary, disabled && styles.disabled]}><Text style={styles.primaryText}>{busy ? t.pending : t.approve}</Text></Pressable><Pressable disabled={disabled || approved} accessibilityRole="button" accessibilityState={{ disabled: disabled || approved }} onPress={() => onDecision(draftId, 'reject')} style={[styles.option, (disabled || approved) && styles.disabled]}><Text style={styles.optionText}>{t.reject}</Text></Pressable></View>
+      <View style={styles.actions}><Pressable ref={approveRef} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled }} onPress={() => onDecision(draftId, 'approve')} style={[styles.primary, disabled && styles.disabled]}><Text style={styles.primaryText}>{busy ? t.pending : t.approve}</Text></Pressable><Pressable ref={rejectRef} disabled={disabled || approved} accessibilityRole="button" accessibilityState={{ disabled: disabled || approved }} onPress={() => onDecision(draftId, 'reject')} style={[styles.option, (disabled || approved) && styles.disabled]}><Text style={styles.optionText}>{t.reject}</Text></Pressable></View>
     </>}
   </View>;
 }

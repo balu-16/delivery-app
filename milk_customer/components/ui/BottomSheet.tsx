@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { ReactNode, ReactElement } from 'react';
-import { useEffect } from 'react';
+import { useEffect, useRef, type ComponentRef } from 'react';
 import {
   Modal,
   KeyboardAvoidingView,
@@ -22,6 +22,7 @@ import { AppText } from '@/components/ui/AppText';
 import { colors, shadows } from '@/constants/theme';
 import { useMotionEnabled } from '@/hooks/useMotionEnabled';
 import { selectionFeedback } from '@/utils/haptics';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 export function BottomSheet({
   visible,
@@ -33,6 +34,7 @@ export function BottomSheet({
   maxHeight = '86%',
   keyboardAware = false,
   refreshControl,
+  agentCloseId,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -43,6 +45,10 @@ export function BottomSheet({
   maxHeight?: `${number}%`;
   keyboardAware?: boolean;
   refreshControl?: ReactElement;
+  /** Screen-agent target id for the header close control (Phase 2:
+   *  Catalog's quick-view sheet passes 'sheet.close'). Only registered
+   *  while the sheet is visible. */
+  agentCloseId?: string;
 }) {
   const enabled = useMotionEnabled();
   const insets = useSafeAreaInsets();
@@ -65,6 +71,9 @@ export function BottomSheet({
     backdrop.set(withTiming(0, { duration: 200 }));
     setTimeout(onClose, 120);
   };
+
+  const closeRef = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(visible && agentCloseId ? agentCloseId : '', { measure: () => measureNode(closeRef.current), activate: close, meta: { label: 'Close sheet button', kind: 'button' } });
 
   const pan = Gesture.Pan()
     .activeOffsetY(8)
@@ -96,7 +105,7 @@ export function BottomSheet({
             <AppText style={styles.title}>{title}</AppText>
             {subtitle ? <AppText style={styles.subtitle}>{subtitle}</AppText> : null}
           </View>
-          <Pressable onPress={close} hitSlop={10} style={styles.close} accessibilityLabel="Close sheet">
+          <Pressable ref={closeRef} onPress={close} hitSlop={10} style={styles.close} accessibilityLabel="Close sheet">
             <Ionicons name="close" size={18} color={colors.textSecondary} />
           </Pressable>
         </View>

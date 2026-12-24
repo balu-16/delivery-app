@@ -104,8 +104,10 @@ export function AgentActionOverlay() {
       >
         {HORIZON_LAYERS.map((layer) => (
           <View key={layer.width} pointerEvents="none" style={StyleSheet.absoluteFill}>
-            <View style={[styles.edgeStrip, { left: 0, width: layer.width, opacity: layer.opacity }]} testID={`agent-action-edge-left-${layer.width}`} />
-            <View style={[styles.edgeStrip, { right: 0, width: layer.width, opacity: layer.opacity }]} testID={`agent-action-edge-right-${layer.width}`} />
+            <View style={[styles.edgeStripH, { top: 0, height: layer.width, opacity: layer.opacity }]} testID={`agent-action-edge-top-${layer.width}`} />
+            <View style={[styles.edgeStripH, { bottom: 0, height: layer.width, opacity: layer.opacity }]} testID={`agent-action-edge-bottom-${layer.width}`} />
+            <View style={[styles.edgeStripV, { left: 0, width: layer.width, top: layer.width, bottom: layer.width, opacity: layer.opacity }]} testID={`agent-action-edge-left-${layer.width}`} />
+            <View style={[styles.edgeStripV, { right: 0, width: layer.width, top: layer.width, bottom: layer.width, opacity: layer.opacity }]} testID={`agent-action-edge-right-${layer.width}`} />
           </View>
         ))}
       </Animated.View>
@@ -164,13 +166,21 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
   },
-  // Horizon-lights style: layered soft light bars hugging the left/right
-  // display edges (widest = faintest) instead of a hard screen outline.
-  edgeStrip: {
+  // Horizon-lights style: layered soft light bars hugging all four display
+  // edges (widest = faintest) instead of a hard screen outline. Square
+  // corners (no borderRadius/insets): top/bottom strips own the corners and
+  // the side strips run between them, so the glow surrounds the whole
+  // screen with no gaps at any window size. Anchored at 0 on purpose —
+  // safe-area insets must not pull the border inwards (the Modal is
+  // statusBarTranslucent on an edge-to-edge app).
+  edgeStripV: {
     position: 'absolute',
-    top: '6%',
-    bottom: '6%',
-    borderRadius: 999,
+    backgroundColor: colors.green,
+  },
+  edgeStripH: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
     backgroundColor: colors.green,
   },
   highlight: {

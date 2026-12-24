@@ -1,6 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
@@ -16,6 +16,7 @@ import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
 import { sendSupportMessage, supportSendError } from '@/src/support/send-message';
 import { UUID_RE } from '@/src/utils/order-groups';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 const dateFn = (v: string) => {
   const d = new Date(v);
@@ -39,6 +40,10 @@ export default function SupportThreadPage() {
   const [notice, setNotice] = useState('');
   const reqId = useRef(0);
   const sending = useRef(false);
+  const messageRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const sendRef = useRef<ComponentRef<typeof View>>(null);
+  const retryRef = useRef<ComponentRef<typeof View>>(null);
+  const backToHelpRef = useRef<ComponentRef<typeof View>>(null);
 
   const fetch = async () => {
     if (!id) { setNotFound(true); return; }
@@ -70,11 +75,18 @@ export default function SupportThreadPage() {
     } catch (e) { setError(supportSendError(e)); } finally { sending.current = false; setWorking(false); }
   };
 
+  // Screen-agent targets (mirroring support/index): reply input is
+  // settable, Send reply is sensitive measure-only (id ends .send).
+  useAgentTarget('support-ticket.reply-input', { measure: () => measureNode(messageRef.current), focus: () => messageRef.current?.focus(), setText: (value) => setText(value.slice(0, 2000)), meta: { label: 'Support reply box', kind: 'input' } });
+  useAgentTarget('support-ticket.send', { measure: () => measureNode(sendRef.current), meta: { label: 'Send reply button', kind: 'sensitive' } });
+  useAgentTarget('support-ticket.retry', { measure: () => measureNode(retryRef.current), activate: () => { void fetch(); }, meta: { label: 'Try again button', kind: 'button' } });
+  useAgentTarget('support-ticket.back-to-help', { measure: () => measureNode(backToHelpRef.current), activate: () => router.replace('/support'), meta: { label: 'Back to Help button', kind: 'button' } });
+
   if (!id || notFound) {
     return (
       <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Support" onBack={() => router.replace('/support')} />
-        <Card><AppText style={shared.body}>This request is unavailable.</AppText><Button label="Back to Help" variant="soft" size="sm" onPress={() => router.replace('/support')} /></Card>
+        <Card><AppText style={shared.body}>This request is unavailable.</AppText><View ref={backToHelpRef}><Button label="Back to Help" variant="soft" size="sm" onPress={() => router.replace('/support')} /></View></Card>
       </ScrollView></Screen>
     );
   }
@@ -85,7 +97,7 @@ export default function SupportThreadPage() {
         <PageHeader title={ticket ? `Request · ${ticket.category}` : 'Support'} sub={ticket ? ticket.status.replaceAll('_', ' ').toLowerCase() : 'Conversation'} onBack={() => router.canGoBack() ? router.back() : router.replace('/support')} />
         {!!notice && <AppText accessibilityLiveRegion="polite" style={shared.body}>{notice}</AppText>}
         {!!error && <AppText style={{ color: colors.danger }}>{error}</AppText>}
-        {loading ? <CardListSkeleton count={2} label="Loading support conversation" /> : loadError ? <Button label="Try again" size="sm" variant="soft" onPress={() => void fetch()} /> : (
+        {loading ? <CardListSkeleton count={2} label="Loading support conversation" /> : loadError ? <View ref={retryRef}><Button label="Try again" size="sm" variant="soft" onPress={() => void fetch()} /></View> : (
           <>
             {ticket && (
               <Card>
@@ -99,8 +111,8 @@ export default function SupportThreadPage() {
           </>
         )}
         <Card>
-          <TextInput style={[shared.input, { minHeight: 90, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="Write a reply" value={text} onChangeText={setText} accessibilityLabel="Support message" placeholderTextColor="#98866F" />
-          <Button label="Send reply" fullWidth onPress={() => void send()} loading={working} disabled={!text.trim() || loading || loadError} />
+          <TextInput ref={messageRef} style={[shared.input, { minHeight: 90, textAlignVertical: 'top', paddingTop: 12 }]} multiline maxLength={2000} placeholder="Write a reply" value={text} onChangeText={setText} accessibilityLabel="Support message" placeholderTextColor="#98866F" />
+          <View ref={sendRef}><Button label="Send reply" fullWidth onPress={() => void send()} loading={working} disabled={!text.trim() || loading || loadError} /></View>
         </Card>
       </ScrollView>
     </Screen>

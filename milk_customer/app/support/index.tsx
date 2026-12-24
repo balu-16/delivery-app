@@ -23,6 +23,17 @@ const dateFn = (v: string) => {
   return Number.isNaN(d.getTime()) ? v : new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(d);
 };
 
+/** Support ticket row: registers as a screen-agent target while listed. */
+function SupportTicketRow({ ticket, onOpen }: { ticket: SupportTicket; onOpen: (ticket: SupportTicket) => void }) {
+  const ref = useRef<ComponentRef<typeof Pressable>>(null);
+  useAgentTarget(`support.ticket:${ticket.id}`, { measure: () => measureNode(ref.current), activate: () => onOpen(ticket), meta: { label: `Support request ${ticket.category}`, kind: 'button' } });
+  return (
+    <Pressable ref={ref} onPress={() => onOpen(ticket)} accessibilityRole="button">
+      <Card><AppText style={shared.label}>{ticket.category}</AppText><AppText style={shared.muted}>{ticket.status.replaceAll('_', ' ').toLowerCase()} · {dateFn(ticket.created_at)}</AppText></Card>
+    </Pressable>
+  );
+}
+
 export default function SupportListPage() {
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ orderId?: string }>();
@@ -43,6 +54,7 @@ export default function SupportListPage() {
   const sendRef = useRef<ComponentRef<typeof View>>(null);
   useAgentTarget('support.message', { measure: () => measureNode(messageRef.current), focus: () => messageRef.current?.focus(), setText: (value) => setText(value.slice(0, 2000)), meta: { label: 'Support message box', kind: 'input' } });
   useAgentTarget('support.send', { measure: () => measureNode(sendRef.current), meta: { label: 'Send message button', kind: 'sensitive' } });
+  const retryRef = useRef<ComponentRef<typeof View>>(null);
 
   const contentLocale = profile?.locale === 'hi' || profile?.locale === 'te' ? profile.locale : 'en';
   const fetchContent = useCallback(async () => {
@@ -72,6 +84,7 @@ export default function SupportListPage() {
     }
   }, []);
 
+  useAgentTarget('support.retry', { measure: () => measureNode(retryRef.current), activate: () => { void fetch(); }, meta: { label: 'Try again button', kind: 'button' } });
   useFocusEffect(useCallback(() => { void fetch(); }, [fetch]));
   const { refreshing, onRefresh } = useRefresh(async () => { await fetchContent(); await fetch(); });
 
@@ -96,10 +109,8 @@ export default function SupportListPage() {
         : <Card><AppText style={shared.label}>Need help?</AppText><AppText style={shared.muted}>Send a message below and the support team will reply here.</AppText></Card>}
         {!!notice && <AppText accessibilityLiveRegion="polite" style={shared.body}>{notice}</AppText>}
         {!!error && <AppText style={{ color: colors.danger }}>{error}</AppText>}
-        {state === 'idle' || state === 'loading' ? <CardListSkeleton count={2} label="Loading support requests" /> : state === 'error' ? <Button label="Try again" variant="soft" size="sm" onPress={() => void fetch()} /> : tickets.length ? tickets.map(t => (
-          <Pressable key={t.id} onPress={() => router.push({ pathname: '/support/[ticketId]', params: { ticketId: t.id } })} accessibilityRole="button">
-            <Card><AppText style={shared.label}>{t.category}</AppText><AppText style={shared.muted}>{t.status.replaceAll('_', ' ').toLowerCase()} · {dateFn(t.created_at)}</AppText></Card>
-          </Pressable>
+        {state === 'idle' || state === 'loading' ? <CardListSkeleton count={2} label="Loading support requests" /> : state === 'error' ? <View ref={retryRef}><Button label="Try again" variant="soft" size="sm" onPress={() => void fetch()} /></View> : tickets.length ? tickets.map(t => (
+          <SupportTicketRow key={t.id} ticket={t} onOpen={(ticket) => router.push({ pathname: '/support/[ticketId]', params: { ticketId: ticket.id } })} />
         )) : <AppText style={shared.muted}>No support requests yet.</AppText>}
         <Card>
           <AppText style={shared.label}>Start a request</AppText>

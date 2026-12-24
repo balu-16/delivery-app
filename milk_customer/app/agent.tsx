@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomUUID } from 'expo-crypto';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, FlatList, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Image } from 'expo-image';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -42,7 +42,7 @@ import { useVoiceSessionStore } from '@/store/voiceSessionStore';
 import { joinMessageDelta } from '@/src/agent/message-text';
 import { orbPressAction, VoiceConversationController, type VoiceState } from '@/src/agent/voice';
 import { createNativeVoicePorts, requestVoiceAccess, voiceAccessGranted, voiceSupported } from '@/src/agent/voice-native';
-import { useAgentUiStore } from '@/store/agentUiStore';
+import { measureNode, useAgentTarget, useAgentUiStore } from '@/store/agentUiStore';
 import { addressFlow, cartFlow, orderReviewFlow, searchAndAddFlow, showProductsFlow, ticketFlow, trackOrderFlow } from '@/src/agent/ui-flows';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { images } from '@/constants/assets';
@@ -108,6 +108,8 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const dictationActive = () =>
     Boolean(dictationRef.current || dictationStartingRef.current || dictationRecorder.isRecording);
   const voiceSend = useRef<(text: string) => void>(() => undefined);
+  const chatInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const chatSendRef = useRef<ComponentRef<typeof Pressable>>(null);
   const profileNameRef = useRef(profileName);
   const [pendingAttach, setPendingAttach] = useState<{ threadId: string; runId: string } | null>(null);
   const [showBrowseNotice, setShowBrowseNotice] = useState(false), [alertsEnabled, setAlertsEnabled] = useState(false);
@@ -427,6 +429,12 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
     const current = pending.current?.text === text ? pending.current : { id: randomUUID(), text, choice };
     pending.current = current; setCanRetry(true); setInput(''); void run('message', current);
   };
+  // Chat-self composer: VoiceOverlay yields on /agent by design (the
+  // screen-agent loop is not driven from here), so these register for
+  // snapshot completeness only. Send is sensitive measure-only; the
+  // orb/feedback controls stay deliberately unregistered.
+  useAgentTarget('agent.chat-input', { measure: () => measureNode(chatInputRef.current), focus: () => chatInputRef.current?.focus(), setText: (value) => setInput(value.slice(0, config.maxMessageChars)), meta: { label: 'Chat message box', kind: 'input' } });
+  useAgentTarget('agent.chat-send', { measure: () => measureNode(chatSendRef.current), meta: { label: 'Send chat message button', kind: 'sensitive' } });
   const voicePortsRef = useRef<ReturnType<typeof createNativeVoicePorts> | null>(null);
   const getVoiceController = () => {
     if (!voiceController.current) {
@@ -896,7 +904,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       {recoverCardAction && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart update needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const action = pendingCardAction.current; if (action) void cardAction(action.cardId, action.action, JSON.parse(action.payload) as Record<string, unknown>); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
       {recoverChoice && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart choice needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const choice = pendingChoice.current; if (choice) void cardAction(choice.cardId, 'cart_choice', { choiceId: choice.choiceId, choiceVersion: choice.choiceVersion, variantId: choice.variantId, quantity: choice.quantity }).catch(() => undefined); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
       {!!error && <View style={styles.errorRow}><Text style={styles.error}>{error}</Text>{micBlocked ? <Pressable onPress={() => { void Linking.openSettings().catch(() => undefined); }}><Text style={styles.link}>{t.openSettings}</Text></Pressable> : canRetry ? <Pressable onPress={() => send(pending.current?.text)}><Text style={styles.link}>{t.retry}</Text></Pressable> : consent === 'loading' ? <Pressable onPress={() => { setError(''); setLoadAttempt(value => value + 1); }}><Text style={styles.link}>{t.retry}</Text></Pressable> : null}</View>}
-      {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}><Pressable style={[styles.voiceButton, (dictating || voiceState !== 'idle') && styles.voiceButtonActive]} accessibilityRole="button" accessibilityLabel={dictating ? t.dictationStop : voiceState !== 'idle' ? t.stop : t.voiceWakeHint} onPress={() => (dictationActive() ? void toggleDictation() : void toggleVoice())} onLongPress={() => void toggleDictation()}><Ionicons name={dictating ? 'stop' : voiceState !== 'idle' ? 'mic-off-outline' : 'mic-outline'} size={20} color="#fff" /></Pressable><TextInput style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} placeholderTextColor="#98866F" /><Pressable style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
+      {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}><Pressable style={[styles.voiceButton, (dictating || voiceState !== 'idle') && styles.voiceButtonActive]} accessibilityRole="button" accessibilityLabel={dictating ? t.dictationStop : voiceState !== 'idle' ? t.stop : t.voiceWakeHint} onPress={() => (dictationActive() ? void toggleDictation() : void toggleVoice())} onLongPress={() => void toggleDictation()}><Ionicons name={dictating ? 'stop' : voiceState !== 'idle' ? 'mic-off-outline' : 'mic-outline'} size={20} color="#fff" /></Pressable><TextInput ref={chatInputRef} style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} placeholderTextColor="#98866F" /><Pressable ref={chatSendRef} style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
     </KeyboardAvoidingView>}
     {consent === 'accepted' && thread?.status !== 'archived' ? <MiloOrb state={voiceState} label={voiceLabel} accessibilityLabel={voiceLabel ?? t.voiceWakeHint} onPress={pressOrb} /> : null}
     <AddressPanel visible={addressOpen} seed={addressSeed} onClose={() => setAddressOpen(false)} onAddressSaved={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:true,selected:false});}} onLocationConfirmed={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:false,selected:true});}} />

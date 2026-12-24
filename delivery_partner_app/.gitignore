@@ -4,3 +4,10 @@
 
 expo-env.d.ts
 # @end expo-cli
+
+# Firebase Android client config (parity with milk_customer)
+google-services.json
+
+# Signing keys must never be committed
+*.keystore
+*.jks

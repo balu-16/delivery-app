@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import * as Location from 'expo-location';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,6 +13,7 @@ import { colors } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { UUID_RE } from '@/src/utils/order-groups';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 export default function LocationConfirmPage() {
   const insets = useSafeAreaInsets();
@@ -26,21 +27,11 @@ export default function LocationConfirmPage() {
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-
-  if (!id) return (
-    <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-      <PageHeader title="Confirm location" />
-      <Card><AppText style={shared.body}>Address not found.</AppText></Card>
-    </ScrollView></Screen>
-  );
+  const useCurrentRef = useRef<ComponentRef<typeof View>>(null);
+  const confirmRef = useRef<ComponentRef<typeof View>>(null);
+  const notNowRef = useRef<ComponentRef<typeof View>>(null);
 
   const addr = addresses.find(a => a.id === id);
-  if (!addr) return (
-    <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
-      <PageHeader title="Confirm location" />
-      <CardListSkeleton count={1} label="Loading address" />
-    </ScrollView></Screen>
-  );
 
   const locate = async () => {
     setError(''); setLocating(true);
@@ -62,6 +53,7 @@ export default function LocationConfirmPage() {
 
   const confirm = async () => {
     if (!point) { setError('When you are at this address, tap Use current location first.'); return; }
+    if (!id) return;
     setError('');
     try {
       const result = await confirmAddressLocation(id, point);
@@ -78,6 +70,25 @@ export default function LocationConfirmPage() {
     }
   };
 
+  useAgentTarget('location-confirm.use-current', { measure: () => measureNode(useCurrentRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' } });
+  // SENSITIVE: confirming the location commits the address — measure only, a human taps it.
+  useAgentTarget('location-confirm.confirm', { measure: () => measureNode(confirmRef.current), meta: { label: 'Confirm location button', kind: 'sensitive' } });
+  useAgentTarget('location-confirm.not-now', { measure: () => measureNode(notNowRef.current), activate: () => { if (router.canGoBack()) router.back(); else router.replace('/home'); }, meta: { label: 'Not now button', kind: 'button' } });
+
+  if (!id) return (
+    <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <PageHeader title="Confirm location" />
+      <Card><AppText style={shared.body}>Address not found.</AppText></Card>
+    </ScrollView></Screen>
+  );
+
+  if (!addr) return (
+    <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <PageHeader title="Confirm location" />
+      <CardListSkeleton count={1} label="Loading address" />
+    </ScrollView></Screen>
+  );
+
   return (
     <Screen>
       <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
@@ -88,11 +99,11 @@ export default function LocationConfirmPage() {
           <AppText style={shared.muted}>We use Ola Maps to check the address against your location.</AppText>
         </Card>
         <Card>
-          <Button label="Use current location" icon="locate-outline" variant="soft" loading={locating} onPress={() => void locate()} />
+          <View ref={useCurrentRef}><Button label="Use current location" icon="locate-outline" variant="soft" loading={locating} onPress={() => void locate()} /></View>
           {!!device && <AppText style={shared.muted}>Selected: {device}</AppText>}
           {!!error && <AppText accessibilityLiveRegion="polite" style={styles.error}>{error}</AppText>}
-          <Button label="Confirm location" fullWidth disabled={!point || busy || locating} loading={busy} onPress={() => void confirm()} />
-          <Button label="Not now" variant="soft" fullWidth onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} />
+          <View ref={confirmRef}><Button label="Confirm location" fullWidth disabled={!point || busy || locating} loading={busy} onPress={() => void confirm()} /></View>
+          <View ref={notNowRef}><Button label="Not now" variant="soft" fullWidth onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} /></View>
         </Card>
         {!!notice && <Card><AppText style={shared.body}>{notice}</AppText></Card>}
       </ScrollView>

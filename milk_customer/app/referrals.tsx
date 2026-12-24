@@ -16,12 +16,46 @@ import type { ReferralHistoryItem, ReferralHistoryStatus, ReferralInviteCreated,
 import { ApiError } from '@/src/api/client';
 import { accessToken } from '@/src/auth/session';
 import { useRefresh } from '@/hooks/useRefresh';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 const date = (value: string) => {
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? value : new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(d);
 };
 const shortRef = (id: string) => `Ref ${id.slice(0, 8).toUpperCase()}`;
+
+/** History row: its Share-again button registers while listed. */
+function ReferralHistoryItemCard({ item, disabled, onShareInvite }: { item: ReferralHistoryItem; disabled: boolean; onShareInvite: (code: string) => Promise<boolean> }) {
+  const shareAgainRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget(`referrals.share-again:${item.id}`, {
+    measure: () => measureNode(shareAgainRef.current),
+    activate: () => { if (!disabled && item.inviteCode) void onShareInvite(item.inviteCode); },
+    meta: { label: `Share invite again for ${item.label || shortRef(item.id)}`, kind: 'button' },
+  });
+  return (
+    <Card>
+      <AppText style={shared.muted}>{shortRef(item.id)}</AppText>
+      {!!item.label && <AppText style={shared.label}>{item.label}</AppText>}
+      <AppText style={shared.body}>{date(item.createdAt)}</AppText>
+      {item.status === 'successful' ? (
+        <>
+          <AppText style={shared.label}>{item.rewardPaise ? `${formatPaise(item.rewardPaise)} confirmed` : 'Confirmed'}</AppText>
+          {!!item.creditExpiresAt && <AppText style={shared.muted}>Credit expires {date(item.creditExpiresAt)}</AppText>}
+        </>
+      ) : (
+        <>
+          <AppText style={shared.body}>Awaiting verified signup</AppText>
+          {!!item.inviteCode && (
+            <>
+              <AppText selectable style={shared.body}>{item.inviteCode}</AppText>
+              <View ref={shareAgainRef}><Button label="Share again" size="sm" variant="soft" disabled={disabled} onPress={() => void onShareInvite(item.inviteCode!)} /></View>
+            </>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
 
 export default function Referrals() {
   const insets = useSafeAreaInsets();
@@ -43,6 +77,15 @@ export default function Referrals() {
   const viewRequest = useRef(0);
   const historyRequest = useRef(0);
   const codeInput = useRef<ComponentRef<typeof TextInput>>(null);
+  const copyRef = useRef<ComponentRef<typeof View>>(null);
+  const shareRef = useRef<ComponentRef<typeof View>>(null);
+  const chipSuccessfulRef = useRef<ComponentRef<typeof View>>(null);
+  const chipPendingRef = useRef<ComponentRef<typeof View>>(null);
+  const noteInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const createRef = useRef<ComponentRef<typeof View>>(null);
+  const loadMoreRef = useRef<ComponentRef<typeof View>>(null);
+  const retryViewRef = useRef<ComponentRef<typeof View>>(null);
+  const retryHistoryRef = useRef<ComponentRef<typeof View>>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeItems = items[filter];
@@ -158,6 +201,17 @@ export default function Referrals() {
     } finally { setCreating(false); }
   };
 
+  useAgentTarget('referrals.copy-code', { measure: () => measureNode(copyRef.current), activate: () => { if (!disabled && view?.code) void copyCode(); }, meta: { label: 'Copy referral code button', kind: 'button' } });
+  useAgentTarget('referrals.share', { measure: () => measureNode(shareRef.current), activate: () => { if (!disabled && view?.code) void sharePermanent(); }, meta: { label: 'Share invite button', kind: 'button' } });
+  useAgentTarget('referrals.filter-successful', { measure: () => measureNode(chipSuccessfulRef.current), activate: () => changeFilter('successful'), meta: { label: 'Successful referrals filter', kind: 'button' } });
+  useAgentTarget('referrals.filter-pending', { measure: () => measureNode(chipPendingRef.current), activate: () => changeFilter('pending'), meta: { label: 'Pending invites filter', kind: 'button' } });
+  useAgentTarget('referrals.private-note', { measure: () => measureNode(noteInputRef.current), focus: () => noteInputRef.current?.focus(), setText: (value) => { setLabel(value.slice(0, 48)); setCreated(null); setFailedKey(null); }, meta: { label: 'Private note box', kind: 'input' } });
+  // SENSITIVE: creating an invite commits on the server — measure only, a human taps it.
+  useAgentTarget('referrals.create-invite', { measure: () => measureNode(createRef.current), meta: { label: 'Create invite and share button', kind: 'sensitive' } });
+  useAgentTarget('referrals.load-more', { measure: () => measureNode(loadMoreRef.current), activate: () => { if (!loadingMore && activeCursor) void loadHistory(filter, false, activeCursor); }, meta: { label: 'Load more referrals button', kind: 'button' } });
+  useAgentTarget('referrals.retry-view', { measure: () => measureNode(retryViewRef.current), activate: () => { void loadView(); }, meta: { label: 'Try again loading referral details button', kind: 'button' } });
+  useAgentTarget('referrals.retry-history', { measure: () => measureNode(retryHistoryRef.current), activate: () => { void loadHistory(filter, true); }, meta: { label: 'Try again loading referrals history button', kind: 'button' } });
+
   const visibleError = error || actionError;
   return (
     <Screen>
@@ -167,7 +221,7 @@ export default function Referrals() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}
       >
         <View style={shared.row}>
-          <BackButton fallbackHref="/profile" />
+          <BackButton fallbackHref="/profile" agentId="referrals.back" />
           <View style={{ flex: 1 }}>
             <AppText style={shared.label}>Referrals</AppText>
           </View>
@@ -177,7 +231,7 @@ export default function Referrals() {
         ) : viewState === 'error' && !view ? (
           <Card>
             <AppText style={shared.body}>Couldn’t load referral details.</AppText>
-            <Button label="Try again" size="sm" variant="soft" onPress={() => void loadView()} />
+            <View ref={retryViewRef}><Button label="Try again" size="sm" variant="soft" onPress={() => void loadView()} /></View>
           </Card>
         ) : view ? (
           <Card>
@@ -189,9 +243,9 @@ export default function Referrals() {
               <>
                 <TextInput ref={codeInput} editable={false} value={view.code} accessibilityLabel="Your referral ID" style={shared.input} />
                 <AppText style={shared.muted}>{view.successfulReferrals} verified {view.successfulReferrals === 1 ? 'friend' : 'friends'} joined · {view.pendingReferrals} pending {view.pendingReferrals === 1 ? 'invite' : 'invites'}</AppText>
-                <Button label="Copy code" fullWidth variant="soft" disabled={disabled} onPress={() => void copyCode()} />
+                <View ref={copyRef}><Button label="Copy code" fullWidth variant="soft" disabled={disabled} onPress={() => void copyCode()} /></View>
                 {!!copyFeedback && <AppText accessibilityLiveRegion="polite" style={shared.muted}>{copyFeedback}</AppText>}
-                <Button label="Share invite" fullWidth disabled={disabled} onPress={() => void sharePermanent()} />
+                <View ref={shareRef}><Button label="Share invite" fullWidth disabled={disabled} onPress={() => void sharePermanent()} /></View>
               </>
             ) : (
               <AppText style={shared.body}>Referral rewards are temporarily unavailable.</AppText>
@@ -203,14 +257,14 @@ export default function Referrals() {
         ) : null}
         {!!visibleError && <AppText accessibilityLiveRegion="polite" style={{ color: colors.danger }}>{visibleError}</AppText>}
         <View style={shared.row}>
-          <Chip label={`Successful${view ? ` (${view.successfulReferrals})` : ''}`} active={filter === 'successful'} onPress={() => changeFilter('successful')} />
-          <Chip label={`Pending${view ? ` (${view.pendingReferrals})` : ''}`} active={filter === 'pending'} onPress={() => changeFilter('pending')} />
+          <View ref={chipSuccessfulRef}><Chip label={`Successful${view ? ` (${view.successfulReferrals})` : ''}`} active={filter === 'successful'} onPress={() => changeFilter('successful')} /></View>
+          <View ref={chipPendingRef}><Chip label={`Pending${view ? ` (${view.pendingReferrals})` : ''}`} active={filter === 'pending'} onPress={() => changeFilter('pending')} /></View>
         </View>
         {filter === 'pending' && (
           <View style={{ gap: 8 }}>
-            <TextInput style={shared.input} value={label} onChangeText={value => { setLabel(value); setCreated(null); setFailedKey(null); }} placeholder="Private note (optional)" placeholderTextColor="#98866F" maxLength={48} accessibilityLabel="Private note" />
+            <TextInput ref={noteInputRef} style={shared.input} value={label} onChangeText={value => { setLabel(value); setCreated(null); setFailedKey(null); }} placeholder="Private note (optional)" placeholderTextColor="#98866F" maxLength={48} accessibilityLabel="Private note" />
             <AppText style={shared.muted}>Private note · {label.length}/48. Only you can see it.</AppText>
-            <Button label={created ? 'Share the created invite' : 'Create invite & share'} fullWidth disabled={creating || disabled || !view?.code} loading={creating} onPress={() => void createAndShare()} />
+            <View ref={createRef}><Button label={created ? 'Share the created invite' : 'Create invite & share'} fullWidth disabled={creating || disabled || !view?.code} loading={creating} onPress={() => void createAndShare()} /></View>
             {created && <AppText style={shared.body}>Created {created.code}. You can share the same invite again until it is used.</AppText>}
           </View>
         )}
@@ -219,37 +273,17 @@ export default function Referrals() {
         ) : historyState === 'error' && !loaded[filter] ? (
           <Card>
             <AppText style={shared.body}>{filter === 'successful' ? 'Couldn’t load successful referrals.' : 'Couldn’t load pending invites.'}</AppText>
-            <Button label="Try again" size="sm" variant="soft" onPress={() => void loadHistory(filter, true)} />
+            <View ref={retryHistoryRef}><Button label="Try again" size="sm" variant="soft" onPress={() => void loadHistory(filter, true)} /></View>
           </Card>
         ) : activeItems.length ? (
           activeItems.map(item => (
-            <Card key={item.id}>
-              <AppText style={shared.muted}>{shortRef(item.id)}</AppText>
-              {!!item.label && <AppText style={shared.label}>{item.label}</AppText>}
-              <AppText style={shared.body}>{date(item.createdAt)}</AppText>
-              {item.status === 'successful' ? (
-                <>
-                  <AppText style={shared.label}>{item.rewardPaise ? `${formatPaise(item.rewardPaise)} confirmed` : 'Confirmed'}</AppText>
-                  {!!item.creditExpiresAt && <AppText style={shared.muted}>Credit expires {date(item.creditExpiresAt)}</AppText>}
-                </>
-              ) : (
-                <>
-                  <AppText style={shared.body}>Awaiting verified signup</AppText>
-                  {!!item.inviteCode && (
-                    <>
-                      <AppText selectable style={shared.body}>{item.inviteCode}</AppText>
-                      <Button label="Share again" size="sm" variant="soft" disabled={disabled} onPress={() => void shareInvite(item.inviteCode!)} />
-                    </>
-                  )}
-                </>
-              )}
-            </Card>
+            <ReferralHistoryItemCard key={item.id} item={item} disabled={disabled} onShareInvite={shareInvite} />
           ))
         ) : (
           <AppText style={shared.muted}>{filter === 'successful' ? 'No successful referrals yet.' : 'No pending invites yet. Share an invite to track it here.'}</AppText>
         )}
         {!!activeCursor && (
-          <Button label={loadingMore ? 'Loading more…' : 'Load more'} size="sm" variant="soft" disabled={loadingMore} onPress={() => void loadHistory(filter, false, activeCursor)} />
+          <View ref={loadMoreRef}><Button label={loadingMore ? 'Loading more…' : 'Load more'} size="sm" variant="soft" disabled={loadingMore} onPress={() => void loadHistory(filter, false, activeCursor)} /></View>
         )}
       </ScrollView>
     </Screen>

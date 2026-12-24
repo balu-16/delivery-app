@@ -28,6 +28,7 @@ export type UiStep =
   | { kind: 'submit'; target: string; label: string }
   | { kind: 'highlight'; target: string; label: string; settleMs?: number }
   | { kind: 'tap'; target: string; label: string; activate?: boolean }
+  | { kind: 'scroll'; dy: number; label?: string }
   | { kind: 'wait'; ms: number; label?: string }
   | { kind: 'narrate'; text: string }
   | { kind: 'pauseForUser'; target?: string; text: string };
@@ -41,6 +42,9 @@ export interface UiAdapters {
   setTargetText(target: string, text: string): boolean | Promise<boolean>;
   submitTarget(target: string): boolean | Promise<boolean>;
   activateTarget(target: string): boolean | Promise<boolean>;
+  /** Real list scroll when a screen scroller is registered; absent/false
+   *  means unsupported — the scroll step fails honestly, never fake-ok. */
+  scrollBy?(dy: number): boolean | Promise<boolean>;
   narrate(text: string): void;
   delay(ms: number): Promise<void>;
 }
@@ -56,8 +60,8 @@ export interface UiRunSignal {
   aborted: boolean;
 }
 
-const DEFAULT_CHAR_DELAY_MS = 90;
-const DEFAULT_SETTLE_MS = 900;
+const DEFAULT_CHAR_DELAY_MS = 28;
+const DEFAULT_SETTLE_MS = 250;
 
 async function measureOrThrow(adapters: UiAdapters, target: string): Promise<UiRect> {
   const rect = await adapters.measure(target);
@@ -85,7 +89,7 @@ export async function runUiPlan(
           break;
         case 'focus':
           if (!(await adapters.focusTarget(step.target))) throw new Error(`target not focusable: ${step.target}`);
-          await adapters.delay(300);
+          await adapters.delay(120);
           break;
         case 'type': {
           let current = '';
@@ -99,7 +103,7 @@ export async function runUiPlan(
         }
         case 'submit':
           if (!(await adapters.submitTarget(step.target))) throw new Error(`target not submittable: ${step.target}`);
-          await adapters.delay(400);
+          await adapters.delay(200);
           break;
         case 'highlight': {
           const rect = await measureOrThrow(adapters, step.target);
@@ -112,19 +116,24 @@ export async function runUiPlan(
           const rect = await measureOrThrow(adapters, step.target);
           adapters.moveCursor(rect);
           adapters.setHighlight(step.target, rect);
-          await adapters.delay(450);
+          await adapters.delay(120);
           if (signal.aborted) return { status: 'cancelled', completedSteps: i };
           if (step.activate && !(await adapters.activateTarget(step.target))) {
             throw new Error(`target not tappable: ${step.target}`);
           }
-          await adapters.delay(500);
+          await adapters.delay(150);
+          break;
+        }
+        case 'scroll': {
+          const scrolled = adapters.scrollBy ? await adapters.scrollBy(step.dy) : false;
+          if (!scrolled) throw new Error('scroll unsupported');
           break;
         }
         case 'wait':
           await adapters.delay(step.ms);
           break;
         case 'narrate':
-          await adapters.delay(500);
+          await adapters.delay(120);
           break;
         case 'pauseForUser': {
           // End of plan: highlight the real button if it can be measured,

@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect, useState, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ComponentRef } from 'react';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -19,6 +19,7 @@ import {
   type PermissionPromptRequest,
 } from '@/src/permissions/permission-prompt';
 import { selectionFeedback } from '@/utils/haptics';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 
 type Pending = PermissionPromptRequest & { resolve: (value: boolean) => void };
 
@@ -64,6 +65,13 @@ export function PermissionPromptHost() {
   }));
   const backdropStyle = useAnimatedStyle(() => ({ opacity: backdrop.value * 0.42 }));
 
+  const allowRef = useRef<ComponentRef<typeof View>>(null);
+  const declineRef = useRef<ComponentRef<typeof View>>(null);
+  // SENSITIVE: permission allow/decline is a human security decision —
+  // measure only, never tapped by the agent.
+  useAgentTarget(req ? 'permission.allow' : '', { measure: () => measureNode(allowRef.current), meta: { label: `${req?.allowLabel ?? 'Allow'} button`, kind: 'sensitive' } });
+  useAgentTarget(req ? 'permission.decline' : '', { measure: () => measureNode(declineRef.current), meta: { label: `${req?.declineLabel ?? 'Not now'} button`, kind: 'sensitive' } });
+
   if (!req) return null;
   return (
     <Modal visible transparent statusBarTranslucent animationType="none" onRequestClose={() => settle(false)}>
@@ -80,8 +88,8 @@ export function PermissionPromptHost() {
           </View>
           <AppText style={styles.title}>{req.title}</AppText>
           <AppText style={styles.body}>{req.message}</AppText>
-          <Button label={req.allowLabel} fullWidth onPress={() => settle(true)} />
-          <Button label={req.declineLabel} variant="ghost" fullWidth onPress={() => settle(false)} />
+          <View ref={allowRef}><Button label={req.allowLabel} fullWidth onPress={() => settle(true)} /></View>
+          <View ref={declineRef}><Button label={req.declineLabel} variant="ghost" fullWidth onPress={() => settle(false)} /></View>
         </Animated.View>
       </View>
     </Modal>

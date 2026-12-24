@@ -80,9 +80,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
       // Modals, which captureRef(root) would miss); fall back to the root
       // view if the platform refuses a full-screen capture.
       try {
-        return await captureScreen({ format: 'jpg', quality: 0.6, width: 540, result: 'base64' });
+        return await captureScreen({ format: 'jpg', quality: 0.55, width: 480, result: 'base64' });
       } catch {
-        return captureRef(shotNodeRef.current as never, { format: 'jpg', quality: 0.6, width: 540, result: 'base64' });
+        return captureRef(shotNodeRef.current as never, { format: 'jpg', quality: 0.55, width: 480, result: 'base64' });
       }
     });
     return () => setScreenCapture(null);

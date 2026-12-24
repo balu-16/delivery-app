@@ -77,6 +77,14 @@ export class RatingDto {
   @MaxLength(1000)
   comment?: string;
 }
+export class ProductRatingDto {
+  @ApiProperty({ type: Number, minimum: 1, maximum: 5 }) @IsInt() @Min(1) @Max(5) stars!: number;
+  @ApiPropertyOptional({ maxLength: 1000 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  comment?: string;
+}
 export class EditRatingDto {
   @ApiProperty({ type: Number, minimum: 1, maximum: 5 }) @IsInt() @Min(1) @Max(5) stars!: number;
   @ApiPropertyOptional({ maxLength: 1000 })

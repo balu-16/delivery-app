@@ -117,7 +117,10 @@ describe('validateDecision', () => {
   });
 
   test('null decisions degrade to done-safe; unknown actions ask for clarification', () => {
-    expect(validateDecision(null, elements).action).toBe('done');
+    const nullDecision = validateDecision(null, elements);
+    expect(nullDecision.action).toBe('done');
+    // Phase 4b: unparseable output carries its own plain copy.
+    expect(nullDecision.say).toBe('I could not work out the next step for that.');
     expect(validateDecision({ action: 'explode' }, elements).action).toBe('ask');
     expect(validateDecision({}, elements).action).toBe('ask');
   });
@@ -150,6 +153,93 @@ describe('validateDecision', () => {
     );
     expect(decision).toEqual({ action: 'ask', say: 'Which size — 500 g or 1 kg?' });
   });
+
+  test('tap/type/submit on an element stamped with another route rejects to ask', () => {
+    const stamped: ScreenElementInput[] = [
+      { ...elements[0]!, route: '/home' },
+      { ...elements[1]!, route: '/cart' },
+      { ...elements[2]!, route: '/cart' },
+    ];
+    const reasons: string[] = [];
+    const onReject = (reason: string) => reasons.push(reason);
+    // tap: stamp /home vs request /products
+    expect(
+      validateDecision({ action: 'tap', targetId: 'tab.products' }, stamped, onReject, '/products')
+        .action,
+    ).toBe('ask');
+    // type: stamp /cart vs request /products
+    expect(
+      validateDecision(
+        { action: 'type', targetId: 'catalog.search', text: 'milk' },
+        stamped,
+        onReject,
+        '/products',
+      ).action,
+    ).toBe('ask');
+    // submit: same stamped search element, no submit capability needed
+    // for the route check to fire first
+    expect(
+      validateDecision(
+        { action: 'submit', targetId: 'catalog.search' },
+        stamped,
+        onReject,
+        '/products',
+      ).action,
+    ).toBe('ask');
+    // sensitive element stamped elsewhere: route reject wins over the
+    // sensitive ask (no targetId invitation in the decision)
+    const sensitive = validateDecision(
+      { action: 'tap', targetId: 'address.save' },
+      stamped,
+      onReject,
+      '/products',
+    );
+    expect(sensitive).toEqual({ action: 'ask', say: 'Which one would you like me to use?' });
+    expect(reasons).toEqual([
+      'element-route-mismatch',
+      'element-route-mismatch',
+      'element-route-mismatch',
+      'element-route-mismatch',
+    ]);
+  });
+
+  test('matching stamp passes; absent stamp and absent request route stay backward compatible', () => {
+    const stamped: ScreenElementInput[] = [{ ...elements[0]!, route: '/products' }];
+    expect(
+      validateDecision({ action: 'tap', targetId: 'tab.products' }, stamped, undefined, '/products')
+        .action,
+    ).toBe('tap');
+    // No request route supplied (older callers): stamp is not compared.
+    expect(validateDecision({ action: 'tap', targetId: 'tab.products' }, stamped).action).toBe(
+      'tap',
+    );
+    // Element without a stamp (older clients): no route check.
+    expect(
+      validateDecision(
+        { action: 'tap', targetId: 'tab.products' },
+        elements,
+        undefined,
+        '/products',
+      ).action,
+    ).toBe('tap');
+  });
+
+  test('empty snapshot route (unknown at startup) is accepted and skips stamp comparison', async () => {
+    const stamped: ScreenElementInput[] = [{ ...elements[0]!, route: '/products' }];
+    // '' = unknown route: validateDecision must not compare stamps.
+    expect(
+      validateDecision({ action: 'tap', targetId: 'tab.products' }, stamped, undefined, '').action,
+    ).toBe('tap');
+    // Snapshot-level: route '' passes input validation end-to-end via decide().
+    const decision = await serviceWith([
+      '{"action":"tap","targetId":"tab.products","say":"Opening Products"}',
+    ]).decide({
+      task: 'open products',
+      snapshot: { route: '', elements: stamped },
+      history: [],
+    });
+    expect(decision.action).toBe('tap');
+  });
 });
 
 describe('ScreenStepService.decide', () => {
@@ -160,12 +250,13 @@ describe('ScreenStepService.decide', () => {
     expect(decision).toEqual({ action: 'tap', targetId: 'tab.products', say: 'Opening Products' });
   });
 
-  test('unparseable model output degrades to done-safe', async () => {
+  test('unparseable model output degrades to done with the could-not-work-out copy', async () => {
     const decision = await serviceWith(['I think you should tap products maybe']).decide(input);
     expect(decision.action).toBe('done');
+    expect(decision.say).toBe('I could not work out the next step for that.');
   });
 
-  test('model failure (primary, no fallback reply) degrades to done-safe', async () => {
+  test('exhausted ladder (all attempts fail) degrades to done with the too-long copy', async () => {
     const failing = {
       invoke: async () => {
         throw new Error('upstream down');
@@ -173,6 +264,42 @@ describe('ScreenStepService.decide', () => {
     };
     const decision = await new ScreenStepService(stubConfig, { model: failing }).decide(input);
     expect(decision.action).toBe('done');
+    expect(decision.say).toBe('That took too long. Please try again.');
+  });
+
+  test('model-build failure degrades to done with the could-not-reach copy', async () => {
+    // No model override + unconfigured stub config: createAssistantModel
+    // throws AGENT_NOT_CONFIGURED at build time (phase 4c).
+    const decision = await new ScreenStepService(stubConfig).decide(input);
+    expect(decision.action).toBe('done');
+    expect(decision.say).toBe('I could not reach the assistant just now. Please try again.');
+  });
+
+  test('only the last 6 history entries reach the model (full history still accepted)', async () => {
+    const seenPayloads: string[] = [];
+    const capturing = {
+      invoke: async (messages: { content: unknown }[]) => {
+        seenPayloads.push(messages[1]!.content as string);
+        return { content: '{"action":"done","say":"Done."}' };
+      },
+    };
+    const svc = new ScreenStepService(stubConfig, { model: capturing });
+    const history = Array.from({ length: 10 }, (_, i) => ({
+      action: 'tap',
+      result: `step-${i}`,
+    }));
+    const decision = await svc.decide({ ...input, history });
+    expect(decision.action).toBe('done');
+    const payload = JSON.parse(seenPayloads[0]!) as { history: { result?: string }[] };
+    expect(payload.history).toHaveLength(6);
+    expect(payload.history.map((entry) => entry.result)).toEqual([
+      'step-4',
+      'step-5',
+      'step-6',
+      'step-7',
+      'step-8',
+      'step-9',
+    ]);
   });
 
   test('image attempt failure retries primary snapshot-only (no image to fallback)', async () => {
@@ -259,15 +386,44 @@ describe('ScreenStepService.decide', () => {
     expect(decision.targetId).toBe('tab.products');
   });
 
-  test('duplicate element ids, empty route, negative rect, non-array history are rejected', async () => {
+  test('decide() rejects a model tap on an element stamped with another route', async () => {
+    const svc = serviceWith(['{"action":"tap","targetId":"tab.products"}']);
+    const decision = await svc.decide({
+      task: 'add milk',
+      snapshot: { route: '/home', elements: [{ ...elements[0]!, route: '/cart' }] },
+    });
+    expect(decision.action).toBe('ask');
+  });
+
+  test('decide() rejects a non-string/oversize element route before any model call', async () => {
+    const svc = serviceWith(['{"action":"done"}']);
+    await expect(
+      svc.decide({
+        task: 'add milk',
+        snapshot: { route: '/home', elements: [{ ...elements[0]!, route: 42 as never }] },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      svc.decide({
+        task: 'add milk',
+        snapshot: {
+          route: '/home',
+          elements: [{ ...elements[0]!, route: `/${'x'.repeat(200)}` }],
+        },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  test('duplicate element ids, negative rect, non-array history are rejected; empty route is accepted', async () => {
     const svc = serviceWith(['{"action":"done"}']);
     const first = elements[0]!;
     await expect(
       svc.decide({ task: 'x', snapshot: { route: '/home', elements: [first, first] } }),
     ).rejects.toBeInstanceOf(BadRequestException);
+    // '' = unknown route at snapshot time (startup edge): accepted, not rejected.
     await expect(
       svc.decide({ task: 'x', snapshot: { route: '', elements: [] } }),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    ).resolves.toMatchObject({ action: 'done' });
     await expect(
       svc.decide({
         task: 'x',

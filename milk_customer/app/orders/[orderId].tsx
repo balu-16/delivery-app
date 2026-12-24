@@ -41,6 +41,11 @@ export default function OrderDetailPage() {
   const cancelBtnRef = useRef<ComponentRef<typeof View>>(null);
   const cancelConfirmRef = useRef<ComponentRef<typeof View>>(null);
   const reorderBtnRef = useRef<ComponentRef<typeof View>>(null);
+  const keepBtnRef = useRef<ComponentRef<typeof View>>(null);
+  const supportHelpRef = useRef<ComponentRef<typeof View>>(null);
+  const contactSupportRef = useRef<ComponentRef<typeof View>>(null);
+  const retryRef = useRef<ComponentRef<typeof View>>(null);
+  const backListRef = useRef<ComponentRef<typeof View>>(null);
   const justPlaced = useCustomer(s => s.lastOrder);
 
   const [order, setOrder] = useState<CustomerOrder | null>(cached ?? null);
@@ -191,12 +196,17 @@ export default function OrderDetailPage() {
   useAgentTarget('orders.cancel', { measure: () => measureNode(cancelBtnRef.current), meta: { label: 'Cancel order button', kind: 'sensitive' } });
   useAgentTarget('orders.cancel-confirm', { measure: () => measureNode(cancelConfirmRef.current), meta: { label: 'Yes cancel order button', kind: 'sensitive' } });
   useAgentTarget('orders.reorder', { measure: () => measureNode(reorderBtnRef.current), activate: () => { if (busy && orderBusyId !== order?.orderId) return; void handleReorder(); }, meta: { label: 'Add items to cart again (reorder) button', kind: 'button' } });
+  useAgentTarget('orders.keep-order', { measure: () => measureNode(keepBtnRef.current), activate: () => setConfirmCancel(false), meta: { label: 'Keep order button', kind: 'button' } });
+  useAgentTarget('orders.support-help', { measure: () => measureNode(supportHelpRef.current), activate: () => { if (order?.orderId) router.push({ pathname: '/support', params: { orderId: order.orderId } } as never); }, meta: { label: 'Need help with this order button', kind: 'button' } });
+  useAgentTarget('orders.contact-support', { measure: () => measureNode(contactSupportRef.current), activate: () => { if (order?.orderId) router.push({ pathname: '/support', params: { orderId: order.orderId } } as never); }, meta: { label: 'Contact support button', kind: 'button' } });
+  useAgentTarget('orders.retry', { measure: () => measureNode(retryRef.current), activate: () => { void fetchOrder(); }, meta: { label: 'Try again button', kind: 'button' } });
+  useAgentTarget('orders.back-to-my-dairy', { measure: () => measureNode(backListRef.current), activate: () => router.replace('/my-dairy'), meta: { label: 'Back to My Dairy button', kind: 'button' } });
 
   if (!valid || !orderId) {
     return (
       <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Order" onBack={() => router.canGoBack() ? router.back() : router.replace('/my-dairy')} />
-        <Card><AppText style={shared.body}>This order could not be opened.</AppText><Button label="Back to My Dairy" variant="soft" size="sm" onPress={() => router.replace('/my-dairy')} /></Card>
+        <Card><AppText style={shared.body}>This order could not be opened.</AppText><View ref={backListRef}><Button label="Back to My Dairy" variant="soft" size="sm" onPress={() => router.replace('/my-dairy')} /></View></Card>
       </ScrollView></Screen>
     );
   }
@@ -215,7 +225,7 @@ export default function OrderDetailPage() {
     return (
       <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Order" onBack={() => router.canGoBack() ? router.back() : router.replace('/my-dairy')} />
-        <Card><AppText style={shared.body}>Couldn’t load this order.</AppText><Button label="Try again" variant="soft" size="sm" onPress={() => void fetchOrder()} /></Card>
+        <Card><AppText style={shared.body}>Couldn’t load this order.</AppText><View ref={retryRef}><Button label="Try again" variant="soft" size="sm" onPress={() => void fetchOrder()} /></View></Card>
       </ScrollView></Screen>
     );
   }
@@ -294,7 +304,7 @@ export default function OrderDetailPage() {
                   <><AppText style={shared.body}>Cancel this order?</AppText>
                     <View style={shared.row}>
                       <View ref={cancelConfirmRef}><Button label="Yes, cancel" size="sm" loading={busy && orderBusyId === order.orderId} disabled={busy && orderBusyId !== order.orderId} onPress={() => void handleCancel()} /></View>
-                      <Button label="Keep order" variant="ghost" size="sm" onPress={() => setConfirmCancel(false)} />
+                      <View ref={keepBtnRef}><Button label="Keep order" variant="ghost" size="sm" onPress={() => setConfirmCancel(false)} /></View>
                     </View></>
                 ) : (
                   <View ref={cancelBtnRef}><Button label="Cancel order" variant="outline" size="sm" onPress={() => setConfirmCancel(true)} /></View>
@@ -324,7 +334,7 @@ export default function OrderDetailPage() {
                   : order.status === 'RETURNED_TO_STORE' ? 'This order has been returned to the store. Any eligible refund will follow the usual timeline.'
                   : 'This order is no longer active.'}
               </AppText>
-              <Button label="Need help with this order" variant="soft" size="sm" onPress={() => router.push({ pathname: '/support', params: { orderId: order.orderId } } as never)} />
+              <View ref={supportHelpRef}><Button label="Need help with this order" variant="soft" size="sm" onPress={() => router.push({ pathname: '/support', params: { orderId: order.orderId } } as never)} /></View>
             </>
           )}
         </Card>
@@ -333,7 +343,7 @@ export default function OrderDetailPage() {
         <Card>
           <AppText style={shared.label}>Need help?</AppText>
           <AppText style={shared.muted}>Our team can help with this order.</AppText>
-          <Button label="Contact support" variant="soft" size="sm" onPress={() => router.push({ pathname: '/support', params: { orderId: order.orderId } } as never)} />
+          <View ref={contactSupportRef}><Button label="Contact support" variant="soft" size="sm" onPress={() => router.push({ pathname: '/support', params: { orderId: order.orderId } } as never)} /></View>
         </Card>
 
         {justPlaced && justPlaced.orderId === orderId && (

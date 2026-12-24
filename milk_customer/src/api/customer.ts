@@ -44,6 +44,12 @@ export interface AppContentItem {
   destination: string | null; version: number | null;
 }
 
+// Regenerated from server OpenAPI (api:generate) — rating shapes come from
+// the generated schemas, not hand-edited types.
+export type RatingAggregateView = components['schemas']['RatingAggregateView'];
+export type ProductReviewItem = components['schemas']['ProductReviewView'];
+export type ProductReviewsPage = components['schemas']['ProductReviewsPageView'];
+
 let previewInFlight: {token:string; request:Promise<CatalogPreview>} | null = null;
 function catalogPreview(token:string):Promise<CatalogPreview> {
   if (previewInFlight?.token === token) return previewInFlight.request;
@@ -87,6 +93,14 @@ export const customerApi = {
   placementStatus: (token:string,key:string) => customerRequest<PlacementStatus>('/v1/customer/checkout/placement-status',{token,idempotencyKey:key}),
   wallet: (token: string) => customerRequest<WalletBalances>('/v1/customer/wallet', { token }),
   appContent: (token: string, locale?: string) => customerRequest<AppContentItem[]>(`/v1/customer/app-content${locale ? `?${new URLSearchParams({ locale })}` : ''}`, { token }),
+  ratingAggregate: (token: string, variantIds: string[]) => {
+    const qs = new URLSearchParams();
+    for (const id of variantIds.slice(0, 20)) qs.append('variantIds', id);
+    const suffix = qs.toString() ? `?${qs}` : '';
+    return customerRequest<{ aggregate: RatingAggregateView | null }>(`/v1/customer/ratings/PRODUCT/${encodeURIComponent(variantIds[0] ?? '')}/aggregate${suffix}`, { token });
+  },
+  productReviews: (token: string, variantId: string, cursor?: string, limit = 20) => customerRequest<ProductReviewsPage>(`/v1/customer/ratings/PRODUCT/${encodeURIComponent(variantId)}?${new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) })}`, { token }),
+  submitProductRating: (token: string, variantId: string, stars: number, comment?: string) => customerRequest<{ id: string }>(`/v1/customer/ratings/PRODUCT/${encodeURIComponent(variantId)}`, { method: 'POST', token, body: { stars, ...(comment?.trim() ? { comment: comment.trim() } : {}) } }),
 };
 
 export interface CustomerOrder {

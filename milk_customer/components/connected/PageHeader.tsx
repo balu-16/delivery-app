@@ -12,7 +12,7 @@ import { colors, fonts } from '@/constants/theme';
 export function PageHeader({ title, sub, onBack, fallbackHref }: { title: string; sub?: string; onBack?: () => void; fallbackHref?: Href }) {
   return (
     <View style={styles.header}>
-      <BackButton onPress={onBack} fallbackHref={fallbackHref} />
+      <BackButton onPress={onBack} fallbackHref={fallbackHref} agentId="header.back" />
       <View style={{ flex: 1 }}>
         <AppText style={styles.title}>{title}</AppText>
         {sub ? <AppText style={styles.sub}>{sub}</AppText> : null}

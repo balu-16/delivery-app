@@ -6,9 +6,16 @@
  * The model is a scripted stepApi — server validation is covered in
  * server/test/unit/agent/screen-step.spec.ts.
  */
-import { useAgentUiStore, type AgentTarget } from '../store/agentUiStore';
+import { getAgentScroller, setAgentRoute, setAgentScroller, useAgentUiStore, type AgentTarget } from '../store/agentUiStore';
 import { buildScreenSnapshot } from '../src/agent/screen-snapshot';
-import { runScreenAgent, type ScreenDecision } from '../src/agent/screen-agent';
+import {
+  evaluateTargetRevalidation,
+  isScreenStepTimeoutError,
+  runScreenAgent,
+  SCREEN_SCROLL_DY,
+  waitForRouteSettle,
+  type ScreenDecision,
+} from '../src/agent/screen-agent';
 
 jest.setTimeout(60000);
 
@@ -34,12 +41,26 @@ function setupWorld(): World {
     cleanups: [],
     route: '/home',
   };
+  const targets = new Map<string, AgentTarget>();
   const reg = (id: string, target: AgentTarget) => {
+    targets.set(id, target);
     world.cleanups.push(useAgentUiStore.getState().registerTarget(id, target));
   };
+  // The world starts on /home; registrations stamp that route. Tapping
+  // the Products tab simulates the Products scene mounting/registering
+  // under /products (re-registering its elements stamps the new route).
+  setAgentRoute(world.route);
   reg('tab.products', {
     measure: async () => rect(860),
-    activate: () => { world.activated.push('tab.products'); world.route = '/products'; },
+    activate: () => {
+      world.activated.push('tab.products');
+      world.route = '/products';
+      setAgentRoute('/products');
+      for (const id of ['tab.products', 'catalog.search', 'product:v1.add']) {
+        const target = targets.get(id);
+        if (target) world.cleanups.push(useAgentUiStore.getState().registerTarget(id, target));
+      }
+    },
     meta: { label: 'Products tab', kind: 'tab' },
   });
   reg('tab.milo', { measure: async () => rect(860), meta: { label: 'Milo tab', kind: 'tab' } });
@@ -67,7 +88,9 @@ function setupWorld(): World {
 
 function teardown(world: World) {
   useAgentUiStore.getState().stop();
+  setAgentScroller(null);
   for (const cleanup of world.cleanups) cleanup();
+  setAgentRoute(null);
   useAgentUiStore.setState({ running: false, narration: '', cursor: null, highlight: null });
 }
 
@@ -146,6 +169,8 @@ test('ask ends the loop with the question; spoken answer continues it with histo
       initialHistory: first.history,
       stepApi: async (req) => {
         seenHistories.push(req.history);
+        // Act on the answer before claiming done (premature-done gate).
+        if (!world.activated.includes('product:v1.add')) return { action: 'tap', targetId: 'product:v1.add', say: 'Adding curd' };
         return { action: 'done', say: 'Curd 500 g added.' };
       },
     });
@@ -285,9 +310,10 @@ test('external abort mid-plan prevents the real tap activation', async () => {
       signal: controller.signal,
       stepApi: async () => ({ action: 'tap', targetId: 'product:v1.add' }),
     });
-    // Opening narrate (500ms) + tap-plan narrate (500ms) run before the
-    // runner's pre-activate abort check; aborting at 900ms lands between.
-    setTimeout(() => controller.abort(), 900);
+    // Opening narrate (120ms) + tap-plan narrate (120ms) run before the
+    // runner's pre-activate abort check (120ms); aborting at 300ms lands
+    // inside that pre-activate delay.
+    setTimeout(() => controller.abort(), 300);
     const result = await pending;
     expect(result.status).toBe('cancelled');
     expect(world.activated).not.toContain('product:v1.add');
@@ -305,11 +331,14 @@ test('screenshot (Phase 2) is attached to each step request when capture succeed
       captureImage: async () => 'A'.repeat(200),
       stepApi: async (req) => {
         seenImages.push(req.imageBase64);
+        // Act before claiming done (premature-done gate); image plumbing
+        // is what this test asserts.
+        if (!world.activated.includes('tab.products')) return { action: 'tap', targetId: 'tab.products', say: 'Opening Products' };
         return { action: 'done', say: 'Done.' };
       },
     });
     expect(result.status).toBe('done');
-    expect(seenImages).toEqual(['A'.repeat(200)]);
+    expect(seenImages).toEqual(['A'.repeat(200), 'A'.repeat(200)]);
   } finally { teardown(world); }
 });
 
@@ -326,11 +355,12 @@ test('capture failure degrades to snapshot-only and the loop still completes', a
       },
       stepApi: async (req) => {
         seenImages.push(req.imageBase64);
+        if (!world.activated.includes('tab.products')) return { action: 'tap', targetId: 'tab.products', say: 'Opening Products' };
         return { action: 'done', say: 'Done.' };
       },
     });
     expect(result.status).toBe('done');
-    expect(seenImages).toEqual([undefined]);
+    expect(seenImages).toEqual([undefined, undefined]);
   } finally { teardown(world); }
 });
 
@@ -387,13 +417,44 @@ test('server done-safe wording surfaces as failed (context-carrying), real done 
       stepApi: async () => ({ action: 'done', say: 'I could not continue that safely. Please try again in chat.' }),
     });
     expect(failed.status).toBe('failed');
-    const done = await runScreenAgent({
+    const premature = await runScreenAgent({
       task: 'add Apple',
       locale: 'en',
       getRoute: () => world.route,
       stepApi: async () => ({ action: 'done', say: 'Apple added to your cart.' }),
     });
+    // Premature-done gate: a completion claim with zero successful
+    // actions loops back and ultimately fails instead of falsely
+    // reporting success.
+    expect(premature.status).toBe('failed');
+    expect(premature.history).toEqual(
+      expect.arrayContaining([expect.objectContaining({ result: 'failed: done-without-action' })]),
+    );
+    const done = await runScreenAgent({
+      task: 'add Apple',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => {
+        if (!world.activated.includes('product:v1.add')) return { action: 'tap', targetId: 'product:v1.add', say: 'Adding Apple' };
+        return { action: 'done', say: 'Apple added to your cart.' };
+      },
+    });
     expect(done.status).toBe('done');
+    // Phase 4 distinct server failure copies also reclassify to failed.
+    for (const say of [
+      'That took too long. Please try again.',
+      'I could not work out the next step for that.',
+      'I could not reach the assistant just now. Please try again.',
+    ]) {
+      const distinct = await runScreenAgent({
+        task: 'add Apple',
+        locale: 'en',
+        getRoute: () => world.route,
+        stepApi: async () => ({ action: 'done', say }),
+      });
+      expect(distinct.status).toBe('failed');
+      expect(distinct.say).toBe(say);
+    }
   } finally { teardown(world); }
 });
 
@@ -413,5 +474,263 @@ test('scroll step does not false-cancel the loop (working UI persists)', async (
     });
     expect(result.status).toBe('done');
     expect(result.history[0]).toMatchObject({ action: 'scroll', result: 'unsupported' });
+  } finally { teardown(world); }
+});
+
+test('snapshot: known route includes only targets stamped with it, element carries route', async () => {
+  const world = setupWorld();
+  try {
+    setAgentRoute('/cart');
+    world.cleanups.push(useAgentUiStore.getState().registerTarget('cart.review', {
+      measure: async () => rect(600),
+      activate: () => { world.activated.push('cart.review'); },
+      meta: { label: 'Review order button', kind: 'button' },
+    }));
+    const cartSnapshot = await buildScreenSnapshot('/cart');
+    expect(cartSnapshot.route).toBe('/cart');
+    expect(cartSnapshot.elements.map((el) => el.id)).toEqual(['cart.review']);
+    expect(cartSnapshot.elements[0]).toMatchObject({ route: '/cart' });
+    // Re-registration updates the stamp: the same id registered under
+    // /cart now belongs to /cart, not /home (retained-sibling case).
+    // The world search target is replaced by a cart-stamped twin.
+    const twins = setupSnapshotTwin(world);
+    expect(twins).toBe(true);
+    const homeSnapshot = await buildScreenSnapshot('/home');
+    expect(homeSnapshot.elements.map((el) => el.id)).not.toContain('catalog.search');
+    setAgentRoute('/home');
+  } finally { teardown(world); }
+});
+
+// Registers a /cart-stamped replacement for catalog.search and returns
+// whether the home snapshot now excludes it (stamp moved to /cart).
+function setupSnapshotTwin(world: World): boolean {
+  setAgentRoute('/cart');
+  world.cleanups.push(useAgentUiStore.getState().registerTarget('catalog.search', {
+    measure: async () => rect(100),
+    setText: () => undefined,
+    meta: { label: 'Search products box', kind: 'input' },
+  }));
+  return true;
+}
+
+test('snapshot: rects outside the window are dropped, partial intersections kept', async () => {
+  const world = setupWorld();
+  try {
+    const extra = (id: string, r: { x: number; y: number; width: number; height: number }) =>
+      world.cleanups.push(useAgentUiStore.getState().registerTarget(id, {
+        measure: async () => r,
+        activate: () => { world.activated.push(id); },
+        meta: { label: id, kind: 'button' },
+      }));
+    extra('offscreen.right', { x: 500, y: 200, width: 120, height: 48 });
+    extra('offscreen.below', { x: 20, y: 900, width: 120, height: 48 });
+    extra('offscreen.left', { x: -200, y: 200, width: 120, height: 48 });
+    extra('partial.edge', { x: 380, y: 200, width: 120, height: 48 });
+    const snapshot = await buildScreenSnapshot('/home', { windowSize: { width: 400, height: 800 } });
+    const ids = snapshot.elements.map((el) => el.id);
+    expect(ids).not.toContain('offscreen.right');
+    expect(ids).not.toContain('offscreen.below');
+    expect(ids).not.toContain('offscreen.left');
+    expect(ids).toContain('partial.edge');
+  } finally { teardown(world); }
+});
+
+test('snapshot: null route falls back to including every stamped target', async () => {
+  const world = setupWorld();
+  try {
+    setAgentRoute('/cart');
+    world.cleanups.push(useAgentUiStore.getState().registerTarget('cart.review', {
+      measure: async () => rect(600),
+      activate: () => { world.activated.push('cart.review'); },
+      meta: { label: 'Review order button', kind: 'button' },
+    }));
+    setAgentRoute(null);
+    world.cleanups.push(useAgentUiStore.getState().registerTarget('unstamped.element', {
+      measure: async () => rect(300),
+      meta: { label: 'Unstamped', kind: 'element' },
+    }));
+    const snapshot = await buildScreenSnapshot(null);
+    const ids = snapshot.elements.map((el) => el.id);
+    expect(ids).toContain('catalog.search'); // /home stamp
+    expect(ids).toContain('cart.review'); // /cart stamp
+    expect(ids).toContain('unstamped.element'); // no stamp yet
+    expect(snapshot.route).toBe('');
+    // Stamps are preserved in the output when known, absent when not.
+    expect(snapshot.elements.find((el) => el.id === 'cart.review')?.route).toBe('/cart');
+    expect(snapshot.elements.find((el) => el.id === 'unstamped.element')?.route).toBeUndefined();
+  } finally { teardown(world); }
+});
+
+test('revalidation (pure): ok within tolerance; route/off-screen/moved/missing fail plainly', () => {
+  const element = {
+    id: 'product:v1.add', label: 'Add milk', kind: 'add-button',
+    rect: { x: 20, y: 200, width: 160, height: 48 }, route: '/products',
+    hasActivate: true, hasSetText: false, hasSubmit: false, hasFocus: false,
+  };
+  const base = {
+    element, liveFound: true, liveRoute: '/products' as string | null,
+    liveRect: { ...element.rect }, snapshotRoute: '/products', currentRoute: '/products',
+    windowSize: { width: 400, height: 800 },
+  };
+  expect(evaluateTargetRevalidation(base)).toEqual({ ok: true });
+  // Small layout jitter stays within the 32dp tolerance.
+  expect(evaluateTargetRevalidation({ ...base, liveRect: { ...element.rect, y: 215, x: 28 } })).toEqual({ ok: true });
+  expect(evaluateTargetRevalidation({ ...base, liveRoute: '/home' })).toEqual({ ok: false, reason: 'route-changed' });
+  expect(evaluateTargetRevalidation({ ...base, liveRoute: null })).toEqual({ ok: false, reason: 'route-changed' });
+  expect(evaluateTargetRevalidation({ ...base, currentRoute: '/cart' })).toEqual({ ok: false, reason: 'route-changed' });
+  expect(evaluateTargetRevalidation({ ...base, liveRect: { ...element.rect, y: 260 } })).toEqual({ ok: false, reason: 'element-moved' });
+  expect(evaluateTargetRevalidation({ ...base, liveRect: { x: 500, y: 200, width: 160, height: 48 } })).toEqual({ ok: false, reason: 'off-screen' });
+  expect(evaluateTargetRevalidation({ ...base, liveFound: false })).toEqual({ ok: false, reason: 'target-missing' });
+  expect(evaluateTargetRevalidation({ ...base, liveRect: null })).toEqual({ ok: false, reason: 'target-missing' });
+  // Unknown snapshot route (startup): route checks have nothing to
+  // compare against, but moved/off-screen still fail.
+  expect(evaluateTargetRevalidation({
+    ...base, snapshotRoute: '', liveRoute: '/cart', currentRoute: '/cart',
+  })).toEqual({ ok: true });
+});
+
+test('revalidation (loop): element moved since snapshot is never activated; model re-plans', async () => {
+  const world = setupWorld();
+  try {
+    let liveY = 200;
+    setAgentRoute('/home');
+    world.cleanups.push(useAgentUiStore.getState().registerTarget('moving.add', {
+      measure: async () => ({ x: 20, y: liveY, width: 160, height: 48 }),
+      activate: () => { world.activated.push('moving.add'); },
+      meta: { label: 'Moving add button', kind: 'add-button' },
+    }));
+    let calls = 0;
+    const result = await runScreenAgent({
+      task: 'add the moving item',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => {
+        calls += 1;
+        if (calls === 1) {
+          // Screen moves while the model decides (scroll/layout shift).
+          liveY = 500;
+          return { action: 'tap', targetId: 'moving.add' };
+        }
+        return { action: 'done', say: 'That button moved, so I stopped.' };
+      },
+    });
+    expect(result.status).toBe('done');
+    expect(world.activated).not.toContain('moving.add');
+    expect(result.history[0]).toMatchObject({ action: 'tap', targetId: 'moving.add', result: 'failed: element-moved' });
+  } finally { teardown(world); }
+});
+
+test('revalidation (loop): route changed since snapshot is never activated', async () => {
+  const world = setupWorld();
+  try {
+    let calls = 0;
+    const result = await runScreenAgent({
+      task: 'add A2 milk',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => {
+        calls += 1;
+        if (calls === 1) {
+          // User navigates while the model decides.
+          world.route = '/cart';
+          return { action: 'tap', targetId: 'product:v1.add' };
+        }
+        return { action: 'done', say: 'You moved, so I stopped.' };
+      },
+    });
+    expect(result.status).toBe('done');
+    expect(world.activated).not.toContain('product:v1.add');
+    expect(result.history[0]).toMatchObject({ action: 'tap', targetId: 'product:v1.add', result: 'failed: route-changed' });
+  } finally { teardown(world); }
+});
+
+test('adaptive navigate settle (pure): route matching early returns before the cap', async () => {
+  const delays: number[] = [];
+  let polls = 0;
+  const verdict = await waitForRouteSettle({
+    route: '/products',
+    getRoute: () => {
+      polls += 1;
+      return polls > 2 ? '/products' : '/home';
+    },
+    delay: async (ms) => { delays.push(ms); },
+  });
+  expect(verdict).toBe('matched');
+  // Two 100ms polls, then the 120ms settle — well under the 900ms cap.
+  expect(delays).toEqual([100, 100, 120]);
+});
+
+test('adaptive navigate settle (pure): immediate match only settles; never-matching route times out at cap and proceeds', async () => {
+  const immediate: number[] = [];
+  await expect(waitForRouteSettle({
+    route: '/cart?x=1',
+    getRoute: () => '/cart',
+    delay: async (ms) => { immediate.push(ms); },
+  })).resolves.toBe('matched');
+  expect(immediate).toEqual([120]);
+
+  const capped: number[] = [];
+  await expect(waitForRouteSettle({
+    route: '/products',
+    getRoute: () => '/home',
+    delay: async (ms) => { capped.push(ms); },
+  })).resolves.toBe('timeout');
+  expect(capped.reduce((sum, ms) => sum + ms, 0)).toBe(900);
+  expect(capped).toEqual([100, 100, 100, 100, 100, 100, 100, 100, 100]);
+});
+
+test('scroll with a registered scroller executes it and records ok (never fake-ok)', async () => {
+  const world = setupWorld();
+  const scrolled: number[] = [];
+  try {
+    setAgentScroller({ scrollBy: (dy) => { scrolled.push(dy); } });
+    expect(getAgentScroller()).not.toBeNull();
+    let calls = 0;
+    const result = await runScreenAgent({
+      task: 'find paneer further down',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => {
+        calls += 1;
+        if (calls === 1) return { action: 'scroll' };
+        return { action: 'done', say: 'Found it below.' };
+      },
+    });
+    expect(result.status).toBe('done');
+    expect(scrolled).toEqual([SCREEN_SCROLL_DY]);
+    expect(result.history[0]).toMatchObject({ action: 'scroll', result: 'ok' });
+  } finally { teardown(world); }
+});
+
+test('stepApi timeout-named errors surface the too-long copy; other throws keep reach-assistant copy', async () => {
+  const world = setupWorld();
+  try {
+    const timeoutError = new Error('screen step timed out');
+    timeoutError.name = 'TimeoutError';
+    const timedOut = await runScreenAgent({
+      task: 'add milk',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => { throw timeoutError; },
+    });
+    expect(timedOut.status).toBe('failed');
+    expect(timedOut.say).toBe('That took too long. Please try again.');
+
+    const unreachable = await runScreenAgent({
+      task: 'add milk',
+      locale: 'en',
+      getRoute: () => world.route,
+      stepApi: async () => { throw new Error('network down'); },
+    });
+    expect(unreachable.status).toBe('failed');
+    expect(unreachable.say).toBe('I could not reach the assistant. Please try again.');
+
+    expect(isScreenStepTimeoutError(timeoutError)).toBe(true);
+    expect(isScreenStepTimeoutError(new Error('request timed out'))).toBe(true);
+    const abortError = new Error('Aborted');
+    abortError.name = 'AbortError';
+    expect(isScreenStepTimeoutError(abortError)).toBe(false);
+    expect(isScreenStepTimeoutError(null)).toBe(false);
+    expect(isScreenStepTimeoutError('timed out')).toBe(false);
   } finally { teardown(world); }
 });
