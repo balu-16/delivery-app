@@ -1,5 +1,6 @@
 import { Dimensions } from 'react-native';
-import { listRegisteredTargets, type AgentTarget } from '@/store/agentUiStore';
+import { listRegisteredLists, listRegisteredTargets, type AgentElementState, type AgentTarget } from '@/store/agentUiStore';
+import manifest from './screen-manifest.json';
 import type { UiRect } from '@/src/agent/ui-runner';
 
 /**
@@ -51,11 +52,27 @@ export interface ScreenSnapshotElement {
   hasSetText: boolean;
   hasSubmit: boolean;
   hasFocus: boolean;
+  /** Live state (disabled/selected/checked/expanded/busy) when the element
+   *  reports it. Only true flags are sent. */
+  state?: AgentElementState;
+  /** Current text of an input (masked for secure fields), max 200 chars. */
+  value?: string;
+}
+
+/** A list summarised in full — including items scrolled off screen — so
+ *  the model can find an item and `scrollTo` it before acting. */
+export interface ScreenSnapshotList {
+  listId: string;
+  total?: number;
+  visibleStart?: number;
+  visibleEnd?: number;
+  items: { key: string; label: string }[];
 }
 
 export interface ScreenSnapshot {
   route: string;
   elements: ScreenSnapshotElement[];
+  lists?: ScreenSnapshotList[];
 }
 
 export interface WindowSize {
@@ -87,6 +104,23 @@ export function rectIntersectsWindow(rect: UiRect, windowSize: WindowSize): bool
 }
 
 const MAX_ELEMENTS = 80;
+const MAX_LISTS = 8;
+const MAX_LIST_ITEMS = 30;
+const MAX_VALUE = 200;
+const STATE_KEYS: (keyof AgentElementState)[] = ['disabled', 'selected', 'checked', 'expanded', 'busy'];
+
+/** Sensitive-id rules shared with the server (screen-manifest.json): the
+ *  server enforces the same list, whatever kind the client reports. */
+const SENSITIVE_ID_RULES = manifest.sensitiveIdRules.map((source) => new RegExp(source));
+const SUBMIT_ALLOW = new Set<string>(manifest.submitAllow);
+export function isSensitiveId(id: string): boolean {
+  return SENSITIVE_ID_RULES.some((rule) => rule.test(id));
+}
+/** Only allow-listed inputs (product search) may be submitted by the agent:
+ *  submitting a message/review/address field is a final action. */
+export function isSubmitAllowed(id: string): boolean {
+  return SUBMIT_ALLOW.has(id);
+}
 /** The centre cow is the stop control and the chat button exits the
  *  agent context entirely — never offered as targets. */
 const EXCLUDED_IDS = new Set(['tab.milo', 'header.chat']);
@@ -95,7 +129,7 @@ function inferKind(id: string, target: AgentTarget): string {
   // Sensitive suffix always wins over meta — a mislabelled .save/.send
   // element must never become tappable.
   const lowerId = id.toLowerCase();
-  if (lowerId === 'address.save' || lowerId === 'support.send' || lowerId.endsWith('.save') || lowerId.endsWith('.send')) {
+  if (lowerId.endsWith('.save') || lowerId.endsWith('.send') || isSensitiveId(id)) {
     return 'sensitive';
   }
   if (target.meta?.kind) return target.meta.kind.trim().toLowerCase();
@@ -116,6 +150,50 @@ function inferLabel(id: string, target: AgentTarget): string {
   return label.slice(0, 160);
 }
 
+function inferState(target: AgentTarget): AgentElementState | undefined {
+  const raw = target.meta?.state;
+  if (!raw) return undefined;
+  const state: AgentElementState = {};
+  for (const key of STATE_KEYS) if (raw[key] === true) state[key] = true;
+  return Object.keys(state).length ? state : undefined;
+}
+
+function inferValue(target: AgentTarget): string | undefined {
+  const value = target.meta?.value;
+  if (typeof value !== 'string') return undefined;
+  if (target.meta?.secure) return value ? '•••' : '';
+  return value.slice(0, MAX_VALUE);
+}
+
+/** Items around the visible window (the cap must keep what is on screen). */
+function windowItems(items: { key: string; label: string }[], visibleStart?: number): { key: string; label: string }[] {
+  const clean = items
+    .filter((item) => item && typeof item.key === 'string' && item.key)
+    .map((item) => ({ key: item.key.slice(0, 128), label: (item.label || item.key).slice(0, 160) }));
+  if (clean.length <= MAX_LIST_ITEMS) return clean;
+  const start = Math.max(0, Math.min(clean.length - MAX_LIST_ITEMS, (visibleStart ?? 0) - 5));
+  return clean.slice(start, start + MAX_LIST_ITEMS);
+}
+
+export function buildListSummaries(knownRoute: string | null): ScreenSnapshotList[] {
+  return listRegisteredLists()
+    .filter((entry) => entry.listId && (!knownRoute || entry.route === knownRoute))
+    .slice(0, MAX_LISTS)
+    .map(({ listId, list }) => {
+      const nonNegative = (value: number | undefined) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined);
+      const total = nonNegative(list.total) ?? list.items.length;
+      const visibleStart = nonNegative(list.visibleStart);
+      const visibleEnd = nonNegative(list.visibleEnd);
+      return {
+        listId: listId.slice(0, 128),
+        total,
+        ...(visibleStart !== undefined ? { visibleStart } : {}),
+        ...(visibleEnd !== undefined ? { visibleEnd } : {}),
+        items: windowItems(list.items, visibleStart),
+      };
+    });
+}
+
 export async function buildScreenSnapshot(
   route: string | null | undefined,
   opts: { windowSize?: WindowSize } = {},
@@ -133,6 +211,7 @@ export async function buildScreenSnapshot(
       // render, by which time the stamp is known.
       (!knownRoute || entry.route === knownRoute),
   );
+  const overlayIds = new Set<string>();
   const measured = await Promise.all(
     entries.map(async ({ id, target, route: stamp }): Promise<ScreenSnapshotElement | null> => {
       let rect: UiRect | null = null;
@@ -143,6 +222,9 @@ export async function buildScreenSnapshot(
       }
       if (!rect) return null;
       if (!rectIntersectsWindow(rect, windowSize)) return null;
+      if (target.overlay) overlayIds.add(id);
+      const state = inferState(target);
+      const value = inferValue(target);
       return {
         id,
         label: inferLabel(id, target),
@@ -153,11 +235,16 @@ export async function buildScreenSnapshot(
         hasSetText: Boolean(target.setText),
         hasSubmit: Boolean(target.submit),
         hasFocus: Boolean(target.focus),
+        ...(state ? { state } : {}),
+        ...(value !== undefined ? { value } : {}),
       };
     }),
   );
+  // A sheet, dialog or prompt covers the screen: only its elements are
+  // reachable (for a human too), so only they are offered.
+  const covered = overlayIds.size > 0;
   const elements = measured
-    .filter((el): el is ScreenSnapshotElement => el !== null)
+    .filter((el): el is ScreenSnapshotElement => el !== null && (!covered || overlayIds.has(el.id)))
     // Interactive elements first (tabs, search, fields, buttons), then
     // visual order — the 80-element cap must never truncate away the
     // controls a task needs in favour of lower-priority cards.
@@ -167,5 +254,6 @@ export async function buildScreenSnapshot(
       return ai - bi || a.rect.y - b.rect.y || a.rect.x - b.rect.x;
     })
     .slice(0, MAX_ELEMENTS);
-  return { route: knownRoute ?? '', elements };
+  const summaries = covered ? [] : buildListSummaries(knownRoute);
+  return { route: knownRoute ?? '', elements, ...(summaries.length ? { lists: summaries } : {}) };
 }

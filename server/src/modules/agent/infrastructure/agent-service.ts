@@ -32,7 +32,7 @@ export class CustomerAgentService implements AgentOperations {
     return this.settings.view('en');
   }
   private async authorize(userId: string): Promise<void> {
-    if (!(await this.settings.view()).enabled)
+    if (!(await this.settings.enabled()))
       throw new ServiceUnavailableException({ code: 'AGENT_NOT_CONFIGURED' });
     if (!(await this.identity.hasConsent(userId, 'ai_assistant', AGENT_DISCLOSURE_VERSION)))
       throw new ForbiddenException({ code: 'CONSENT_REQUIRED' });
@@ -40,6 +40,10 @@ export class CustomerAgentService implements AgentOperations {
   async assertAllowed(userId: string, threadId?: string): Promise<void> {
     await this.authorize(userId);
     if (threadId) await this.threads.owned(userId, threadId);
+  }
+  /** Same 503 AGENT_NOT_CONFIGURED / 403 CONSENT_REQUIRED as the chat routes. */
+  async assertScreenAllowed(userId: string): Promise<void> {
+    await this.authorize(userId);
   }
   async current(userId: string, _locale: AgentLocale = 'en') {
     await this.authorize(userId);

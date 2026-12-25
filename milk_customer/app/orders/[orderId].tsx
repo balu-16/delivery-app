@@ -17,6 +17,8 @@ import { startOrderRealtime } from '@/src/orderRealtime';
 import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
 import { UUID_RE, isCancellable, isTrackable, statusLabel } from '@/src/utils/order-groups';
+import { useAgentScrollView } from '@/src/agent/use-agent-scroll';
+import { AgentInfo } from '@/components/ui/AgentInfo';
 
 const dateFormatter = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
 const formatDate = (v: string) => {
@@ -26,6 +28,7 @@ const formatDate = (v: string) => {
 
 export default function OrderDetailPage() {
   const insets = useSafeAreaInsets();
+  const agentScroll = useAgentScrollView();
   const params = useLocalSearchParams<{ orderId?: string }>();
   const rawId = typeof params.orderId === 'string' ? params.orderId : '';
   const valid = UUID_RE.test(rawId);
@@ -148,7 +151,12 @@ export default function OrderDetailPage() {
 
   // Live rider map pins: rider only (server owns custody-window revocation).
   // Stale snapshots (>2 min) stay visible but labelled — never hidden silently.
-  const riderStale = riderLocation ? Date.now() - new Date(riderLocation.at).getTime() > 120_000 : false;
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setClock(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  const riderStale = riderLocation ? clock - new Date(riderLocation.at).getTime() > 120_000 : false;
   const mapPins = useMemo(() => {
     const pins = riderLocation ? [{ id: 'rider', lat: riderLocation.lat, lng: riderLocation.lng, label: 'R', color: '#3d6d15' }] : [];
     if (destination) pins.push({ id: 'destination', lat: destination.lat, lng: destination.lng, label: 'H', color: '#b3540e' });
@@ -204,7 +212,7 @@ export default function OrderDetailPage() {
 
   if (!valid || !orderId) {
     return (
-      <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Order" onBack={() => router.canGoBack() ? router.back() : router.replace('/my-dairy')} />
         <Card><AppText style={shared.body}>This order could not be opened.</AppText><View ref={backListRef}><Button label="Back to My Dairy" variant="soft" size="sm" onPress={() => router.replace('/my-dairy')} /></View></Card>
       </ScrollView></Screen>
@@ -214,7 +222,7 @@ export default function OrderDetailPage() {
   // Cold-start: cached may be missing, but we still have orderId; fetch will fill.
   if (loading && !order) {
     return (
-      <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Order" onBack={() => router.canGoBack() ? router.back() : router.replace('/my-dairy')} />
         <CardListSkeleton label="Loading order" count={3} />
       </ScrollView></Screen>
@@ -223,7 +231,7 @@ export default function OrderDetailPage() {
 
   if (loadError && !order) {
     return (
-      <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Order" onBack={() => router.canGoBack() ? router.back() : router.replace('/my-dairy')} />
         <Card><AppText style={shared.body}>Couldn’t load this order.</AppText><View ref={retryRef}><Button label="Try again" variant="soft" size="sm" onPress={() => void fetchOrder()} /></View></Card>
       </ScrollView></Screen>
@@ -232,7 +240,7 @@ export default function OrderDetailPage() {
 
   if (!order) {
     return (
-      <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Order" onBack={() => router.canGoBack() ? router.back() : router.replace('/my-dairy')} />
         <CardListSkeleton label="Loading order" count={3} />
       </ScrollView></Screen>
@@ -246,7 +254,7 @@ export default function OrderDetailPage() {
 
   return (
     <Screen>
-      <ScrollView
+      <ScrollView {...agentScroll.props}
         contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]}
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}
@@ -270,17 +278,17 @@ export default function OrderDetailPage() {
             ) : trackingLoading ? (
               <View accessibilityLabel="Loading tracking" accessibilityState={{ busy: true }}><SkeletonBlock width="90%" height={18} /></View>
             ) : (
-              <AppText style={shared.body}>{tracking || 'Preparing delivery…'}</AppText>
+              <AgentInfo agentId="orders.tracking" label={`Delivery progress: ${tracking || 'Preparing delivery'}`}><AppText style={shared.body}>{tracking || 'Preparing delivery…'}</AppText></AgentInfo>
             )}
             {/* When geometry/assignment/GPS unavailable we show the last confirmed stage + short message. */}
-            {!riderLocation && !destination && !trackingLoading && <AppText style={shared.muted}>Live location will appear when the rider is assigned.</AppText>}
+            {!riderLocation && !destination && !trackingLoading && <AgentInfo agentId="orders.map-status" label="Delivery map: live location will appear when the rider is assigned."><AppText style={shared.muted}>Live location will appear when the rider is assigned.</AppText></AgentInfo>}
             {/* Rider marker is removed by the tracking API itself when assignment ends; we never render a stale marker client-side. */}
           </Card>
         )}
 
         {/* Items and amount */}
         <Card>
-          <AppText style={shared.label}>Items</AppText>
+          <AgentInfo agentId="orders.summary" label={`Items: ${order.items.map(item => `${item.name} × ${item.orderedQty} at ${formatPaise(item.unitPricePaise)} each`).join(', ')}; total ${formatPaise(order.totalPaise)}; payment ${statusLabel(order.paymentStatus)}`}><AppText style={shared.label}>Items</AppText></AgentInfo>
           {order.items.map(item => (
             <View key={item.id} style={styles.moneyRow}>
               <AppText style={[shared.body, { flex: 1 }]}>{item.name} × {item.orderedQty}</AppText>
@@ -296,7 +304,7 @@ export default function OrderDetailPage() {
           {isActive && (
             <>
               <AppText style={shared.label}>Delivery progress</AppText>
-              {tracking ? <AppText style={shared.body}>{tracking}</AppText> : <View accessibilityLabel="Loading delivery progress" accessibilityState={{ busy: true }}><SkeletonBlock width="75%" height={14} /></View>}
+              {tracking ? <AgentInfo agentId="orders.progress" label={`Delivery progress: ${tracking}`}><AppText style={shared.body}>{tracking}</AppText></AgentInfo> : <View accessibilityLabel="Loading delivery progress" accessibilityState={{ busy: true }}><SkeletonBlock width="75%" height={14} /></View>}
               <View ref={codeBtnRef} style={{ alignSelf: 'flex-start' }}><Button label="Show delivery code" variant="soft" size="sm" onPress={() => void showCode()} /></View>
               {!!code && <AppText style={shared.label}>{code}</AppText>}
               {cancellable && (

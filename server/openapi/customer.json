@@ -18957,6 +18957,14 @@
                 "te"
               ]
             }
+          },
+          "screenImageMode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "primary_only"
+            ],
+            "description": "off: never capture or send screen-step screenshots"
           }
         },
         "required": [
@@ -18964,7 +18972,8 @@
           "suggestedPrompts",
           "maxMessageChars",
           "disclosureVersion",
-          "supportedLocales"
+          "supportedLocales",
+          "screenImageMode"
         ]
       },
       "TranscribeDto": {
@@ -19126,9 +19135,21 @@
               "te"
             ]
           },
+          "runId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Client run id (uuid v4) for this task"
+          },
+          "stepIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 50,
+            "description": "Zero-based step in the run"
+          },
           "snapshot": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": true,
+            "description": "route (<=128) + elements (<=80; id, label, kind, rect, route?, hasActivate?, hasSetText?, hasSubmit?, hasFocus?, state?{disabled,selected,checked,expanded,busy}, value? <=200) + lists? (<=8; listId, total?, visibleStart?, visibleEnd?, items <=30 of {key,label})"
           },
           "history": {
             "type": "array",
@@ -19156,9 +19177,12 @@
             "enum": [
               "tap",
               "type",
+              "clear",
               "submit",
               "navigate",
+              "back",
               "scroll",
+              "scrollTo",
               "ask",
               "done"
             ]
@@ -19186,6 +19210,33 @@
               "string",
               "null"
             ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down"
+            ],
+            "description": "scroll only"
+          },
+          "listId": {
+            "type": "string",
+            "description": "scrollTo only"
+          },
+          "key": {
+            "type": "string",
+            "description": "scrollTo only: item key in that list"
+          },
+          "failure": {
+            "type": "string",
+            "enum": [
+              "timeout",
+              "unparseable",
+              "model-unavailable",
+              "unsafe",
+              "quota"
+            ],
+            "description": "Present when a done decision is a failure, not a completed task"
           }
         },
         "required": [

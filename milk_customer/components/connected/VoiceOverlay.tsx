@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { router, usePathname, type Href } from 'expo-router';
 import { AppState, Pressable, StyleSheet, View } from 'react-native';
 
@@ -6,11 +6,7 @@ import { AppText } from '@/components/ui/AppText';
 import { colors } from '@/constants/theme';
 import { agentClient } from '@/src/agent/client';
 import { agentStrings } from '@/src/agent/strings';
-import {
-  runScreenAgent,
-  type ScreenContext,
-  type ScreenHistoryEntry,
-} from '@/src/agent/screen-agent';
+import { configureMiloRun, subscribeMiloRunSettled, useMiloRun } from '@/src/agent/run-manager';
 import { captureScreenJpegBase64 } from '@/src/agent/screen-capture';
 import type { AgentLocale } from '@/src/agent/types';
 import {
@@ -26,30 +22,26 @@ import { setAgentRoute, useAgentUiStore } from '@/store/agentUiStore';
 import { requestVoiceAccess } from '@/src/agent/voice-native';
 
 /**
- * Global voice overlay (screen-agent edition). Mounted in the signed-in
- * shell so "Hey Milo" starts work IN PLACE over any tab — no card box, no
- * spoken conversation. Wake → listen once → the screen-state agent loop
- * (src/agent/screen-agent) looks at the live screen and performs the task
- * visibly (dot cursor, highlight, typing, side glow via
- * AgentActionOverlay). Questions the agent must ask (size, quantity) are
- * shown in the narration pill, then the controller returns to listening
- * and the spoken answer continues the same loop with its history.
+ * Global voice overlay + screen-agent run host. Mounted in the signed-in
+ * shell so "Hey Milo" starts work IN PLACE over any screen. It configures
+ * the shared run manager (src/agent/run-manager) — voice, the typed
+ * "Type to Milo" sheet and chat "Do it on screen" cards all start the SAME
+ * visible loop through it. Questions the agent asks are shown in the pill
+ * and can be answered by voice or by typing ("Type answer").
  * No TTS anywhere: nothing in this component speaks.
  *
- * Gates mirror the old global-wake: signed in + agent enabled + consent
- * accepted at the current disclosure version + mic granted + supported.
- * AppState resume re-runs the gates. On the /agent path this overlay
- * stops and yields the recognizer to that screen's own controller.
+ * Voice gates: signed in + agent enabled + consent at the current
+ * disclosure version + mic granted + supported. Typed entry needs only the
+ * first three (published as run-manager `available`). On the /agent path
+ * this overlay yields the RECOGNIZER to the chat screen, but a running
+ * screen task keeps running.
  */
 export function VoiceOverlay() {
   const pathname = usePathname();
   const pathnameRef = useRef(pathname);
-  pathnameRef.current = pathname;
-  // Route-stamp source for the agent registry: mirrors the same pathname
-  // tracking above (no second router source). Set during render — like
-  // pathnameRef — so it lands before any screen's registration effects
-  // run in the commit, letting re-registrations on a route switch stamp
-  // the new route instead of the previous one.
+  useLayoutEffect(() => { pathnameRef.current = pathname; }, [pathname]);
+  // Route-stamp source for the agent registry: set during render so it
+  // lands before any screen's registration effects run in the commit.
   setAgentRoute(pathname);
   const userId = useCustomer(state => state.profile?.userId);
   const localeStored = useCustomer(state => state.profile?.locale);
@@ -59,139 +51,62 @@ export function VoiceOverlay() {
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [gateNote, setGateNote] = useState<'permission' | 'consent' | 'unsupported' | null>(null);
   const [interim, setInterim] = useState('');
-  const [notice, setNotice] = useState('');
   const agentRunning = useAgentUiStore(state => state.running);
+  const phase = useMiloRun(state => state.phase);
+  const notice = useMiloRun(state => state.notice);
+  const clearNotice = useMiloRun(state => state.clearNotice);
+  const openEntry = useMiloRun(state => state.openEntry);
 
   const controllerRef = useRef<VoiceConversationController | null>(null);
+  const cowTapRef = useRef<() => void>(() => undefined);
+  const cowTapHandlerRef = useRef<(() => void) | null>(null);
+  const cowWakeHandlerRef = useRef<(() => void) | null>(null);
   const portsRef = useRef<NativeVoicePorts | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const runGenerationRef = useRef(0);
-  const screenBusyRef = useRef(false);
-  const screenContextRef = useRef<ScreenContext | null>(null);
-  const pendingUtteranceRef = useRef('');
   const controllerLangRef = useRef<string | null>(null);
   const localeRef = useRef(locale);
-  const stringsRef = useRef(t);
+  const imageModeRef = useRef<'off' | 'primary_only'>('off');
   useEffect(() => {
     localeRef.current = locale;
-    stringsRef.current = t;
   });
 
-  // Plain-language outcome pill auto-dismisses.
+  // Run host: the run manager calls back into the live route, locale,
+  // screen-step API and (only when the server allows images) capture.
+  useEffect(() => {
+    configureMiloRun({
+      getRoute: () => pathnameRef.current,
+      getLocale: () => localeRef.current,
+      captureImage: () => (imageModeRef.current === 'off' ? Promise.resolve(null) : captureScreenJpegBase64()),
+      stepApi: (req) => agentClient.screenStep({
+        task: req.task,
+        locale: req.locale as AgentLocale,
+        snapshot: req.snapshot,
+        history: req.history,
+        runId: req.runId,
+        stepIndex: req.stepIndex,
+        ...(req.imageBase64 ? { imageBase64: req.imageBase64 } : {}),
+      }, req.signal),
+    });
+    return () => configureMiloRun(null);
+  }, []);
+
+  // Settle the voice controller after a run: if backgrounding stopped it
+  // meanwhile (no longer active), restart standby explicitly.
+  useEffect(() => subscribeMiloRunSettled((status) => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    if (!controller.active) { controller.startStandby(); return; }
+    if (status === 'done' || status === 'asked') controller.handleAgentTurnComplete();
+    else controller.interrupt();
+  }), []);
+
+  // Plain-language outcome pill auto-dismisses (questions stay longer).
   useEffect(() => {
     if (!notice) return undefined;
-    const timer = setTimeout(() => setNotice(''), 6000);
+    const timer = setTimeout(() => clearNotice(), phase === 'asking' ? 20000 : 6000);
     return () => clearTimeout(timer);
-  }, [notice]);
+  }, [notice, phase, clearNotice]);
 
   const onAgentPath = pathname === '/agent' || pathname.startsWith('/agent/');
-
-  const startOrContinueScreenTask = (text: string) => {
-    if (screenBusyRef.current) {
-      // Speech while a task runs (e.g. the user paused mid-sentence and
-      // kept talking): queue it into the continuation instead of dropping.
-      pendingUtteranceRef.current = pendingUtteranceRef.current
-        ? `${pendingUtteranceRef.current} ${text}`
-        : text;
-      return;
-    }
-    screenBusyRef.current = true;
-    const myGeneration = ++runGenerationRef.current;
-    pendingUtteranceRef.current = '';
-    // Settle the voice controller after a loop: if backgrounding stopped
-    // it meanwhile (no longer active), restart standby explicitly —
-    // interrupt()/handleAgentTurnComplete() no-op on a stopped controller.
-    const settleController = (mode: 'complete' | 'interrupt') => {
-      const controller = controllerRef.current;
-      if (!controller) return;
-      if (!controller.active) { controller.startStandby(); return; }
-      if (mode === 'complete') controller.handleAgentTurnComplete();
-      else controller.interrupt();
-    };
-    void (async () => {
-      // Continue a recent asked/paused task with this utterance; stale
-      // context (>2 min) is discarded. Failed-task context is one-shot
-      // and yields to a fresh command (leading command verb) — one
-      // failure must never poison every later request.
-      const prior = screenContextRef.current;
-      const fresh = Boolean(prior && prior.at && Date.now() - prior.at <= 120000);
-      const looksFreshCommand = /^(add|buy|order|show|track|open|raise|place|check|get|remove|change|set)\b/i.test(text.trim());
-      const usePrior = fresh && !(prior!.fromFailed && looksFreshCommand);
-      const priorFromFailed = usePrior && Boolean(prior!.fromFailed);
-      let task = usePrior ? `${prior!.task} — user answered: ${text}` : text;
-      let initialHistory: ScreenHistoryEntry[] = usePrior ? prior!.history : [];
-      screenContextRef.current = null;
-      let abort = new AbortController();
-      abortRef.current = abort;
-      try {
-        for (;;) {
-          const result = await runScreenAgent({
-            task,
-            locale: localeRef.current,
-            getRoute: () => pathnameRef.current,
-            captureImage: () => captureScreenJpegBase64(),
-            signal: abort.signal,
-            initialHistory,
-            stepApi: async (req) => {
-              const decision = await agentClient.screenStep({
-                task: req.task,
-                locale: req.locale as AgentLocale,
-                snapshot: req.snapshot,
-                history: req.history,
-                imageBase64: req.imageBase64,
-              }, req.signal);
-              return decision as never;
-            },
-          });
-          // A stale loop (stopped + superseded by a successor task) must
-          // never touch context, notice, store, or controller.
-          if (myGeneration !== runGenerationRef.current) return;
-          if (abort.signal.aborted || result.status === 'cancelled') {
-            screenContextRef.current = null;
-            pendingUtteranceRef.current = '';
-            useAgentUiStore.getState().stop();
-            settleController('interrupt');
-            return;
-          }
-          if (result.status === 'asked' || result.status === 'awaiting-user') {
-            // Keep the thread: the agent asked (or waits for the user's
-            // own tap) — the next utterance is its answer.
-            screenContextRef.current = { task, history: result.history, at: Date.now() };
-          } else if (result.status === 'failed' && !priorFromFailed) {
-            // One-shot rescue chance for a fragmented task ("could you
-            // please add" → "Apple to cart"); a second failure clears
-            // context permanently instead of poisoning later requests.
-            screenContextRef.current = { task, history: result.history, at: Date.now(), fromFailed: true };
-          } else {
-            screenContextRef.current = null;
-          }
-          if (result.say) setNotice(result.say);
-          settleController(result.status === 'done' || result.status === 'asked' ? 'complete' : 'interrupt');
-          const pending = pendingUtteranceRef.current;
-          pendingUtteranceRef.current = '';
-          if (!pending) return;
-          task = `${task} — user then said: ${pending}`;
-          initialHistory = result.history;
-          abort = new AbortController();
-          abortRef.current = abort;
-        }
-      } catch {
-        if (myGeneration !== runGenerationRef.current) return;
-        if (!abort.signal.aborted) {
-          screenContextRef.current = null;
-          setNotice(stringsRef.current.error);
-          settleController('interrupt');
-        }
-      } finally {
-        if (myGeneration === runGenerationRef.current) {
-          screenBusyRef.current = false;
-          if (abortRef.current === abort) abortRef.current = null;
-        }
-      }
-    })();
-  };
-  const startOrContinueRef = useRef(startOrContinueScreenTask);
-  useEffect(() => { startOrContinueRef.current = startOrContinueScreenTask; });
 
   const getController = (): VoiceConversationController => {
     // Locale is frozen into the controller at creation — recreate
@@ -216,7 +131,7 @@ export function VoiceOverlay() {
     controller = new VoiceConversationController({
       ...ports,
       locale: localeRef.current,
-      onSend: text => { startOrContinueRef.current(text); },
+      onSend: text => { useMiloRun.getState().start(text, 'voice'); },
       onState: (state, interimText) => {
         setVoiceState(state);
         setInterim(interimText);
@@ -263,13 +178,8 @@ export function VoiceOverlay() {
   };
 
   const endConversation = () => {
-    runGenerationRef.current += 1;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    screenBusyRef.current = false;
-    screenContextRef.current = null;
-    useAgentUiStore.getState().stop();
-    setNotice('');
+    useMiloRun.getState().stop();
+    useMiloRun.getState().clearNotice();
     setInterim('');
     setGateNote(null);
     const controller = controllerRef.current;
@@ -282,22 +192,14 @@ export function VoiceOverlay() {
   // Gates + standby lifecycle (mount, resume from background, /agent yield).
   useEffect(() => {
     if (onAgentPath) {
-      // Yield: abort any in-flight screen task — the chat screen owns the
-      // recognizer/store from here (its own stop surfaces apply).
-      runGenerationRef.current += 1;
-      abortRef.current?.abort();
-      abortRef.current = null;
-      screenBusyRef.current = false;
-      screenContextRef.current = null;
-      useAgentUiStore.getState().stop();
+      // Yield the recognizer to the chat screen's own controller. A running
+      // screen task is NOT aborted (chat cards start tasks from here).
       controllerRef.current?.stop();
       return undefined;
     }
     if (!userId) return undefined;
     // Returning from /agent (which registers its own cow-tap interrupt and
-    // clears it on unmount) must restore this overlay's handler —
-    // otherwise interrupt stays null and the cow navigates
-    // mid-conversation instead of interrupting.
+    // clears it on unmount) must restore this overlay's handlers.
     if (cowTapHandlerRef.current)
       useVoiceSessionStore.getState().setInterrupt(cowTapHandlerRef.current);
     if (cowWakeHandlerRef.current)
@@ -310,13 +212,16 @@ export function VoiceOverlay() {
     };
     const attempt = async () => {
       try {
-        if (!voiceSupported()) { setGateNote('unsupported'); scheduleRetry(); return; }
         const [config, consent] = await Promise.all([
           agentClient.config(localeRef.current).catch(() => null),
           agentClient.consentStatus().catch(() => null),
         ]);
         if (cancelled) return;
-        if (!config?.enabled || !consent?.accepted || consent.version !== config.disclosureVersion) { setGateNote('consent'); scheduleRetry(); return; }
+        const allowed = Boolean(config?.enabled && consent?.accepted && consent.version === config.disclosureVersion);
+        useMiloRun.getState().setAvailable(allowed);
+        imageModeRef.current = config?.screenImageMode === 'primary_only' ? 'primary_only' : 'off';
+        if (!voiceSupported()) { setGateNote('unsupported'); scheduleRetry(); return; }
+        if (!allowed) { setGateNote('consent'); scheduleRetry(); return; }
         if (!(await voiceAccessGranted().catch(() => false))) { setGateNote('permission'); scheduleRetry(); return; }
         if (cancelled) return;
         const controller = getController();
@@ -334,17 +239,16 @@ export function VoiceOverlay() {
         // return-from-dialog 'active' event. Only restart standby when
         // there is no live session (idle/standby/error).
         const controller = controllerRef.current;
-        if (screenBusyRef.current) return;
+        if (useMiloRun.getState().phase === 'running') return;
         if (controller?.active && controller.state !== 'standby' && controller.state !== 'error') return;
         if (controller?.active) controller.stop();
         void attempt();
-      } else if (next === 'background' || next === 'inactive') {
-        runGenerationRef.current += 1;
-        abortRef.current?.abort();
-        abortRef.current = null;
-        screenBusyRef.current = false;
-        screenContextRef.current = null;
-        useAgentUiStore.getState().stop();
+      } else if (next === 'background') {
+        // Leaving the app ends the task. 'inactive' (iOS system dialogs,
+        // permission prompts, notification shade) only pauses the mic.
+        useMiloRun.getState().stop();
+        controllerRef.current?.stop();
+      } else if (next === 'inactive') {
         controllerRef.current?.stop();
       }
     });
@@ -353,15 +257,13 @@ export function VoiceOverlay() {
       if (retry) clearTimeout(retry);
       subscription.remove();
     };
-    // getController/startOrContinue are ref-backed; gates re-run on route/user change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // getController is ref-backed; gates re-run on route/user change.
   }, [onAgentPath, userId]);
 
-  // Unmount: abort any screen task, stop recognizer listeners.
+  // Unmount (sign-out): stop any screen task and recognizer listeners.
   useEffect(() => () => {
-    runGenerationRef.current += 1;
-    abortRef.current?.abort();
-    useAgentUiStore.getState().stop();
+    useMiloRun.getState().stop();
+    useMiloRun.getState().setAvailable(false);
     controllerRef.current?.stop();
     try { portsRef.current?.dispose(); } catch { /* already disposed */ }
     portsRef.current = null;
@@ -375,16 +277,13 @@ export function VoiceOverlay() {
 
   const pressOrb = () => {
     const controller = controllerRef.current;
-    if (!controller) return;
-    // A screen task is running: stop it (plan abort + loop abort).
-    if (screenBusyRef.current) {
-      runGenerationRef.current += 1;
-      abortRef.current?.abort();
-      useAgentUiStore.getState().stop();
-      screenBusyRef.current = false;
-      controller.interrupt();
+    // A screen task is running: stop it (plan abort + request abort).
+    if (useMiloRun.getState().phase === 'running') {
+      useMiloRun.getState().stop();
+      controller?.interrupt();
       return;
     }
+    if (!controller) return;
     // error/idle orb tap restarts standby (was a dead tap, stranding
     // the session until background/resume).
     if (controller.state === 'error' || controller.state === 'idle') {
@@ -400,29 +299,38 @@ export function VoiceOverlay() {
     if (controller.state === 'standby') controller.wake();
   };
   // Keep the registered cow-tap pointing at the latest pressOrb.
-  const cowTapRef = useRef(pressOrb);
   useEffect(() => { cowTapRef.current = pressOrb; });
-  const cowTapHandlerRef = useRef<(() => void) | null>(null);
-  const cowWakeHandlerRef = useRef<(() => void) | null>(null);
 
   if (onAgentPath) return null;
   const conversationActive = voiceState !== 'idle' && voiceState !== 'standby';
-  const showInterimPill = conversationActive && !agentRunning && !screenBusyRef.current && !notice;
+  const running = phase === 'running';
+  const showInterimPill = conversationActive && !agentRunning && !running && !notice;
+  const asking = phase === 'asking' || phase === 'awaiting-user';
   return (
     <View pointerEvents="box-none" style={styles.root}>
       {/* No floating orb over tab screens — live state is the ring around
           the centre cow in the TabBar. Wake is by voice ("Hey Milo"). */}
       {notice ? (
-        <View pointerEvents="none" style={styles.notice}>
+        // agent-exempt: Milo's own notice pill (opens the typed entry)
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={asking ? `${notice} ${t.typeAnswer}` : notice}
+          onPress={() => { if (asking) openEntry(); else clearNotice(); }}
+          style={styles.notice}
+        >
           <AppText style={styles.noticeText}>{notice}</AppText>
-        </View>
+          {asking ? <AppText style={styles.noticeLink}>{t.typeAnswer}</AppText> : null}
+        </Pressable>
       ) : null}
       {showInterimPill ? (
-        <View pointerEvents="none" style={styles.notice}>
-          <AppText style={styles.noticeText} numberOfLines={2}>{interim.trim() || 'Listening…'}</AppText>
-        </View>
+        // agent-exempt: Milo's own listening pill (switch to typing)
+        <Pressable accessibilityRole="button" accessibilityLabel={t.typeInstead} onPress={() => { controllerRef.current?.stop(); controllerRef.current?.startStandby(); openEntry(); }} style={styles.notice}>
+          <AppText style={styles.noticeText} numberOfLines={2}>{interim.trim() || t.voiceListening}</AppText>
+          <AppText style={styles.noticeLink}>{t.typeInstead}</AppText>
+        </Pressable>
       ) : null}
       {!conversationActive && !notice && gateNote ? (
+        // agent-exempt: Milo's own voice-permission/consent prompt
         <Pressable
           pointerEvents="auto"
           accessibilityRole="button"
@@ -457,6 +365,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   noticeText: { fontSize: 12.5, lineHeight: 17, color: colors.text, textAlign: 'center' },
+  noticeLink: { fontSize: 12, lineHeight: 16, color: colors.green, textAlign: 'center', fontWeight: '700' },
   gateNote: {
     position: 'absolute',
     bottom: 96,

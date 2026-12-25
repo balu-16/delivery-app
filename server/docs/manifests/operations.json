@@ -227,6 +227,39 @@
       "tokenUse": "access"
     },
     {
+      "id": "customerAgentTranscribe",
+      "sourceSection": "customer-app-agent-prompt.md \u00a77",
+      "phase": "P14",
+      "status": "implemented",
+      "surface": "customer",
+      "method": "POST",
+      "path": "/v1/customer/agent/transcribe",
+      "roles": [],
+      "scope": "authenticated customer; assistant enabled and consent",
+      "rateLimit": "default",
+      "idempotency": "stateless transcription",
+      "tokenUse": "access",
+      "testFiles": ["test/unit/agent/meta-transcribe.spec.ts"]
+    },
+    {
+      "id": "customerAgentScreenStep",
+      "sourceSection": "plan.md F-03,F-08,F-22",
+      "phase": "P14",
+      "status": "implemented",
+      "surface": "customer",
+      "method": "POST",
+      "path": "/v1/customer/agent/screen-step",
+      "roles": [],
+      "scope": "authenticated customer; assistant enabled and consent; daily screen-step quota",
+      "rateLimit": "default",
+      "idempotency": "stateless decision; one metadata row per step",
+      "tokenUse": "access",
+      "testFiles": [
+        "test/unit/agent/screen-step.spec.ts",
+        "test/unit/agent/screen-step-auth.spec.ts"
+      ]
+    },
+    {
       "id": "storeInventoryCreateCountSession",
       "sourceSection": "17",
       "phase": "P4",
@@ -5979,6 +6012,32 @@
       "rateLimit": "default",
       "idempotency": "read-only",
       "testFiles": ["test/e2e/p11-support.spec.ts", "test/integration/ratings/ratings.spec.ts"]
+    },
+    {
+      "id": "customerListProductReviews",
+      "sourceSection": "23.6,24.2,24.3,24.5",
+      "phase": "P11",
+      "status": "implemented",
+      "surface": "customer",
+      "method": "GET",
+      "path": "/v1/customer/ratings/PRODUCT/{variantId}",
+      "roles": ["CUSTOMER"],
+      "scope": "self",
+      "rateLimit": "default",
+      "idempotency": "read-only"
+    },
+    {
+      "id": "customerCreateProductRating",
+      "sourceSection": "23.6,24.2,24.3,24.5",
+      "phase": "P11",
+      "status": "implemented",
+      "surface": "customer",
+      "method": "POST",
+      "path": "/v1/customer/ratings/PRODUCT/{variantId}",
+      "roles": ["CUSTOMER"],
+      "scope": "self",
+      "rateLimit": "default",
+      "idempotency": "stable business reference or guarded state transition"
     },
     {
       "id": "adminRequestPayoutCorrection",

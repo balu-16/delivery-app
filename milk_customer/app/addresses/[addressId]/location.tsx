@@ -14,9 +14,11 @@ import { useCustomer } from '@/src/store/customer';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { UUID_RE } from '@/src/utils/order-groups';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { useAgentScrollView } from '@/src/agent/use-agent-scroll';
 
 export default function LocationConfirmPage() {
   const insets = useSafeAreaInsets();
+  const agentScroll = useAgentScrollView();
   const params = useLocalSearchParams<{ addressId?: string }>();
   const id = typeof params.addressId === 'string' && UUID_RE.test(params.addressId) ? params.addressId : null;
   const addresses = useCustomer(s => s.addresses);
@@ -76,14 +78,14 @@ export default function LocationConfirmPage() {
   useAgentTarget('location-confirm.not-now', { measure: () => measureNode(notNowRef.current), activate: () => { if (router.canGoBack()) router.back(); else router.replace('/home'); }, meta: { label: 'Not now button', kind: 'button' } });
 
   if (!id) return (
-    <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+    <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
       <PageHeader title="Confirm location" />
       <Card><AppText style={shared.body}>Address not found.</AppText></Card>
     </ScrollView></Screen>
   );
 
   if (!addr) return (
-    <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+    <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
       <PageHeader title="Confirm location" />
       <CardListSkeleton count={1} label="Loading address" />
     </ScrollView></Screen>
@@ -91,7 +93,7 @@ export default function LocationConfirmPage() {
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Confirm location" sub={addr.line1} />
         <Card>
           <AppText style={shared.label}>{addr.line1}</AppText>

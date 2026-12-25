@@ -5,7 +5,7 @@ import {
   type TransactionContext,
 } from '../../../platform/database/database.js';
 import { type CartService } from '../../cart/contracts/cart.js';
-import { ensureAddressChangeAllowed } from '../../serviceability/domain/address-change.js';
+import { ensureAddressChangeAllowed } from '../../serviceability/contracts/address-change.js';
 import type { ReorderResult } from '../contracts/orders.js';
 import { PostgresOrderAggregate } from './postgres-orders.js';
 

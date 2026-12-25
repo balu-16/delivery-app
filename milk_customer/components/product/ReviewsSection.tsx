@@ -67,7 +67,7 @@ export function ReviewsSection({
     measure: () => measureNode(commentRef.current),
     focus: () => commentRef.current?.focus(),
     setText: (value: string) => setComment(value),
-    meta: { label: 'Review comment box', kind: 'input' },
+    meta: { label: 'Review comment box', kind: 'input', value: comment },
   });
   // SENSITIVE: intentionally no activate — the agent highlights and hands
   // back to the human; only a human tap submits a review.
@@ -129,7 +129,12 @@ export function ReviewsSection({
     },
   });
 
-  useEffect(() => {
+  // Reset the form when the product changes (state adjusted during render,
+  // not in an effect — https://react.dev/learn/you-might-not-need-an-effect).
+  const productKey = `${variantId}|${familyKey}`;
+  const [loadedFor, setLoadedFor] = useState(productKey);
+  if (loadedFor !== productKey) {
+    setLoadedFor(productKey);
     setPendingStars(0);
     setComment('');
     setNotEligible(false);
@@ -137,8 +142,17 @@ export function ReviewsSection({
     setAlreadyRated(false);
     setSubmitError(null);
     setReviews([]);
-    void loadAggregate(familyKey ? familyKey.split(',') : [variantId]);
-    void loadReviews();
+  }
+  useEffect(() => {
+    // Fetch after commit; results arrive asynchronously (never a sync
+    // setState inside the effect body). Skipped if the product changed.
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      void loadAggregate(familyKey ? familyKey.split(',') : [variantId]);
+      void loadReviews();
+    });
+    return () => { cancelled = true; };
   }, [variantId, familyKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const mine = reviews.find((r) => r.mine) ?? null;

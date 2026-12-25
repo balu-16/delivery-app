@@ -102,13 +102,15 @@ test('usual-item cards show the current price and can be added without an addres
   );
 });
 
-test('address save rejects details the customer did not explicitly supply', async () => {
+test('address save rejects details the customer did not explicitly supply and never writes', async () => {
   const create = jest.fn(async () => ({
     address: { id: 'saved', point: null },
     needsConfirmation: false,
     degraded: false,
   }));
-  const deps = { addresses: { create }, locationRequired: async () => false };
+  const update = jest.fn();
+  const setDefault = jest.fn();
+  const deps = { addresses: { create, update, setDefault } };
   const input = {
     line1: 'Railway Station Vijayawada',
     pincode: '520001',
@@ -124,17 +126,43 @@ test('address save rejects details the customer did not explicitly supply', asyn
   const denied = make(
     'Add the address Railway Station Vijayawada, pincode 520001, phone 9876543210',
   );
-  const runtime = { toolCallId: 'save' };
+  const events: { event: string; data?: unknown }[] = [];
+  const runtime = { toolCallId: 'save', writer: (event: { event: string }) => events.push(event) };
   expect(JSON.parse(await denied.invoke(input, runtime)).error.code).toBe(
     'ADDRESS_SAVE_NOT_REQUESTED',
   );
-  expect(create).not.toHaveBeenCalled();
+  expect(events).toEqual(expect.not.arrayContaining([expect.objectContaining({ event: 'card' })]));
   const allowed = make(
     'Add the address Railway Station Vijayawada, pincode 520001, phone 9876543210, name is A Customer',
   );
-  expect(JSON.parse(await allowed.invoke(input, runtime))).toMatchObject({
+  expect(JSON.parse(await allowed.invoke(input, runtime))).toEqual({
     ok: true,
-    data: { addressId: 'saved', locationConfirmed: false },
+    data: {
+      proposed: true,
+      note: 'The customer reviews the prefilled address on screen and taps Save themselves. Do not say it is saved.',
+    },
   });
-  expect(create).toHaveBeenCalledTimes(1);
+  // F-01: the chat never creates the address; the customer taps Save.
+  expect(create).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
+  expect(setDefault).not.toHaveBeenCalled();
+  const cards = events.filter((event) => event.event === 'card');
+  expect(cards).toHaveLength(1);
+  expect(cards[0]!.data).toMatchObject({
+    type: 'info',
+    payload: {
+      options: [
+        {
+          action: 'open_screen',
+          payload: {
+            screen: 'addresses',
+            line1: 'Railway Station Vijayawada',
+            pincode: '520001',
+            contact: 'A Customer',
+            phone: '9876543210',
+          },
+        },
+      ],
+    },
+  });
 });

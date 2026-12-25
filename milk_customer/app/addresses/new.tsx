@@ -12,9 +12,11 @@ import { colors } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
 import { UUID_RE } from '@/src/utils/order-groups';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { useAgentScrollView } from '@/src/agent/use-agent-scroll';
 
 export default function NewAddressPage() {
   const insets = useSafeAreaInsets();
+  const agentScroll = useAgentScrollView();
   const addAddress = useCustomer(s => s.addAddress);
   const saving = useCustomer(s => s.addressBusy);
   const [notice, setNotice] = useState('');
@@ -49,7 +51,7 @@ export default function NewAddressPage() {
 
   return (
     <Screen>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <ScrollView {...agentScroll.props} keyboardShouldPersistTaps="handled" contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Add address" sub="Delivery address" onBack={() => router.canGoBack() ? router.back() : router.push('/addresses')} />
         {!!notice && <Card><AppText style={shared.body}>{notice}</AppText><View ref={gotItRef}><Button label="Got it" size="sm" variant="soft" onPress={navigateBack} /></View></Card>}
         <AddressForm onSave={onSave} saving={saving} saveLabel="Save address" />

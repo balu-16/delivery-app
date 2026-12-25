@@ -18,12 +18,16 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { FlyToCartProvider } from '@/components/animations/FlyToCart';
 import { PushCoordinator } from '@/components/connected/PushNotifications';
+import { DialogHost } from '@/components/ui/DialogHost';
 import { PermissionPromptHost } from '@/components/ui/PermissionPromptHost';
 import { colors } from '@/constants/theme';
+import { installAgentEvalHooks } from '@/src/agent/dev-eval-hooks';
 
 export { ErrorBoundary } from 'expo-router';
 
 void SplashScreen.preventAutoHideAsync();
+// Development web build only (agent comparison harness); no-op elsewhere.
+installAgentEvalHooks();
 
 export default function RootLayout() {
   const [googleFontsLoaded, googleFontsError] = useFonts({
@@ -54,6 +58,7 @@ export default function RootLayout() {
         <FlyToCartProvider>
           <PushCoordinator />
           <PermissionPromptHost />
+          <DialogHost />
           <StatusBar style="dark" />
           <Stack
             screenOptions={{

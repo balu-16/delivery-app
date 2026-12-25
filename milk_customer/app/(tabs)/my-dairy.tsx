@@ -9,9 +9,12 @@ import { Card, ErrorBanner, formatPaise, Heading, shared } from '@/components/co
 import { CardListSkeleton } from '@/components/animations/Skeleton';
 import { colors, fonts } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
-import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { measureNode, useAgentList, useAgentScroller, useAgentTarget } from '@/store/agentUiStore';
+import { flatListScrollToKey } from '@/src/agent/use-agent-scroll';
 import { useRefresh } from '@/hooks/useRefresh';
 import { belongsToGroup, statusLabel, type OrderGroup } from '@/src/utils/order-groups';
+import { MiloTypeButton } from '@/components/connected/MiloTypeButton';
+import { AgentInfo } from '@/components/ui/AgentInfo';
 
 const date = (value: string) => {
   const d = new Date(value);
@@ -32,8 +35,8 @@ const FILTERS: { key: FilterKey; label: string }[] = [
 // This component also defensively filters by status to keep UI correct on old servers.
 function OrderCard({ orderId, orderNumber, status, placedAt, totalPaise, agentTargetId }: { orderId: string; orderNumber: string; status: string; placedAt: string; totalPaise: string; agentTargetId?: string }) {
   const orderRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget(`orders:${orderId}`, { measure: () => measureNode(orderRef.current), activate: () => router.push({ pathname: '/orders/[orderId]', params: { orderId } }), meta: { label: 'Order card', kind: 'card' } });
-  useAgentTarget(agentTargetId ?? '', { measure: () => measureNode(orderRef.current), activate: () => router.push({ pathname: '/orders/[orderId]', params: { orderId } }), meta: { label: 'Latest order card', kind: 'card' } });
+  useAgentTarget(`orders:${orderId}`, { measure: () => measureNode(orderRef.current), activate: () => router.push({ pathname: '/orders/[orderId]', params: { orderId } }), meta: { label: `Order ${orderNumber}, ${statusLabel(status)}, ${date(placedAt)}, ${formatPaise(totalPaise)}`, kind: 'card' } });
+  useAgentTarget(agentTargetId ?? '', { measure: () => measureNode(orderRef.current), activate: () => router.push({ pathname: '/orders/[orderId]', params: { orderId } }), meta: { label: `Latest order ${orderNumber}, ${statusLabel(status)}, ${formatPaise(totalPaise)}`, kind: 'card' } });
   return (
     <Card>
       <View ref={orderRef} style={shared.row}>
@@ -43,6 +46,7 @@ function OrderCard({ orderId, orderNumber, status, placedAt, totalPaise, agentTa
         </View>
         <AppText style={styles.total}>{formatPaise(totalPaise)}</AppText>
       </View>
+      {/* agent-exempt: same action as the registered orders:<id> card above */}
       <Button label="View details" variant="soft" size="sm" onPress={() => router.push({ pathname: '/orders/[orderId]', params: { orderId } })} />
     </Card>
   );
@@ -51,7 +55,7 @@ function OrderCard({ orderId, orderNumber, status, placedAt, totalPaise, agentTa
 /** Order-group filter chip: registers as a screen-agent target while listed. */
 function GroupChip({ filterKey, label, selected, onPress }: { filterKey: FilterKey; label: string; selected: boolean; onPress: () => void }) {
   const ref = useRef<ComponentRef<typeof Pressable>>(null);
-  useAgentTarget(`my-dairy.filter:${filterKey}`, { measure: () => measureNode(ref.current), activate: onPress, meta: { label: `${label} filter`, kind: 'button' } });
+  useAgentTarget(`my-dairy.filter:${filterKey}`, { measure: () => measureNode(ref.current), activate: onPress, meta: { label: `${label} filter`, kind: 'button', state: { selected } } });
   return (
     <Pressable
       ref={ref}
@@ -119,14 +123,11 @@ export default function MyDairy() {
     return orders.filter(o => belongsToGroup(o.status, localGroup));
   }, [orders, localGroup]);
 
-  const preview = useMemo(() => {
-    if (localGroup === 'delivered' || localGroup === 'cancelled') return null;
-    // Most recent trackable active order (first in All/In progress list order is server order; we pick newest placedAt)
-    const active = filtered.filter(o => belongsToGroup(o.status, 'active'));
-    if (!active.length) return null;
-    // Sort by placedAt desc to pick most recent.
-    return [...active].sort((a, b) => new Date(b.placedAt).getTime() - new Date(a.placedAt).getTime())[0] ?? null;
-  }, [filtered, localGroup]);
+  // Most recent trackable active order (server order is not guaranteed; pick newest placedAt).
+  const previewActive = localGroup === 'delivered' || localGroup === 'cancelled' ? [] : filtered.filter(o => belongsToGroup(o.status, 'active'));
+  const preview = previewActive.length
+    ? [...previewActive].sort((a, b) => new Date(b.placedAt).getTime() - new Date(a.placedAt).getTime())[0] ?? null
+    : null;
 
   const loadState = ordersLoad ?? activityLoad.orders;
   const loading = loadState === 'idle' || loadState === 'loading';
@@ -142,6 +143,18 @@ export default function MyDairy() {
     <OrderCard orderId={item.orderId} orderNumber={item.orderNumber} status={item.status} placedAt={item.placedAt} totalPaise={item.totalPaise} agentTargetId={index === 0 ? 'orders.latest' : undefined} />
   );
 
+  // Agent: scroll the order list and reach any order, including ones
+  // scrolled off screen (scroll-to-item by order id).
+  const listOffsetRef = useRef(0);
+  const scrollListBy = useCallback((dy: number) => {
+    listRef.current?.scrollToOffset({ offset: Math.max(0, listOffsetRef.current + dy), animated: true });
+  }, []);
+  useAgentScroller(true, scrollListBy);
+  useAgentList('orders', true, {
+    items: filtered.map(item => ({ key: item.orderId, label: `Order ${item.orderNumber}, ${statusLabel(item.status)}, ${date(item.placedAt)}, ${formatPaise(item.totalPaise)}` })),
+    ...(ordersCursor ? { total: filtered.length + 1 } : {}),
+    scrollToKey: (key) => flatListScrollToKey(listRef.current, filtered, item => item.orderId, key),
+  });
   const emptyText = localGroup === 'all' ? 'No orders yet' : localGroup === 'active' ? 'No orders in progress' : localGroup === 'delivered' ? 'No delivered orders yet' : 'No cancelled orders';
 
   return (
@@ -149,6 +162,9 @@ export default function MyDairy() {
       <FlatList
         ref={listRef}
         key={localGroup}
+        onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+        scrollEventThrottle={16}
+        onScrollToIndexFailed={(info) => listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: true })}
         data={filtered}
         renderItem={renderItem}
         keyExtractor={item => item.orderId}
@@ -157,7 +173,7 @@ export default function MyDairy() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}
         ListHeaderComponent={
           <View style={{ gap: 12 }}>
-            <Heading title="My Dairy" sub="Your orders in one place" />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}><View style={{ flex: 1 }}><Heading title="My Dairy" sub="Your orders in one place" /></View><MiloTypeButton /></View>
             <ErrorBanner />
             {/* Group chips */}
             <View style={styles.chips}>
@@ -185,7 +201,7 @@ export default function MyDairy() {
         ListEmptyComponent={
           !loading && !error ? (
             <Card>
-              <AppText style={shared.label}>{emptyText}</AppText>
+              <AgentInfo agentId="my-dairy.empty" label={emptyText}><AppText style={shared.label}>{emptyText}</AppText></AgentInfo>
               <AppText style={shared.muted}>Your fresh deliveries will appear here.</AppText>
               <View ref={exploreRef}><Button label="Explore products" variant="soft" size="sm" onPress={() => router.push('/products')} /></View>
             </Card>

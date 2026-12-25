@@ -1,9 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Animated, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { usePathname, router, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCustomer } from '@/src/store/customer';
-import { setAgentNavigator, useAgentUiStore } from '@/store/agentUiStore';
+import { setAgentBack, setAgentNavigator, useAgentUiStore } from '@/store/agentUiStore';
 import { agentStrings } from '@/src/agent/strings';
 import { colors, shadows } from '@/constants/theme';
 
@@ -33,10 +33,11 @@ export function AgentActionOverlay() {
   const cursor = useAgentUiStore((state) => state.cursor);
   const highlight = useAgentUiStore((state) => state.highlight);
   const stop = useAgentUiStore((state) => state.stop);
+  const concealed = useAgentUiStore((state) => state.concealed);
   const lastTapAt = useRef(0);
-  const cursorAnim = useRef(new Animated.ValueXY({ x: -100, y: -100 })).current;
+  const [cursorAnim] = useState(() => new Animated.ValueXY({ x: -100, y: -100 }));
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  const glowOpacity = useRef(new Animated.Value(0.35)).current;
+  const [glowOpacity] = useState(() => new Animated.Value(0.35));
   const wasRunning = useRef(false);
   useEffect(() => {
     // A new run must not inherit the previous run's tap timing: a single
@@ -47,6 +48,12 @@ export function AgentActionOverlay() {
   const pathname = usePathname();
   useEffect(() => {
     setAgentNavigator((route) => { router.push(route as Href); });
+    // The agent's `back` action: pop one screen; false when nothing to pop
+    // (the loop then reports it plainly instead of leaving the app).
+    setAgentBack(() => {
+      if (typeof router.canGoBack === 'function' && router.canGoBack()) { router.back(); return true; }
+      return false;
+    });
   }, []);
   // Chat stays fully usable while a flow runs in the background: the
   // double-tap catcher is disabled on the chat screen (Stop button and
@@ -88,7 +95,7 @@ export function AgentActionOverlay() {
   return (
     <Modal visible={running} transparent animationType="none" statusBarTranslucent onRequestClose={stop}>
     {running ? (
-    <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+    <View style={[StyleSheet.absoluteFill, concealed ? { opacity: 0 } : null]} pointerEvents="box-none">
       <Pressable
         testID="agent-action-catcher"
         accessibilityRole="button"

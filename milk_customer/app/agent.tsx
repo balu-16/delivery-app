@@ -3,7 +3,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { randomUUID } from 'expo-crypto';
 import { router, useLocalSearchParams, type Href } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Alert, AppState, FlatList, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, AppState, FlatList, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { showDialog } from '@/src/ui/dialog';
 import { Image } from 'expo-image';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -42,12 +43,13 @@ import { useVoiceSessionStore } from '@/store/voiceSessionStore';
 import { joinMessageDelta } from '@/src/agent/message-text';
 import { orbPressAction, VoiceConversationController, type VoiceState } from '@/src/agent/voice';
 import { createNativeVoicePorts, requestVoiceAccess, voiceAccessGranted, voiceSupported } from '@/src/agent/voice-native';
-import { measureNode, useAgentTarget, useAgentUiStore } from '@/store/agentUiStore';
-import { addressFlow, cartFlow, orderReviewFlow, searchAndAddFlow, showProductsFlow, ticketFlow, trackOrderFlow } from '@/src/agent/ui-flows';
+import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { AgentPressable } from '@/components/ui/AgentPressable';
+import { useMiloRun } from '@/src/agent/run-manager';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import { images } from '@/constants/assets';
 
-const initialConfig: AgentConfig = { enabled: false, suggestedPrompts: [], maxMessageChars: 2000, disclosureVersion: '1', supportedLocales: ['en'] };
+const initialConfig: AgentConfig = { enabled: false, suggestedPrompts: [], maxMessageChars: 2000, disclosureVersion: '2', supportedLocales: ['en'] };
 
 
 function extractCard(data: Record<string, unknown>): AgentCard | null {
@@ -77,7 +79,10 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const [choiceStorage, setChoiceStorage] = useState<{ threadId: string; recover: boolean } | null>(null);
   const choiceStorageReady = !!thread && choiceStorage?.threadId === thread.id;
   const recoverChoice = choiceStorageReady && choiceStorage?.recover === true;
-  const [submittedChoices, setSubmittedChoices] = useState<Record<string, CartChoiceSelection>>({});
+  // Outcome of an on-screen task started from a card (shown here because
+  // the tab-screen notice pill is hidden behind the chat screen).
+  const runNotice = useMiloRun(state => state.notice);
+  const [submittedChoices] = useState<Record<string, CartChoiceSelection>>({});
   const [loadingHistory, setLoadingHistory] = useState(false), [feedback, setFeedback] = useState<Record<string, 'up' | 'down'>>({});
   const [addressOpen, setAddressOpen] = useState(false);
   const [pendingContinuation, setPendingContinuation] = useState<AddressContinuation | null>(null);
@@ -87,7 +92,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const [decisionCard, setDecisionCard] = useState<AgentCard | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false), [chatHistory, setChatHistory] = useState<AgentThreadSummary[]>([]);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null), [historyBusy, setHistoryBusy] = useState(false), [historyError, setHistoryError] = useState('');
-  const [addressSeed, setAddressSeed] = useState<{ addressId?: string; line1?: string; line2?: string; pincode?: string; phone?: string; contact?: string; focus?: 'line1' | 'pincode' | 'phone' } | undefined>();
+  const [addressSeed, setAddressSeed] = useState<{ addressId?: string; line1?: string; line2?: string; pincode?: string; phone?: string; contact?: string; focus?: 'line1' | 'pincode' | 'phone'; add?: boolean } | undefined>();
   const [streaming, setStreaming] = useState(false);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [micBlocked, setMicBlocked] = useState(false);
@@ -115,7 +120,6 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const [showBrowseNotice, setShowBrowseNotice] = useState(false), [alertsEnabled, setAlertsEnabled] = useState(false);
   const pushStatus = usePushStatus(state => state.status);
   const controller = useRef<AbortController | null>(null), pending = useRef<{ id: string; text: string; choice?: CartChoiceReference } | null>(null);
-  const cardActionInFlight = useRef(false);
   const pendingChoice = useRef<PendingCartChoice | null>(null);
   const locationCheckInFlight = useRef(false);
   const pendingCardAction = useRef<PendingCardAction | null>(null);
@@ -128,6 +132,9 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const refreshRequest = useRef(0);
   const attachRef = useRef<(threadId: string, runId: string) => void>(() => undefined);
   const continuationRunRef = useRef<(id: string, text: string) => void>(() => undefined);
+  // Address saved and selected: offer to continue the earlier shopping
+  // request; the customer taps it (never auto-sent).
+  const [continuationSuggestion, setContinuationSuggestion] = useState<{ id: string; text: string; label: string } | null>(null);
   const attachedRun = useRef(''), sentContinuation = useRef('');
   const list = useRef<FlatList<AgentMessage>>(null);
   const shouldScrollToEnd = useRef(true);
@@ -265,7 +272,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       return status === 'pending' && (!Number.isFinite(expiry) || expiry > Date.now());
     }));
     if (!pendingConfirmation) { void createChat(); return; }
-    Alert.alert('Start a new chat?', 'Your pending confirmation will be cancelled. You can still view this conversation in chat history.', [
+    showDialog('Start a new chat?', 'Your pending confirmation will be cancelled. You can still view this conversation in chat history.', [
       { text: 'Keep current chat', style: 'cancel' },
       { text: 'Start new chat', onPress: () => void createChat() },
     ]);
@@ -303,7 +310,8 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       if (locationCheckInFlight.current) return;
       locationCheckInFlight.current = true;
       try { if (await useCustomer.getState().refreshDeliverySettings()) await requireLocationServices(); }
-      catch (cause) { setError(cause instanceof Error ? cause.message : 'Couldn’t check location.'); return; }
+      // Only our own plain-language location messages reach the UI, never raw errors.
+      catch (cause) { setError(cause instanceof Error && /^(Turn on|Allow location)/.test(cause.message) ? cause.message : 'Couldn’t check location.'); return; }
       finally { locationCheckInFlight.current = false; }
     }
     stopRequested.current = false;
@@ -355,13 +363,6 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
           const action = pendingDecision.current?.draftId === details.id && pendingDecision.current.decision === decision
             ? pendingDecision.current : { draftId: details.id, decision, clientActionId: randomUUID() };
           pendingDecision.current = action;
-          if (decision === 'approve') {
-            const isOrderConfirm = thread?.messages.some(message => message.cards.some(card => card.type === 'order_confirm' && typeof card.payload.draftId === 'string' && card.payload.draftId === details.id));
-            if (isOrderConfirm) {
-              const review = await useAgentUiStore.getState().runPlan(orderReviewFlow(t));
-              if (review.status === 'cancelled') { runFailure = 'USER_CANCELLED'; setError(t.taskStopped); return; }
-            }
-          }
           await agentClient.resume(threadId, details.id, decision, locale, abort.signal, onEvent, action.clientActionId);
         }
         else await agentClient.followRun(threadId, details.id, abort.signal, onEvent);
@@ -412,8 +413,12 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   const stop = async () => {
     if (!thread || !controller.current) return;
     stopRequested.current = true; setStatus(t.stopped);
+    const local = controller.current;
     try { await agentClient.cancel(thread.id); }
     catch { stopRequested.current = false; setError(t.error); }
+    // Stop the local stream too, so the UI is released immediately (the
+    // server-side cancel is authoritative; a refresh shows the final state).
+    if (stopRequested.current) local?.abort();
   };
   const activeChoice = thread?.messages.flatMap(message => message.cards).reverse()
     .find(card => !submittedChoices[card.cardId] && cartChoiceOpen(card));
@@ -433,7 +438,7 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
   // screen-agent loop is not driven from here), so these register for
   // snapshot completeness only. Send is sensitive measure-only; the
   // orb/feedback controls stay deliberately unregistered.
-  useAgentTarget('agent.chat-input', { measure: () => measureNode(chatInputRef.current), focus: () => chatInputRef.current?.focus(), setText: (value) => setInput(value.slice(0, config.maxMessageChars)), meta: { label: 'Chat message box', kind: 'input' } });
+  useAgentTarget('agent.chat-input', { measure: () => measureNode(chatInputRef.current), focus: () => chatInputRef.current?.focus(), setText: (value) => setInput(value.slice(0, config.maxMessageChars)), meta: { label: 'Chat message box', kind: 'input', value: input } });
   useAgentTarget('agent.chat-send', { measure: () => measureNode(chatSendRef.current), meta: { label: 'Send chat message button', kind: 'sensitive' } });
   const voicePortsRef = useRef<ReturnType<typeof createNativeVoicePorts> | null>(null);
   const getVoiceController = () => {
@@ -660,10 +665,30 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
         if (continuationRef.current?.id !== pendingContinuation.id) return;
         if (useCustomer.getState().selectedAddress !== address.id) {setError('Select the saved delivery address before continuing your request.');return;}
         if (!service.serviceable) {setError('Delivery isn’t available here.');return;}
-        continuationRunRef.current(pendingContinuation.id,text);
+        setContinuationSuggestion({ id: pendingContinuation.id, text, label: source.text });
       }).catch(() => setError('Couldn’t check delivery.'));
     }
   }, [pendingContinuation, addressList, thread, busy, streaming, cardStorageReady, recoverCardAction]);
+  const fillCopy = (template: string, values: Record<string, string>) => template.replace(/\{(\w+)\}/g, (_match, key: string) => values[key] ?? '');
+  /** Start the visible screen agent for a task the customer chose on a card. */
+  const startScreenTask = (task: string): boolean => {
+    const started = useMiloRun.getState().start(task.slice(0, 500), 'card');
+    if (!started) setError(t.loopNotAllowed);
+    return started;
+  };
+  /** Earlier app versions wrote cart updates straight through the API and
+   *  persisted them for a safe retry. Those writes may already be applied:
+   *  clear the record and let the customer check the real cart. */
+  const resolveLegacyPending = () => {
+    if (!thread) return;
+    pendingCardAction.current = null;
+    pendingChoice.current = null;
+    setRecoverCardAction(false);
+    setChoiceStorage((value) => value && value.threadId === thread.id ? { ...value, recover: false } : value);
+    void AsyncStorage.removeItem(pendingCardActionKey(thread.id)).catch(() => undefined);
+    void AsyncStorage.removeItem(pendingCartChoiceKey(thread.id)).catch(() => undefined);
+    router.push('/cart' as Href);
+  };
   const cardAction = async (cardId: string, action: string, payload: Record<string, unknown>) => {
     if (!thread) return;
     const lookupProductName = (variantId: string): string => {
@@ -694,168 +719,75 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       }
       return '';
     };
+    const str = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
     if (action === 'open_screen') {
       if (payload.screen === 'addresses') {
         const original = lastShoppingRequest(thread.messages);
-        const addressId = typeof payload.addressId === 'string' ? payload.addressId : null;
+        const addressId = str(payload.addressId) ?? null;
         const knownAddress = useCustomer.getState().addresses.find(item => item.id === addressId);
         if (original) {
           const existing = continuationRef.current;
           saveContinuation({id:existing?.sourceId === original.id ? existing.id : randomUUID(), sourceId:original.id, addressId, waitingForLocation:payload.needsLocation === true || (useCustomer.getState().locationRequired && knownAddress?.point === null), selected:false});
         }
+        const fields: [string, string | undefined][] = [
+          ['line 1', str(payload.line1)], ['line 2', str(payload.line2)], ['PIN code', str(payload.pincode)],
+          ['contact name', str(payload.contact) ?? (profileName || undefined)], ['phone', str(payload.phone)],
+        ];
+        // The contact name defaults to the profile name; it only matters
+        // when the card carried real address details.
+        const hasAddress = fields.some(([key, value]) => key !== 'contact name' && !!value);
+        const filled = hasAddress ? fields.filter((entry): entry is [string, string] => !!entry[1]) : [];
+        // No silent prefill: the panel opens, and Milo types each field
+        // visibly, then stops before Save (a human tap).
         setAddressSeed({
-          addressId: typeof payload.addressId === 'string' ? payload.addressId : undefined,
-          line1: typeof payload.line1 === 'string' ? payload.line1 : undefined,
-          line2: typeof payload.line2 === 'string' ? payload.line2 : undefined,
-          pincode: typeof payload.pincode === 'string' ? payload.pincode : undefined,
-          phone: typeof payload.phone === 'string' ? payload.phone : undefined,
-          contact: typeof payload.contact === 'string' ? payload.contact : profileName || undefined,
+          addressId: addressId ?? undefined,
           focus: payload.focus === 'line1' || payload.focus === 'pincode' || payload.focus === 'phone' ? payload.focus : undefined,
+          add: filled.length > 0,
         });
         setAddressOpen(true);
-        void useAgentUiStore.getState().runPlan(addressFlow(t, {
-          contact: typeof payload.contact === 'string' ? payload.contact : profileName || undefined,
-          line1: typeof payload.line1 === 'string' ? payload.line1 : undefined,
-          line2: typeof payload.line2 === 'string' ? payload.line2 : undefined,
-          pincode: typeof payload.pincode === 'string' ? payload.pincode : undefined,
-          phone: typeof payload.phone === 'string' ? payload.phone : undefined,
-        }));
+        if (filled.length) startScreenTask(fillCopy(t.screenTaskAddress, { fields: filled.map(([key, value]) => `${key}: ${value}`).join(', ') }));
       }
-      else if (payload.screen === 'cart') { router.push('/cart' as Href); void useAgentUiStore.getState().runPlan(cartFlow(t)); }
-      else if (payload.screen === 'products') { router.push('/products' as Href); void useAgentUiStore.getState().runPlan(showProductsFlow(t)); }
+      else if (payload.screen === 'cart') router.push('/cart' as Href);
+      else if (payload.screen === 'products') router.push('/products' as Href);
       else if (payload.screen === 'orders') {
         const oid = typeof payload.orderId === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(payload.orderId) ? payload.orderId : null;
         if (oid) router.push({ pathname: '/orders/[orderId]', params: { orderId: oid } } as Href);
         else router.push('/my-dairy' as Href);
-        if (!oid) void useAgentUiStore.getState().runPlan(trackOrderFlow(t));
       }
       else if (payload.screen === 'support') {
         router.push({ pathname: '/support', params: typeof payload.orderId === 'string' ? { orderId: payload.orderId as string } : {} } as Href);
-        void useAgentUiStore.getState().runPlan(ticketFlow(t, {
-          message: typeof payload.message === 'string' ? payload.message : typeof payload.text === 'string' ? payload.text : undefined,
-        }));
+        const message = str(payload.message) ?? str(payload.text);
+        if (message) startScreenTask(fillCopy(t.screenTaskWrite, { message: message.slice(0, 400) }));
       }
       return;
     }
-    if (streaming || busy || cardActionInFlight.current) {
+    if (action === 'screen_task') {
+      const task = str(payload.task);
+      if (task) startScreenTask(task);
+      return;
+    }
+    if (streaming || busy) {
       if (action === 'cart_choice') throw new Error('RUN_IN_PROGRESS');
       return;
     }
-    if (!cardStorageReady) { setError('Your cart update is still being restored.'); return; }
     if (action === 'retry_confirmation') {
       const type = typeof payload.type === 'string' ? payload.type : '';
       send(type === 'cancel_confirm' ? 'Please prepare the cancellation again.' : type === 'refund_confirm' ? 'Please prepare the refund request again.' : 'Please prepare my order again.');
       return;
     }
-    if (action === 'cart_choice') {
-      if (!choiceStorageReady) { setError('Your cart choice is still being restored.'); throw new Error('CHOICE_STORAGE_NOT_READY'); }
-      const choiceId = typeof payload.choiceId === 'string' && payload.choiceId ? payload.choiceId : cardId;
-      const choiceVersion = typeof payload.choiceVersion === 'number' && Number.isSafeInteger(payload.choiceVersion) ? payload.choiceVersion : undefined;
-      const variantId = typeof payload.variantId === 'string' ? payload.variantId : '';
-      const quantity = typeof payload.quantity === 'number' ? payload.quantity : NaN;
-      const old = pendingChoice.current;
-      if (old && (old.cardId !== cardId || old.choiceId !== choiceId || old.choiceVersion !== choiceVersion || old.variantId !== variantId || old.quantity !== quantity)) {
-        setError('The previous cart choice may still be processing. Please retry it before making another change.');
-        throw new Error('CHOICE_PENDING');
-      }
+    if (action === 'cart_choice' || action === 'add_to_cart') {
+      // No API write from a card: the choice becomes a visible task — Milo
+      // adds it on the real Products/Cart screens while the customer watches.
+      const variantId = str(payload.variantId) ?? '';
+      const quantity = typeof payload.quantity === 'number' ? payload.quantity : action === 'add_to_cart' ? 1 : NaN;
       if (!variantId || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100) {
         setError('That choice looks incomplete. Please pick a size and quantity again.');
-        throw new Error('CHOICE_INVALID');
+        if (action === 'cart_choice') throw new Error('CHOICE_INVALID');
+        return;
       }
-      {
-        const choiceName = lookupProductName(variantId);
-        if (choiceName) {
-          cardActionInFlight.current = true;
-          let flow;
-          try {
-            flow = await useAgentUiStore.getState().runPlan(searchAndAddFlow(t, { query: choiceName, name: choiceName, variantId }));
-          } finally { cardActionInFlight.current = false; }
-          if (flow.status === 'cancelled') { setError(t.taskStopped); throw new Error('USER_STOPPED'); }
-        }
-      }
-      const current: PendingCartChoice = old ?? { cardId, choiceId, choiceVersion, variantId, quantity, actionId: randomUUID() };
-      const decision = { choiceId, choiceVersion, variantId, quantity };
-      pendingChoice.current = current;
-      cardActionInFlight.current = true;
-      setBusy(true); setError(''); setStatus(t.activityAdding);
-      try {
-        await AsyncStorage.setItem(pendingCartChoiceKey(thread.id), JSON.stringify(current));
-        await agentClient.action(thread.id, cardId, action, decision, current.actionId);
-        setSubmittedChoices((value) => ({ ...value, [cardId]: { variantId, quantity } }));
-        void refresh().catch(() => undefined);
-        void useCustomer.getState().refreshCart();
-        await AsyncStorage.removeItem(pendingCartChoiceKey(thread.id));
-        pendingChoice.current = null;
-        setChoiceStorage((value) => value && value.threadId === thread.id ? { ...value, recover: false } : value);
-      } catch (failure) {
-        if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500 && failure.status !== 408 && failure.status !== 429 && failure.code !== 'RUN_IN_PROGRESS') {
-          try { await AsyncStorage.removeItem(pendingCartChoiceKey(thread.id)); pendingChoice.current = null; setChoiceStorage((value) => value && value.threadId === thread.id ? { ...value, recover: false } : value); }
-          catch { setChoiceStorage((value) => value && value.threadId === thread.id ? { ...value, recover: true } : value); setError('This cart choice needs a safe retry before another change.'); throw failure; }
-          if (['PRICE_CHANGED', 'DRAFT_EXPIRED', 'INVENTORY_INSUFFICIENT', 'ITEM_UNAVAILABLE', 'DRAFT_NOT_PENDING', 'CONCURRENT_MODIFICATION'].includes(failure.code ?? '')) {
-            setError(failure.code === 'PRICE_CHANGED' ? 'The price changed. Review the latest choice.' : 'Review the latest choice or ask for the item again.');
-            void refresh().catch(() => undefined);
-          } else if (failure.code === 'ADDRESS_NOT_SERVICEABLE') setError('Delivery is unavailable here. Choose another address.');
-          else setError('Couldn’t save this choice. Please pick again.');
-          throw failure;
-        }
-        setChoiceStorage((value) => value && value.threadId === thread.id ? { ...value, recover: true } : value);
-        setError('This cart choice may already be saved. Retry safely to check.');
-        throw failure;
-      } finally { cardActionInFlight.current = false; setBusy(false); setStatus(''); }
-      return;
+      const name = lookupProductName(variantId) || str(payload.name) || 'this item';
+      if (!startScreenTask(fillCopy(t.screenTaskAdd, { quantity: String(quantity), name })) && action === 'cart_choice') throw new Error('SCREEN_TASK_UNAVAILABLE');
     }
-    const encoded = JSON.stringify(payload);
-    const old = pendingCardAction.current;
-    if (old && (old.cardId !== cardId || old.action !== action || old.payload !== encoded)) {
-      setError('The previous cart update may still be processing. Please retry it before making another change.');
-      return;
-    }
-    if (action !== 'add_to_cart') return;
-    {
-      const variantId = typeof payload.variantId === 'string' ? payload.variantId : '';
-      const productName = variantId ? lookupProductName(variantId) : '';
-      if (variantId && productName) {
-        cardActionInFlight.current = true;
-        let flow;
-        try {
-          flow = await useAgentUiStore.getState().runPlan(searchAndAddFlow(t, { query: productName, name: productName, variantId }));
-        } finally { cardActionInFlight.current = false; }
-        if (flow.status === 'cancelled') { setError(t.taskStopped); return; }
-      }
-    }
-    const current: PendingCardAction = old ?? { cardId, action, payload: encoded, id: randomUUID() };
-    pendingCardAction.current = current;
-    cardActionInFlight.current = true;
-    setBusy(true); setError(''); setStatus(action === 'add_to_cart' ? t.activityAdding : t.activityPreparing);
-    try {
-      await AsyncStorage.setItem(pendingCardActionKey(thread.id), JSON.stringify(current));
-      const result = await agentClient.action(thread.id, cardId, action, payload, current.id);
-      await AsyncStorage.removeItem(pendingCardActionKey(thread.id));
-      pendingCardAction.current = null;
-      setRecoverCardAction(false);
-      const refreshed = await Promise.allSettled([refresh(), useCustomer.getState().refreshCart()]);
-      if (refreshed.some(item => item.status === 'rejected')) setError('Your cart was updated, but the chat could not refresh. Reopen the chat to see the latest details.');
-      if (result && typeof result === 'object' && 'clamped' in result && result.clamped === true) appendIssueCard({ cardId: randomUUID(), type: 'out_of_stock', payload: { title: 'Availability changed', description: 'The quantity was adjusted to what is available. Review your cart before ordering.' } });
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500 && failure.status !== 408 && failure.status !== 429 && failure.code !== 'RUN_IN_PROGRESS') {
-        try { await AsyncStorage.removeItem(pendingCardActionKey(thread.id)); pendingCardAction.current = null; setRecoverCardAction(false); }
-        catch { setRecoverCardAction(true); setError('This cart update needs a safe retry before another change.'); return; }
-        if (failure.code === 'INVENTORY_INSUFFICIENT' || failure.code === 'ITEM_UNAVAILABLE') appendIssueCard({ cardId: randomUUID(), type: 'out_of_stock', payload: { title: 'Item unavailable', description: 'This item is no longer available. Browse other products or review your cart.' } });
-        else if (failure.code === 'ADDRESS_NOT_SERVICEABLE') appendIssueCard({ cardId: randomUUID(), type: 'delivery_unavailable', payload: { title: 'Delivery is unavailable here', description: 'Choose another address or try again later.' } });
-        else setError(failure.code === 'PRICE_CHANGED' ? 'This price has changed. Search for the item again to review its current price.' : failure.code === 'CONCURRENT_MODIFICATION' ? 'Your cart changed. Search for the item again.' : 'Couldn’t add this item. Check its availability and try again.');
-      } else { setRecoverCardAction(true); setError('This cart update may already be applied. Retry safely to check.'); }
-    }
-    finally { cardActionInFlight.current = false; setBusy(false); setStatus(''); }
-  };
-  const appendIssueCard = (card: AgentCard) => {
-    setThread(current => {
-      if (!current?.messages.length) return current;
-      const messages = current.messages.slice();
-      const last = messages[messages.length - 1];
-      if (!last || last.role !== 'assistant') return { ...current, messages: [...messages, { id: randomUUID(), role: 'assistant', text: '', cards: [card], createdAt: new Date().toISOString() }] };
-      messages[messages.length - 1] = { ...last, cards: [...last.cards, card] };
-      return { ...current, messages };
-    });
   };
   const renderMessage = ({ item }: { item: AgentMessage }) => {
     const body = cartChoiceMessageText(item);
@@ -880,31 +812,31 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
         />;
       })}
       {item.role === 'assistant' && !busy && <View style={styles.feedback}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t.feedbackUp} accessibilityState={{ selected: feedback[item.id] === 'up' }} onPress={() => void rate(item.id, 'up')} hitSlop={8}><Ionicons name={feedback[item.id] === 'up' ? 'thumbs-up' : 'thumbs-up-outline'} size={18} color="#526c39" /></Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={t.feedbackDown} accessibilityState={{ selected: feedback[item.id] === 'down' }} onPress={() => void rate(item.id, 'down')} hitSlop={8}><Ionicons name={feedback[item.id] === 'down' ? 'thumbs-down' : 'thumbs-down-outline'} size={18} color="#526c39" /></Pressable>
+        <AgentPressable agentId={`agent.feedback:${item.id}.up`} accessibilityRole="button" accessibilityLabel={t.feedbackUp} accessibilityState={{ selected: feedback[item.id] === 'up' }} onPress={() => void rate(item.id, 'up')} hitSlop={8}><Ionicons name={feedback[item.id] === 'up' ? 'thumbs-up' : 'thumbs-up-outline'} size={18} color="#526c39" /></AgentPressable>
+        <AgentPressable agentId={`agent.feedback:${item.id}.down`} accessibilityRole="button" accessibilityLabel={t.feedbackDown} accessibilityState={{ selected: feedback[item.id] === 'down' }} onPress={() => void rate(item.id, 'down')} hitSlop={8}><Ionicons name={feedback[item.id] === 'down' ? 'thumbs-down' : 'thumbs-down-outline'} size={18} color="#526c39" /></AgentPressable>
       </View>}
     </View>;
   };
   const choicePending = !!activeChoice;
-  const footerStatus = status || (consent === 'loading' ? t.loading : '') || (choicePending && !streaming && !busy ? t.activityChoice : '');
+  const footerStatus = status || (consent === 'loading' ? t.loading : '') || (choicePending && !streaming && !busy ? t.activityChoice : '') || runNotice;
   const voiceLabel = dictating ? t.dictationStop : voiceState === 'listening' ? (voiceInterim.trim() ? voiceInterim.trim() : t.voiceListening)
     : voiceState === 'speaking' || voiceState === 'waking' ? t.voiceSpeaking
     : voiceState === 'thinking' ? t.thinking
     : voiceState === 'error' ? t.error
     : voiceState === 'standby' ? t.voiceWakeHint : undefined;
   return <View style={[styles.root, { paddingTop: insets.top }]}>
-    <View style={styles.header}><BackButton accessibilityLabel={t.close} /><Text style={styles.headerTitle}>{t.title}</Text>{consent === 'accepted' && <><Pressable accessibilityRole="button" accessibilityLabel="Chat history" hitSlop={10} disabled={busy || streaming} onPress={() => { setHistoryOpen(true); void loadChatHistory(); }} style={styles.headerButton}><Ionicons name="time-outline" size={23} color="#365a25" /></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Ask support" hitSlop={10} onPress={() => setSupportOpen(true)} style={styles.headerButton}><Ionicons name="headset-outline" size={23} color="#365a25" /></Pressable><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={newChat} style={styles.headerButton}><Text style={styles.link}>{t.newChat}</Text></Pressable></>}</View>
-    {consent === 'disabled' ? <View style={styles.consent}><Ionicons name="chatbubble-ellipses-outline" size={36} color="#405f29" /><Text style={styles.heading}>{t.disabled}</Text><Text style={styles.body}>{t.error}</Text><Pressable accessibilityRole="button" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} style={styles.secondary}><Text style={styles.link}>{t.close}</Text></Pressable></View>
-    : consent === 'required' ? <View style={styles.consent}><Ionicons name="chatbubble-ellipses-outline" size={36} color="#405f29" /><Text style={styles.heading}>{t.consentTitle}</Text><Text style={styles.body}>{t.consentBody}</Text>{!!error && <Text style={styles.error}>{error}</Text>}<Pressable accessibilityRole="button" disabled={busy} onPress={() => void accept()} style={styles.primary}><Text style={styles.primaryText}>{t.agree}</Text></Pressable><Pressable accessibilityRole="button" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} style={styles.secondary}><Text style={styles.link}>{t.decline}</Text></Pressable></View>
-    : consent === 'loading' && !thread ? <View style={styles.consent}><View style={styles.branding}><Image source={images.profileBanner} style={styles.brandArt} contentFit="cover" cachePolicy="memory-disk" accessibilityLabel="DairyDirect farm" /><View style={styles.brandRow}><ActivityIndicator size="small" color="#405f29" /><Text style={styles.body} accessibilityLiveRegion="polite">{error ? '' : t.opening}</Text></View></View>{!!error && <><Text style={styles.error}>{error}</Text><Pressable accessibilityRole="button" onPress={() => { setError(''); setLoadAttempt(value => value + 1); }} style={styles.primary}><Text style={styles.primaryText}>{t.retry}</Text></Pressable><Pressable accessibilityRole="button" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} style={styles.secondary}><Text style={styles.link}>{t.close}</Text></Pressable></>}</View>
+    <View style={styles.header}><BackButton accessibilityLabel={t.close} agentId="agent.back" /><Text style={styles.headerTitle}>{t.title}</Text>{consent === 'accepted' && <><AgentPressable agentId="agent.history" accessibilityRole="button" accessibilityLabel="Chat history" hitSlop={10} disabled={busy || streaming} onPress={() => { setHistoryOpen(true); void loadChatHistory(); }} style={styles.headerButton}><Ionicons name="time-outline" size={23} color="#365a25" /></AgentPressable><AgentPressable agentId="agent.ask-support" accessibilityRole="button" accessibilityLabel="Ask support" hitSlop={10} onPress={() => setSupportOpen(true)} style={styles.headerButton}><Ionicons name="headset-outline" size={23} color="#365a25" /></AgentPressable><AgentPressable agentId="agent.new-chat" agentLabel="New chat button" accessibilityRole="button" disabled={busy || streaming} onPress={newChat} style={styles.headerButton}><Text style={styles.link}>{t.newChat}</Text></AgentPressable></>}</View>
+    {consent === 'disabled' ? <View style={styles.consent}><Ionicons name="chatbubble-ellipses-outline" size={36} color="#405f29" /><Text style={styles.heading}>{t.disabled}</Text><Text style={styles.body}>{t.error}</Text><AgentPressable agentId="agent.disabled-close" agentLabel="Close button" accessibilityRole="button" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} style={styles.secondary}><Text style={styles.link}>{t.close}</Text></AgentPressable></View>
+    : consent === 'required' ? <View style={styles.consent}><Ionicons name="chatbubble-ellipses-outline" size={36} color="#405f29" /><Text style={styles.heading}>{t.consentTitle}</Text><Text style={styles.body}>{t.consentBody}</Text>{!!error && <Text style={styles.error}>{error}</Text>}<AgentPressable agentId="agent.consent-agree" agentLabel="Agree and continue button" agentKind="sensitive" accessibilityRole="button" disabled={busy} onPress={() => void accept()} style={styles.primary}><Text style={styles.primaryText}>{t.agree}</Text></AgentPressable><AgentPressable agentId="agent.consent-decline" agentLabel="Not now button" accessibilityRole="button" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} style={styles.secondary}><Text style={styles.link}>{t.decline}</Text></AgentPressable></View>
+    : consent === 'loading' && !thread ? <View style={styles.consent}><View style={styles.branding}><Image source={images.profileBanner} style={styles.brandArt} contentFit="cover" cachePolicy="memory-disk" accessibilityLabel="DairyDirect farm" /><View style={styles.brandRow}><ActivityIndicator size="small" color="#405f29" /><Text style={styles.body} accessibilityLiveRegion="polite">{error ? '' : t.opening}</Text></View></View>{!!error && <><Text style={styles.error}>{error}</Text><AgentPressable agentId="agent.loading-retry" agentLabel="Try again button" accessibilityRole="button" onPress={() => { setError(''); setLoadAttempt(value => value + 1); }} style={styles.primary}><Text style={styles.primaryText}>{t.retry}</Text></AgentPressable><AgentPressable agentId="agent.loading-close" agentLabel="Close button" accessibilityRole="button" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/home'); }} style={styles.secondary}><Text style={styles.link}>{t.close}</Text></AgentPressable></>}</View>
     : <KeyboardAvoidingView style={styles.grow} behavior="padding" automaticOffset>
-      <FlatList ref={list} data={thread?.messages ?? []} keyExtractor={item => item.id} renderItem={renderMessage} contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled" onScroll={event => { const {contentOffset,contentSize,layoutMeasurement} = event.nativeEvent; shouldScrollToEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 100; }} scrollEventThrottle={32} onContentSizeChange={() => { if (shouldScrollToEnd.current) list.current?.scrollToEnd({ animated: false }); }} ListFooterComponent={footerStatus ? <Text style={styles.activity} accessibilityLiveRegion="polite">{footerStatus}</Text> : undefined} ListHeaderComponent={thread?.nextCursor ? <Pressable accessibilityRole="button" disabled={loadingHistory} onPress={() => void loadEarlier()} style={styles.chip}><Text style={styles.link}>{loadingHistory ? t.loadingEarlier : t.earlier}</Text></Pressable> : undefined} ListEmptyComponent={<View style={styles.empty}><Text style={styles.heading}>{welcomeFor(thread?.id)}</Text><View style={styles.suggestions}>{config.suggestedPrompts.map(prompt => <Pressable key={prompt} style={styles.chip} onPress={() => send(prompt)} accessibilityRole="button"><Text style={styles.link}>{prompt}</Text></Pressable>)}</View></View>} />
-      {showBrowseNotice && <View style={styles.browseNotice}><Text style={styles.browseText}>{pushStatus === 'enabled' && alertsEnabled ? t.browseNotice : t.browseNoticeNoPush}</Text><Pressable accessibilityRole="button" accessibilityLabel={t.dismissNotice} hitSlop={8} onPress={() => setShowBrowseNotice(false)}><Ionicons name="close" size={18} color="#526c39" /></Pressable></View>}
-      {nudgeVisible && <View style={styles.browseNotice}><Pressable accessibilityRole="button" disabled={busy || streaming} style={{ flex: 1 }} onPress={() => { setInput(`Show me ${nudgeName} again`); setNudgeVisible(false); }}><Text style={styles.browseText}>Suggested: Show me {nudgeName} again</Text><Text style={styles.link}>Use suggestion</Text></Pressable><Pressable accessibilityRole="button" accessibilityLabel="Dismiss suggestion" hitSlop={8} onPress={() => setNudgeVisible(false)}><Ionicons name="close" size={18} color="#526c39" /></Pressable></View>}
-      {recoverCardAction && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart update needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const action = pendingCardAction.current; if (action) void cardAction(action.cardId, action.action, JSON.parse(action.payload) as Record<string, unknown>); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
-      {recoverChoice && <View style={styles.browseNotice}><Text style={styles.browseText}>A cart choice needs to be checked before you continue.</Text><Pressable accessibilityRole="button" disabled={busy || streaming} onPress={() => { const choice = pendingChoice.current; if (choice) void cardAction(choice.cardId, 'cart_choice', { choiceId: choice.choiceId, choiceVersion: choice.choiceVersion, variantId: choice.variantId, quantity: choice.quantity }).catch(() => undefined); }}><Text style={styles.link}>Retry safely</Text></Pressable></View>}
-      {!!error && <View style={styles.errorRow}><Text style={styles.error}>{error}</Text>{micBlocked ? <Pressable onPress={() => { void Linking.openSettings().catch(() => undefined); }}><Text style={styles.link}>{t.openSettings}</Text></Pressable> : canRetry ? <Pressable onPress={() => send(pending.current?.text)}><Text style={styles.link}>{t.retry}</Text></Pressable> : consent === 'loading' ? <Pressable onPress={() => { setError(''); setLoadAttempt(value => value + 1); }}><Text style={styles.link}>{t.retry}</Text></Pressable> : null}</View>}
-      {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}><Pressable style={[styles.voiceButton, (dictating || voiceState !== 'idle') && styles.voiceButtonActive]} accessibilityRole="button" accessibilityLabel={dictating ? t.dictationStop : voiceState !== 'idle' ? t.stop : t.voiceWakeHint} onPress={() => (dictationActive() ? void toggleDictation() : void toggleVoice())} onLongPress={() => void toggleDictation()}><Ionicons name={dictating ? 'stop' : voiceState !== 'idle' ? 'mic-off-outline' : 'mic-outline'} size={20} color="#fff" /></Pressable><TextInput ref={chatInputRef} style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} placeholderTextColor="#98866F" /><Pressable ref={chatSendRef} style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
+      <FlatList ref={list} data={thread?.messages ?? []} keyExtractor={item => item.id} renderItem={renderMessage} contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled" onScroll={event => { const {contentOffset,contentSize,layoutMeasurement} = event.nativeEvent; shouldScrollToEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 100; }} scrollEventThrottle={32} onContentSizeChange={() => { if (shouldScrollToEnd.current) list.current?.scrollToEnd({ animated: false }); }} ListFooterComponent={footerStatus ? <Text style={styles.activity} accessibilityLiveRegion="polite">{footerStatus}</Text> : undefined} ListHeaderComponent={thread?.nextCursor ? <AgentPressable agentId="agent.load-earlier" agentLabel="Load earlier messages button" accessibilityRole="button" disabled={loadingHistory} onPress={() => void loadEarlier()} style={styles.chip}><Text style={styles.link}>{loadingHistory ? t.loadingEarlier : t.earlier}</Text></AgentPressable> : undefined} ListEmptyComponent={<View style={styles.empty}><Text style={styles.heading}>{welcomeFor(thread?.id)}</Text><View style={styles.suggestions}>{config.suggestedPrompts.map(prompt => <AgentPressable agentId={`agent.suggestion:${config.suggestedPrompts.indexOf(prompt)}`} agentLabel={`Suggested message: ${prompt}`} agentKind="sensitive" key={prompt} style={styles.chip} onPress={() => send(prompt)} accessibilityRole="button"><Text style={styles.link}>{prompt}</Text></AgentPressable>)}</View></View>} />
+      {showBrowseNotice && <View style={styles.browseNotice}><Text style={styles.browseText}>{pushStatus === 'enabled' && alertsEnabled ? t.browseNotice : t.browseNoticeNoPush}</Text><AgentPressable agentId="agent.dismiss-browse-notice" accessibilityRole="button" accessibilityLabel={t.dismissNotice} hitSlop={8} onPress={() => setShowBrowseNotice(false)}><Ionicons name="close" size={18} color="#526c39" /></AgentPressable></View>}
+      {nudgeVisible && <View style={styles.browseNotice}><AgentPressable agentId="agent.use-suggestion" agentLabel={`Use suggestion: Show me ${nudgeName} again`} accessibilityRole="button" disabled={busy || streaming} style={{ flex: 1 }} onPress={() => { setInput(`Show me ${nudgeName} again`); setNudgeVisible(false); }}><Text style={styles.browseText}>Suggested: Show me {nudgeName} again</Text><Text style={styles.link}>Use suggestion</Text></AgentPressable><AgentPressable agentId="agent.dismiss-suggestion" accessibilityRole="button" accessibilityLabel="Dismiss suggestion" hitSlop={8} onPress={() => setNudgeVisible(false)}><Ionicons name="close" size={18} color="#526c39" /></AgentPressable></View>}
+      {(recoverCardAction || recoverChoice) && <View style={styles.browseNotice}><Text style={styles.browseText}>An earlier cart update may already be in your cart. Check your cart before continuing.</Text><AgentPressable agentId="agent.check-cart" agentLabel="Check your cart button" accessibilityRole="button" disabled={busy || streaming} onPress={resolveLegacyPending}><Text style={styles.link}>{t.openCart}</Text></AgentPressable></View>}
+      {continuationSuggestion && <View style={styles.browseNotice}><AgentPressable agentId="agent.continue-request" agentKind="sensitive" agentLabel="Continue earlier request button" accessibilityRole="button" disabled={busy || streaming} style={{ flex: 1 }} onPress={() => { const suggestion = continuationSuggestion; setContinuationSuggestion(null); continuationRunRef.current(suggestion.id, suggestion.text); }}><Text style={styles.browseText}>{fillCopy(t.continueRequest, { request: continuationSuggestion.label.slice(0, 80) })}</Text></AgentPressable><AgentPressable agentId="agent.dismiss-continue" agentLabel="Dismiss suggestion button" accessibilityRole="button" accessibilityLabel={t.dismissNotice} hitSlop={8} onPress={() => setContinuationSuggestion(null)}><Ionicons name="close" size={18} color="#526c39" /></AgentPressable></View>}
+      {!!error && <View style={styles.errorRow}><Text style={styles.error}>{error}</Text>{micBlocked ? <AgentPressable agentId="agent.open-settings" agentLabel="Open settings button" accessibilityRole="button" onPress={() => { void Linking.openSettings().catch(() => undefined); }}><Text style={styles.link}>{t.openSettings}</Text></AgentPressable> : canRetry ? <AgentPressable agentId="agent.retry-send" agentLabel="Try sending again button" agentKind="sensitive" accessibilityRole="button" onPress={() => send(pending.current?.text)}><Text style={styles.link}>{t.retry}</Text></AgentPressable> : consent === 'loading' ? <AgentPressable agentId="agent.retry-load" agentLabel="Try again button" accessibilityRole="button" onPress={() => { setError(''); setLoadAttempt(value => value + 1); }}><Text style={styles.link}>{t.retry}</Text></AgentPressable> : null}</View>}
+      {thread?.status === 'archived' ? <Text style={styles.status}>{t.archived}</Text> : <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, 10) }]}>{/* agent-exempt: Milo's own microphone control */}<Pressable style={[styles.voiceButton, (dictating || voiceState !== 'idle') && styles.voiceButtonActive]} accessibilityRole="button" accessibilityLabel={dictating ? t.dictationStop : voiceState !== 'idle' ? t.stop : t.voiceWakeHint} onPress={() => (dictationActive() ? void toggleDictation() : void toggleVoice())} onLongPress={() => void toggleDictation()}><Ionicons name={dictating ? 'stop' : voiceState !== 'idle' ? 'mic-off-outline' : 'mic-outline'} size={20} color="#fff" /></Pressable><TextInput ref={chatInputRef} style={styles.input} multiline value={input} onChangeText={setInput} placeholder={t.input} accessibilityLabel={t.input} maxLength={config.maxMessageChars} editable={!streaming && !busy} placeholderTextColor="#98866F" /><Pressable ref={chatSendRef} style={styles.send} accessibilityRole="button" accessibilityLabel={streaming ? t.stop : t.send} disabled={!streaming && !input.trim()} onPress={() => streaming ? void stop() : send()}><Ionicons name={streaming ? 'stop' : 'send'} size={20} color="#fff" /></Pressable></View>}
     </KeyboardAvoidingView>}
     {consent === 'accepted' && thread?.status !== 'archived' ? <MiloOrb state={voiceState} label={voiceLabel} accessibilityLabel={voiceLabel ?? t.voiceWakeHint} onPress={pressOrb} /> : null}
     <AddressPanel visible={addressOpen} seed={addressSeed} onClose={() => setAddressOpen(false)} onAddressSaved={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:true,selected:false});}} onLocationConfirmed={id => {if (continuationRef.current) saveContinuation({...continuationRef.current,addressId:id,waitingForLocation:false,selected:true});}} />
@@ -914,17 +846,17 @@ function AssistantConversation({ userId, locale, initialThreadId, profileName, n
       onCart={() => { const card = decisionCard; setDecisionCard(null); if (card) setTimeout(() => void cardAction(card.cardId, 'open_screen', { screen: 'cart' }), 150); }}
       onProducts={() => { const card = decisionCard; setDecisionCard(null); if (card) setTimeout(() => void cardAction(card.cardId, 'open_screen', { screen: 'products' }), 150); }}
       onSupport={() => { setDecisionCard(null); setTimeout(() => setSupportOpen(true), 150); }} />
-    <BottomSheet visible={historyOpen} onClose={() => setHistoryOpen(false)} title="Chat history" subtitle="Recent chats">
+    <BottomSheet visible={historyOpen} onClose={() => setHistoryOpen(false)} agentCloseId="agent.history-close" title="Chat history" subtitle="Recent chats">
       <View style={{ gap: 8 }}>
-        {chatHistory.map(chat => <Pressable key={chat.id} accessibilityRole="button" style={styles.historyItem} onPress={() => { setHistoryOpen(false); setTimeout(() => router.setParams({ threadId: chat.id, nudgeName: undefined }), 150); }}>
+        {chatHistory.map(chat => <AgentPressable agentId={`agent.history-chat:${chat.id}`} agentLabel={`Open chat ${chat.title || 'New chat'}`} key={chat.id} accessibilityRole="button" style={styles.historyItem} onPress={() => { setHistoryOpen(false); setTimeout(() => router.setParams({ threadId: chat.id, nudgeName: undefined }), 150); }}>
           <Text style={styles.historyTitle}>{chat.title || 'New chat'}</Text>
           <Text style={styles.status}>{new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date(chat.lastMessageAt))}{chat.status === 'active' ? ' · Current' : ''}</Text>
-        </Pressable>)}
+        </AgentPressable>)}
         {!!historyError && <Text style={styles.error}>{historyError}</Text>}
         {!historyBusy && !historyError && !chatHistory.length && <Text style={styles.body}>No chats yet.</Text>}
-        {(historyCursor || historyError) && <Pressable accessibilityRole="button" disabled={historyBusy} style={styles.chip} onPress={() => void loadChatHistory(historyError ? undefined : historyCursor ?? undefined)}><Text style={styles.link}>{historyError ? 'Try again' : 'Load more chats'}</Text></Pressable>}
+        {(historyCursor || historyError) && <AgentPressable agentId="agent.history-more" agentLabel={historyError ? 'Try again button' : 'Load more chats button'} accessibilityRole="button" disabled={historyBusy} style={styles.chip} onPress={() => void loadChatHistory(historyError ? undefined : historyCursor ?? undefined)}><Text style={styles.link}>{historyError ? 'Try again' : 'Load more chats'}</Text></AgentPressable>}
         {historyBusy && <Text style={styles.status}>Loading chats…</Text>}
-        <Pressable accessibilityRole="button" style={styles.chip} onPress={() => { setHistoryOpen(false); setTimeout(() => router.push('/chat-history'), 150); }}><Text style={styles.link}>All chats</Text></Pressable>
+        <AgentPressable agentId="agent.history-all" agentLabel="All chats button" accessibilityRole="button" style={styles.chip} onPress={() => { setHistoryOpen(false); setTimeout(() => router.push('/chat-history'), 150); }}><Text style={styles.link}>All chats</Text></AgentPressable>
       </View>
     </BottomSheet>
   </View>;

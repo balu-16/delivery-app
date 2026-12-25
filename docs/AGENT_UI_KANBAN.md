@@ -1,3 +1,5 @@
+> **Superseded (2026-12-25).** This document predates the audit and fix pass in the root `plan.md`. The current agent design, decisions and status live there; treat this file as history only.
+
 # Milo In-App Agentic UI — Kanban
 
 Branch: `features` (from `main@1b8177e`). Goal: Milo visibly performs tasks

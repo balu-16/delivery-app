@@ -1,9 +1,7 @@
 import type { TransactionContext } from '../../../platform/database/database.js';
 export const PAYOUTS = Symbol('PAYOUTS');
 export interface Payouts {
-  pendingDistances(
-    actorId: string,
-  ): Promise<
+  pendingDistances(actorId: string): Promise<
     Array<{
       earningId: string;
       orderId: string;

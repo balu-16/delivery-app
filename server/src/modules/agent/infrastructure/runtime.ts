@@ -18,7 +18,7 @@ import {
   choiceNeedsRefresh,
   choiceOptions,
   choiceReply,
-  commitChoice,
+  handOffChoice,
   insertChoice,
   parseChoiceAnswer,
   pendingChoice,
@@ -28,6 +28,7 @@ import {
   type ChoiceRow,
 } from './choices.js';
 import { addRequestText } from './choice-answer.js';
+import { productLabel, screenTaskCard } from './screen-task.js';
 import { canonicalProductKey } from './product-resolver.js';
 import { setThreadTitleIfUnset, titleForRequest, verifiedProductInText } from './titles.js';
 import pg from 'pg';
@@ -53,7 +54,7 @@ import type {
 import type { CustomerTracking } from '../../dispatch/contracts/tasks.js';
 import type { Serviceability } from '../../serviceability/contracts/serviceability.js';
 import type { CouponValidation } from '../../coupons/contracts/coupons.js';
-import { createAssistantModel, metaAssistantConfigured } from './llm/llm.factory.js';
+import { configuredModelLabel, createAssistantModel } from './llm/llm.factory.js';
 import { createMetaTranscriber } from './stt/meta-transcribe.js';
 import { normalizeAudioForMetaTranscribe } from './stt/wav.js';
 import { createReadTools } from './read-tools.js';
@@ -68,7 +69,7 @@ import { AgentActions } from './actions.js';
 import { messageDeltaText, normalizeSentenceSpacing, sanitizeAgentText } from './guards.js';
 import { historyTrimming, modelFallback } from './middleware.js';
 import { createNudgeTools } from './nudge-tools.js';
-import { SYSTEM_PROMPT, PROMPT_VERSION } from './prompts/system.base.v3.js';
+import { SYSTEM_PROMPT, PROMPT_VERSION } from './prompts/system.base.v4.js';
 import type { AgentNudges } from './nudges.js';
 import type { AgentRuns, LocalInput, LocalReply } from './runs.js';
 import type { AgentThreads } from './threads.js';
@@ -156,7 +157,7 @@ export class AgentRuntime {
     userText?: string;
     clientMessageId?: string;
   }) {
-    const { model, fallback } = await createAssistantModel(this.config);
+    const { model, fallback, modelLabel } = await createAssistantModel(this.config);
     const kit = new AgentToolKit(context.maxCalls);
     const candidates = new AgentCandidateStore();
     // The model gets the choice tool only when the turn may need it: an
@@ -223,17 +224,7 @@ export class AgentRuntime {
         kit,
       ),
       ...createWriteTools(
-        {
-          ...this.deps,
-          locationRequired: async () =>
-            (
-              await sql<{
-                enabled: boolean;
-              }>`SELECT enabled FROM feature_flags WHERE key='customer_location_required'`.execute(
-                this.deps.db,
-              )
-            ).rows[0]?.enabled === true,
-        },
+        this.deps,
         {
           userId: context.userId,
           threadId: context.threadId,
@@ -285,9 +276,7 @@ export class AgentRuntime {
     return {
       graph,
       kit,
-      modelLabel: metaAssistantConfigured(this.config)
-        ? `meta/${this.config.get('META_MODEL')?.trim() || 'muse-ember-1.1'}`
-        : `${this.config.get('LLM_PROVIDER')}/${this.config.get('LLM_MODEL')}`,
+      modelLabel,
     };
   }
 
@@ -529,25 +518,19 @@ export class AgentRuntime {
         const { variantId, quantity } = answer;
         if (variantId === null || quantity === null)
           return choiceReply(await saveChoiceAnswer(tx, ref, answer, maxQuantity));
-        const { result, replayed } = await commitChoice(this.deps, tx, {
+        // A completed typed answer never writes the cart: it becomes an
+        // on-screen task the customer starts, so the add happens visibly.
+        const { variant, productName } = await handOffChoice(tx, {
           ...ref,
           variantId,
           quantity,
           maxQuantity,
-          answeredInMessage: true,
         });
-        const line = (result as { items?: { variantId: string; name: string }[] })?.items?.find(
-          (item) => item.variantId === variantId,
-        );
+        const item = productLabel(productName, variant.label);
+        const task = `Add ${quantity} × ${item} to the cart`;
         return {
-          text: replayed
-            ? 'That choice was already saved to your cart.'
-            : line?.name
-              ? quantity === 1
-                ? `Added one ${line.name} to your cart.`
-                : `Added ${quantity} of ${line.name} to your cart.`
-              : 'Added that to your cart.',
-          cards: [],
+          text: `Tap Do it on screen and I will add ${quantity === 1 ? 'one' : quantity} ${item} to your cart while you watch.`,
+          cards: [screenTaskCard({ title: 'Add to your cart', description: task, task })],
         };
       });
       this.emitLocal(saved, emit);
@@ -696,7 +679,8 @@ export class AgentRuntime {
       signal = lease.signal;
     const started = Date.now();
     let runId: string | undefined,
-      answer = '';
+      answer = '',
+      usedModel: string | undefined;
     const cards: AgentCard[] = [];
     try {
       const [
@@ -751,6 +735,7 @@ export class AgentRuntime {
         maxOrderPaise,
         maxHistoryTokens,
       });
+      usedModel = modelLabel;
       const stream = await graph.stream(
         { messages: [new HumanMessage({ content: text, id: input.clientMessageId })] },
         {
@@ -792,7 +777,7 @@ export class AgentRuntime {
       const aborted = signal.aborted || (error instanceof Error && error.message === 'RUN_ABORTED');
       const code = agentFailureCode(error, aborted);
       this.logger.error(
-        `${code}: model=${this.config.get('LLM_PROVIDER')}/${this.config.get('LLM_MODEL')} name=${error instanceof Error ? error.name : 'Error'} message=${error instanceof Error ? error.message.slice(0, 240) : 'unknown'}`,
+        `${code}: model=${usedModel ?? configuredModelLabel(this.config)} name=${error instanceof Error ? error.name : 'Error'} message=${error instanceof Error ? error.message.slice(0, 240) : 'unknown'}`,
       );
       await this.runs.finish({
         runId,
@@ -826,7 +811,8 @@ export class AgentRuntime {
       signal = lease.signal;
     const started = Date.now();
     let runId: string | undefined,
-      answer = '';
+      answer = '',
+      usedModel: string | undefined;
     const cards: AgentCard[] = [];
     try {
       const [
@@ -878,6 +864,7 @@ export class AgentRuntime {
         maxOrderPaise,
         maxHistoryTokens,
       });
+      usedModel = modelLabel;
       const stream = await graph.stream(
         new Command({ resume: { draftId: input.draftId, decision: input.decision } }),
         {
@@ -920,7 +907,7 @@ export class AgentRuntime {
       const aborted = signal.aborted || (error instanceof Error && error.message === 'RUN_ABORTED');
       const code = agentFailureCode(error, aborted);
       this.logger.error(
-        `${code}: model=${this.config.get('LLM_PROVIDER')}/${this.config.get('LLM_MODEL')} name=${error instanceof Error ? error.name : 'Error'} message=${error instanceof Error ? error.message.slice(0, 240) : 'unknown'}`,
+        `${code}: model=${usedModel ?? configuredModelLabel(this.config)} name=${error instanceof Error ? error.name : 'Error'} message=${error instanceof Error ? error.message.slice(0, 240) : 'unknown'}`,
       );
       await this.runs.finish({
         runId,

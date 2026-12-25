@@ -12,9 +12,11 @@ import { CardListSkeleton } from '@/components/animations/Skeleton';
 import { useCustomer } from '@/src/store/customer';
 import { UUID_RE } from '@/src/utils/order-groups';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { useAgentScrollView } from '@/src/agent/use-agent-scroll';
 
 export default function EditAddressPage() {
   const insets = useSafeAreaInsets();
+  const agentScroll = useAgentScrollView();
   const params = useLocalSearchParams<{ addressId?: string }>();
   const id = typeof params.addressId === 'string' && UUID_RE.test(params.addressId) ? params.addressId : null;
   const addresses = useCustomer(s => s.addresses);
@@ -28,7 +30,7 @@ export default function EditAddressPage() {
   useAgentTarget('address-edit.review-addresses', { measure: () => measureNode(reviewRef.current), activate: () => router.push('/addresses'), meta: { label: 'Review addresses button', kind: 'button' } });
 
   if (!id) return (
-    <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+    <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
       <PageHeader title="Edit address" />
       <Card><AppText style={shared.body}>Address not found.</AppText><View ref={backRef}><Button label="Back to Addresses" variant="soft" size="sm" onPress={() => router.replace('/addresses')} /></View></Card>
     </ScrollView></Screen>
@@ -36,7 +38,7 @@ export default function EditAddressPage() {
 
   const existing = addresses.find(a => a.id === id);
   if (!existing) return (
-    <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+    <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
       <PageHeader title="Edit address" />
       <CardListSkeleton count={1} label="Loading address" />
     </ScrollView></Screen>
@@ -64,7 +66,7 @@ export default function EditAddressPage() {
 
   return (
     <Screen>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <ScrollView {...agentScroll.props} keyboardShouldPersistTaps="handled" contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Edit address" sub={existing.line1} />
         {!!notice && <Card><AppText style={shared.body}>{notice}</AppText></Card>}
         {!!error && <Card><AppText style={shared.body}>{error}</AppText><View ref={reviewRef}><Button label="Review addresses" variant="soft" size="sm" onPress={() => router.push('/addresses')} /></View></Card>}

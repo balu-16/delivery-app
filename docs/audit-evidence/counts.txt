@@ -1,0 +1,260 @@
+== routes (find app -type f)
+app/addresses/[addressId]/edit.tsx
+app/addresses/[addressId]/location.tsx
+app/addresses/index.tsx
+app/addresses/new.tsx
+app/agent.tsx
+app/backend-preview.tsx
+app/chat-history.tsx
+app/+html.tsx
+app/index.tsx
+app/_layout.tsx
+app/notifications.tsx
+app/orders/[orderId].tsx
+app/product/[id].tsx
+app/referrals.tsx
+app/support/index.tsx
+app/support/[ticketId].tsx
+app/(tabs)/cart.tsx
+app/(tabs)/home.tsx
+app/(tabs)/_layout.tsx
+app/(tabs)/my-dairy.tsx
+app/(tabs)/products.tsx
+app/(tabs)/profile.tsx
+app/wallet.tsx
+
+== global line counts (app + components)
+onPress|Pressable|Touchable lines: 411
+onPress= occurrences: 249
+CTRL occurrences: 266
+REG occurrences: 199
+useAgentScroller call sites: 2
+Alert.alert / Share.share sites: 5
+
+== per file: CTRL SCRL OVLY GEST REG onPress= (files with any hit)
+app/addresses/[addressId]/edit.tsx                           2   3   0   0   2   2
+app/addresses/[addressId]/location.tsx                       3   3   0   0   3   3
+app/addresses/index.tsx                                      6   2   1   0   5   6
+app/addresses/new.tsx                                        1   1   0   0   1   1
+app/agent.tsx                                               27   2   2   1   2  26
+app/chat-history.tsx                                         3   2   0   0   3   3
+app/index.tsx                                                3   2   0   1   0   3
+app/notifications.tsx                                        3   2   0   0   3   3
+app/orders/[orderId].tsx                                     9   6   0   0   9   9
+app/product/[id].tsx                                         6   5   0   0  10   6
+app/referrals.tsx                                           12   2   2   0  10   9
+app/support/index.tsx                                        4   2   0   0   4   3
+app/support/[ticketId].tsx                                   4   3   0   0   4   3
+app/(tabs)/cart.tsx                                         26   3   0   0  24  25
+app/(tabs)/_layout.tsx                                       0   0   0   1   0   0
+app/(tabs)/my-dairy.tsx                                      6   3   0   0   7   7
+app/(tabs)/profile.tsx                                      10   2   2   0  10  17
+app/wallet.tsx                                               2   2   0   0   2   2
+components/connected/AddressForm.tsx                        12   0   0   0  12   6
+components/connected/AddressPanel.tsx                       19   1   1   0  19  13
+components/connected/AgentActionOverlay.tsx                  2   0   1   0   0   2
+components/connected/AssistantCard.tsx                      12   0   0   0   5  12
+components/connected/AssistantDecisionSheet.tsx              6   0   1   0   6   6
+components/connected/AssistantHelpSheet.tsx                  4   0   1   0   4   3
+components/connected/AuthGate.tsx                           20   1   0   0   0  13
+components/connected/BackButton.tsx                          1   0   0   0   1   1
+components/connected/Catalog.tsx                            24   5   1   0  21  26
+components/connected/DeliveryMap.tsx                         0   2   0   0   0   0
+components/connected/MiloOrb.tsx                             1   0   0   0   0   1
+components/connected/PageHeader.tsx                          1   0   0   0   0   1
+components/connected/ProductTile.tsx                         3   0   0   0   3   3
+components/connected/ProfileCoverEditor.tsx                  9   1   1   0   9   9
+components/connected/PushNotifications.tsx                   3   0   0   0   3   3
+components/connected/Shared.tsx                              1   0   0   0   1   1
+components/connected/VoiceOverlay.tsx                        1   0   0   0   0   1
+components/home/FarmPromo.tsx                                1   0   0   0   0   1
+components/navigation/TabBar.tsx                             2   0   0   1   5   2
+components/product/ProductGallery.tsx                        1   2   0   1   1   1
+components/product/RatingStars.tsx                           1   0   0   0   1   1
+components/product/ReviewsSection.tsx                        3   0   0   0   4   2
+components/product/SimilarProducts.tsx                       0   1   0   0   0   0
+components/product/VariantDropdown.tsx                       2   0   1   0   2   2
+components/ui/BottomSheet.tsx                                2   1   1   3   1   2
+components/ui/Button.tsx                                     2   0   0   0   0   2
+components/ui/Chip.tsx                                       1   0   0   0   0   1
+components/ui/PermissionPromptHost.tsx                       3   0   1   0   2   3
+components/ui/QuantityStepper.tsx                            2   0   0   0   0   2
+
+== registered agent ids (static string ids only)
+address.add-new
+address.cancel
+address.confirm-location
+address.confirm-use-location
+address.contact
+address-edit.back
+address-edit.review-addresses
+addresses.add-new
+address.got-it
+address.line1
+address.line2
+address-new.got-it
+address.not-now
+address.open-settings
+address.phone
+address.pincode
+address.place-search
+address.privacy-link
+address.save
+address.search-retry
+address.use-location
+agent.chat-input
+agent.chat-send
+assistant-decision.ask-support
+assistant-decision.back-to-order
+assistant-decision.browse-products
+assistant-decision.choose-address
+assistant-decision.online-info
+assistant-decision.review-cart
+assistant-help.back-to-chat
+assistant-help.input
+assistant-help.send
+assistant-help.view-support
+cart.browse-farm
+cart.change-address
+cart.confirm-location
+cart.coupon-apply
+cart.coupon-input
+cart.online-payments
+cart.place-order
+cart.remove-coupon
+cart.retry-fees
+cart.retry-placement
+cart.retry-save
+cart.review
+cart.screen
+cart.see-offers
+cart.view-order
+cart.view-orders
+catalog.announcement
+catalog.go-cart
+catalog.go-cart-pending
+catalog.load-more
+catalog.refresh-products
+catalog.retry-addressed
+catalog.retry-browse
+catalog.retry-favorites
+catalog.retry-grid
+catalog.retry-loading
+catalog.search
+catalog.show-more
+chat-history.load-more
+chat-history.retry
+error
+error-banner.dismiss
+header.chat
+header.location
+header.notifications
+header.profile
+home.offers
+location-confirm.confirm
+location-confirm.not-now
+location-confirm.use-current
+my-dairy.explore
+my-dairy.load-more
+my-dairy.preview-view-order
+my-dairy.retry
+notifications.mark-all-read
+notifications.push-assistant-toggle
+notifications.push-disable
+notifications.push-enable
+notifications.retry
+orders.back-to-my-dairy
+orders.cancel
+orders.cancel-confirm
+orders.contact-support
+orders.delivery-code
+orders.keep-order
+orders.reorder
+orders.retry
+orders.support-help
+permission.allow
+permission.decline
+product-detail.add
+product-detail.back
+product-detail.choose-address
+product-detail.description
+product-detail.favorite
+product-detail.price
+product-detail.qty-minus
+product-detail.qty-plus
+product-detail.rating-summary
+product-detail.retry
+product-detail.review-comment
+product-detail.reviews-load-more
+product-detail.review-submit
+product-detail.variant-picker
+product-detail.view-cart
+profile.change-cover
+profile-cover.center
+profile-cover.choose-photo
+profile-cover.close
+profile-cover.reload
+profile-cover.restore-default
+profile-cover.save
+profile-cover.zoom-in
+profile-cover.zoom-out
+profile.edit
+profile.edit-name
+profile.language-english
+profile.referral-banner
+profile.save
+profile.settings
+profile.signout
+profile.withdraw-consent
+referrals.copy-code
+referrals.create-invite
+referrals.filter-pending
+referrals.filter-successful
+referrals.load-more
+referrals.private-note
+referrals.retry-history
+referrals.retry-view
+referrals.share
+sheet.add
+sheet.details
+support.message
+support.retry
+support.send
+support-ticket.back-to-help
+support-ticket.reply-input
+support-ticket.retry
+support-ticket.send
+tab.cart
+tab.home
+tab.milo
+tab.products
+tab.profile
+wallet.retry-activity
+wallet.retry-balance
+
+== sensitive registrations (kind: 'sensitive' or .save/.send ids)
+app/addresses/[addressId]/location.tsx:75
+app/addresses/index.tsx:24
+app/agent.tsx:437
+app/orders/[orderId].tsx:196
+app/orders/[orderId].tsx:197
+app/referrals.tsx:210
+app/support/index.tsx:56
+app/support/[ticketId].tsx:81
+app/(tabs)/cart.tsx:163
+app/(tabs)/cart.tsx:172
+app/(tabs)/profile.tsx:267
+app/(tabs)/profile.tsx:269
+components/connected/AddressForm.tsx:195
+components/connected/AddressPanel.tsx:220
+components/connected/AddressPanel.tsx:226
+components/connected/AssistantCard.tsx:75
+components/connected/AssistantCard.tsx:76
+components/connected/AssistantHelpSheet.tsx:37
+components/connected/ProfileCoverEditor.tsx:342
+components/product/ReviewsSection.tsx:76
+components/ui/PermissionPromptHost.tsx:72
+components/ui/PermissionPromptHost.tsx:73
+
+== coverage-guard tests (expect: none before Wave 1)
+none

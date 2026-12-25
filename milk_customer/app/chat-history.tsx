@@ -13,6 +13,7 @@ import { agentClient } from '@/src/agent/client';
 import { useRefresh } from '@/hooks/useRefresh';
 import type { AgentThreadSummary } from '@/src/agent/types';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { pickLabel, useAgentScrollView } from '@/src/agent/use-agent-scroll';
 
 /** Conversation row: registers as a screen-agent target while listed. */
 function ChatHistoryRow({ chat, onOpen }: { chat: AgentThreadSummary; onOpen: (id: string) => void }) {
@@ -62,9 +63,10 @@ export default function ChatHistoryPage() {
   useAgentTarget('chat-history.retry', { measure: () => measureNode(retryRef.current), activate: () => { void load(); }, meta: { label: 'Try again loading chats button', kind: 'button' } });
   useAgentTarget('chat-history.load-more', { measure: () => measureNode(loadMoreRef.current), activate: () => { void load(error ? undefined : cursor ?? undefined); }, meta: { label: error ? 'Try again loading more chats button' : 'Load more chats button', kind: 'button' } });
 
+  const agentScroll = useAgentScrollView({ listId: 'chat-history', items: chats.map(item => ({ key: item.id, label: pickLabel(item) || 'Chat' })), targetIdFor: (key) => `chat-history.chat:${key}` });
   return (
     <Screen>
-      <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
+      <ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
         <PageHeader title="All chats" sub="Your assistant conversations" onBack={() => router.canGoBack() ? router.back() : router.replace('/agent')} />
         {busy && chats.length === 0 ? <CardListSkeleton count={3} label="Loading chats" /> : chats.length === 0 && !busy && !error ? <AppText style={shared.muted}>No chats yet.</AppText> : null}
         {chats.map(chat => <ChatHistoryRow key={chat.id} chat={chat} onOpen={open} />)}

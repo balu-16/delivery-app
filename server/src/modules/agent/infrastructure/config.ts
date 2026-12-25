@@ -39,14 +39,23 @@ export class AgentConfiguration {
     return Boolean(this.runtime.get('OPENAI_API_KEY'));
   }
 
+  /** Kill switch, provider configuration and the `agent_enabled` flag. */
+  async enabled(): Promise<boolean> {
+    return this.configured() && (await this.config.flag('agent_enabled'));
+  }
+
   async view(_locale: AgentLocale = 'en'): Promise<AgentConfigView> {
-    const enabled = this.configured() && (await this.config.flag('agent_enabled'));
+    const [enabled, screenImageMode] = await Promise.all([
+      this.enabled(),
+      this.config.get('agent_screen_image_mode'),
+    ]);
     return {
       enabled,
       suggestedPrompts: prompts.en,
       maxMessageChars: 2000,
       disclosureVersion: AGENT_DISCLOSURE_VERSION,
       supportedLocales: ['en'],
+      screenImageMode,
     };
   }
 }

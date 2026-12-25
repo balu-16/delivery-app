@@ -33,6 +33,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -47,7 +48,13 @@ import {
   type AgentLocale,
   type AgentOperations,
 } from '../../../modules/agent/contracts/agent.js';
-import { ScreenStepService } from '../../../modules/agent/infrastructure/screen-step.js';
+import {
+  SCREEN_ACTIONS,
+  SCREEN_FAILURES,
+  SCREEN_IMAGE_MODES,
+  SCREEN_STEP,
+  type ScreenStepOperations,
+} from '../../../modules/agent/contracts/screen-step.js';
 import { DomainErrorInterceptor } from '../../domain-errors.js';
 
 class LocaleQuery {
@@ -148,7 +155,27 @@ class ScreenStepDto {
   @IsOptional()
   @IsIn(['en', 'hi', 'te'])
   locale?: AgentLocale;
-  @ApiProperty({ type: 'object', additionalProperties: true })
+  @ApiPropertyOptional({ format: 'uuid', description: 'Client run id (uuid v4) for this task' })
+  @IsOptional()
+  @IsUUID('4')
+  runId?: string;
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 0,
+    maximum: 50,
+    description: 'Zero-based step in the run',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(50)
+  stepIndex?: number;
+  @ApiProperty({
+    type: 'object',
+    additionalProperties: true,
+    description:
+      'route (<=128) + elements (<=80; id, label, kind, rect, route?, hasActivate?, hasSetText?, hasSubmit?, hasFocus?, state?{disabled,selected,checked,expanded,busy}, value? <=200) + lists? (<=8; listId, total?, visibleStart?, visibleEnd?, items <=30 of {key,label})',
+  })
   @IsObject()
   snapshot!: Record<string, unknown>;
   @ApiPropertyOptional({ type: 'array', items: { type: 'object', additionalProperties: true } })
@@ -165,7 +192,7 @@ class ScreenStepDto {
   imageBase64?: string;
 }
 class ScreenDecisionDto {
-  @ApiProperty({ enum: ['tap', 'type', 'submit', 'navigate', 'scroll', 'ask', 'done'] })
+  @ApiProperty({ enum: [...SCREEN_ACTIONS] })
   action!: string;
   @ApiPropertyOptional({ type: String, nullable: true })
   targetId?: string | null;
@@ -175,6 +202,17 @@ class ScreenDecisionDto {
   route?: string | null;
   @ApiPropertyOptional({ type: String, nullable: true })
   say?: string | null;
+  @ApiPropertyOptional({ enum: ['up', 'down'], description: 'scroll only' })
+  direction?: 'up' | 'down';
+  @ApiPropertyOptional({ type: String, description: 'scrollTo only' })
+  listId?: string;
+  @ApiPropertyOptional({ type: String, description: 'scrollTo only: item key in that list' })
+  key?: string;
+  @ApiPropertyOptional({
+    enum: [...SCREEN_FAILURES],
+    description: 'Present when a done decision is a failure, not a completed task',
+  })
+  failure?: string;
 }
 class AgentConfigDto {
   @ApiProperty() enabled!: boolean;
@@ -182,6 +220,11 @@ class AgentConfigDto {
   @ApiProperty() maxMessageChars!: number;
   @ApiProperty() disclosureVersion!: string;
   @ApiProperty({ isArray: true, enum: ['en', 'hi', 'te'] }) supportedLocales!: AgentLocale[];
+  @ApiProperty({
+    enum: [...SCREEN_IMAGE_MODES],
+    description: 'off: never capture or send screen-step screenshots',
+  })
+  screenImageMode!: string;
 }
 
 @Controller('v1/customer/agent')
@@ -195,7 +238,7 @@ export class CustomerAgentController {
 
   constructor(
     @Inject(AGENT_OPERATIONS) private readonly agent: AgentOperations,
-    @Inject(ScreenStepService) private readonly screenStepService: ScreenStepService,
+    @Inject(SCREEN_STEP) private readonly screenSteps: ScreenStepOperations,
   ) {}
 
   @Get('config')
@@ -437,14 +480,37 @@ export class CustomerAgentController {
   @HttpCode(200)
   @ApiOperation({ operationId: 'customerAgentScreenStep' })
   @ApiResponse({ status: 200, type: ScreenDecisionDto })
-  screenStep(@Body() body: ScreenStepDto) {
-    return this.screenStepService.decide({
-      task: body.task,
-      locale: body.locale,
-      imageBase64: body.imageBase64,
-      snapshot: body.snapshot as never,
-      history: body.history as never,
-    });
+  async screenStep(
+    @CurrentPrincipal() principal: Principal,
+    @Body() body: ScreenStepDto,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ) {
+    // Cancel the model call when the client goes away. The response socket
+    // is the disconnect signal: on Node >= 16 the request stream's own
+    // 'close' fires as soon as the body has been read.
+    const abort = new AbortController();
+    const onClose = () => {
+      if (!reply.raw.writableEnded) abort.abort();
+    };
+    reply.raw.on('close', onClose);
+    if (reply.raw.destroyed) abort.abort();
+    try {
+      return await this.screenSteps.step(
+        principal.userId,
+        {
+          task: body.task,
+          locale: body.locale,
+          runId: body.runId,
+          stepIndex: body.stepIndex,
+          imageBase64: body.imageBase64,
+          snapshot: body.snapshot as never,
+          history: body.history as never,
+        },
+        abort.signal,
+      );
+    } finally {
+      reply.raw.off('close', onClose);
+    }
   }
 
   @Post('messages/:messageId/feedback')

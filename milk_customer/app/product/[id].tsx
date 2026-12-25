@@ -23,6 +23,7 @@ import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
 import { UUID_RE } from '@/src/utils/order-groups';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { useAgentScrollView } from '@/src/agent/use-agent-scroll';
 
 /**
  * Sticky-bar / stepper UX model (ONE coherent model, Phase 6):
@@ -37,6 +38,7 @@ import { measureNode, useAgentTarget } from '@/store/agentUiStore';
  */
 export default function ProductDetailPage() {
   const insets = useSafeAreaInsets();
+  const agentScroll = useAgentScrollView();
   const params = useLocalSearchParams<{ id?: string; variantId?: string }>();
   const productId = typeof params.id === 'string' && UUID_RE.test(params.id) ? params.id : null;
   const variantId = typeof params.variantId === 'string' && UUID_RE.test(params.variantId) ? params.variantId : null;
@@ -172,7 +174,7 @@ export default function ProductDetailPage() {
 
   if (!productId) {
     return (
-      <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Product" onBack={() => router.canGoBack() ? router.back() : router.replace('/products')} />
         <Card><AppText style={shared.body}>This product could not be opened.</AppText></Card>
       </ScrollView></Screen>
@@ -181,7 +183,7 @@ export default function ProductDetailPage() {
 
   if (loading && !item) {
     return (
-      <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Product" fallbackHref="/products" />
         <CardListSkeleton count={2} label="Loading product" />
       </ScrollView></Screen>
@@ -190,7 +192,7 @@ export default function ProductDetailPage() {
 
   if (error && !item) {
     return (
-      <Screen><ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
+      <Screen><ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12 }]} showsVerticalScrollIndicator={false}>
         <PageHeader title="Product" fallbackHref="/products" />
         <Card><AppText style={shared.body}>Couldn’t load this product.</AppText><View ref={detailRetryRef}><Button label="Try again" variant="soft" size="sm" onPress={() => setRetryCount(c => c + 1)} /></View></Card>
       </ScrollView></Screen>
@@ -240,7 +242,7 @@ export default function ProductDetailPage() {
   return (
     <Screen>
       <View style={{ flex: 1 }}>
-        <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: 150 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
+        <ScrollView {...agentScroll.props} contentContainerStyle={[styles.scroll, { paddingBottom: 150 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
           <View style={styles.hero}>
             <ProductGallery images={item.images ?? []} name={item.name} height={320} />
             <Pressable ref={detailBackRef} style={[styles.circleOverlay, { top: insets.top + 12, left: 12 }]} onPress={() => router.canGoBack() ? router.back() : router.replace('/products')} accessibilityRole="button" accessibilityLabel="Go back">

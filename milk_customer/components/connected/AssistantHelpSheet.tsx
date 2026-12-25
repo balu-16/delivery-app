@@ -32,11 +32,11 @@ export function AssistantHelpSheet({ visible, onClose }: { visible: boolean; onC
   const sendRef = useRef<ComponentRef<typeof View>>(null);
   const viewSupportRef = useRef<ComponentRef<typeof View>>(null);
   const backToChatRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget('assistant-help.input', { measure: () => measureNode(inputRef.current), focus: () => inputRef.current?.focus(), setText: (value) => setBody(value.slice(0, 2000)), meta: { label: 'Support request box', kind: 'input' } });
+  useAgentTarget('assistant-help.input', { measure: () => measureNode(inputRef.current), focus: () => inputRef.current?.focus(), setText: (value) => setBody(value.slice(0, 2000)), meta: { label: 'Support request box', kind: 'input', value: body }, overlay: true });
   // SENSITIVE: sending a support request is final — measure only, a human taps it.
-  useAgentTarget('assistant-help.send', { measure: () => measureNode(sendRef.current), meta: { label: 'Send support request button', kind: 'sensitive' } });
-  useAgentTarget('assistant-help.view-support', { measure: () => measureNode(viewSupportRef.current), activate: () => { close(); router.push({ pathname: '/profile', params: { open: 'support' } }); }, meta: { label: 'View support requests button', kind: 'button' } });
-  useAgentTarget('assistant-help.back-to-chat', { measure: () => measureNode(backToChatRef.current), activate: close, meta: { label: 'Back to chat button', kind: 'button' } });
+  useAgentTarget('assistant-help.send', { measure: () => measureNode(sendRef.current), meta: { label: 'Send support request button', kind: 'sensitive' }, overlay: true });
+  useAgentTarget('assistant-help.view-support', { measure: () => measureNode(viewSupportRef.current), activate: () => { close(); router.push({ pathname: '/profile', params: { open: 'support' } }); }, meta: { label: 'View support requests button', kind: 'button' }, overlay: true });
+  useAgentTarget('assistant-help.back-to-chat', { measure: () => measureNode(backToChatRef.current), activate: close, meta: { label: 'Back to chat button', kind: 'button' }, overlay: true });
   return <BottomSheet visible={visible} onClose={close} agentCloseId="assistant-help.close" title="Ask our support team" keyboardAware>
     <View style={{ gap: 12 }}>
       {sent ? <>

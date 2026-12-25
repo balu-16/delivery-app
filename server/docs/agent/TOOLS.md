@@ -23,16 +23,32 @@ and audited with `source: 'AGENT'`.
 | `get_policy_text` | `topic` enum | app-config composed `policy.ts` | fees/timings/refunds rendered from configured values; subscriptions/wallet answer honestly |
 | `get_wallet_summary` | – | `WALLET_VIEWS.balances` | cash + promo only |
 
+## Proposals (T1 — validate, then hand the change to the visible screen)
+
+These tools never write. Each validates its input against real data and
+returns `{ proposed: true, note }`; the customer starts the change from a
+card and either completes a prefilled screen or watches the on-screen agent
+(`POST /v1/customer/agent/screen-step`) do it, tapping every final button
+(Save, Send, Place order) themselves. Unit guard:
+`test/unit/agent/write-proposals.spec.ts`.
+
+| Tool | Args | Validation | Card |
+| --- | --- | --- | --- |
+| `save_address` | supplied street, PIN, contact name and mobile | every field must appear in this conversation and the customer must ask to save | `info` → `open_screen {screen:'addresses', line1, line2?, pincode, contact, phone}` |
+| `set_cart_item_qty` | `variantId`, `quantity 0..max`, `addressId?` | same-message candidate / cross-turn mention checks as card writes; quantity and owned address | `screen_task` ("Set … to N in the cart", "Add N × … to the cart", "Remove … from the cart") |
+| `clear_cart` | – | cart must have lines (empty → `proposed:false`) | `screen_task` ("Remove every item from the cart") |
+| `select_address_for_order` | `addressId` | owned saved address | `screen_task` ("Choose the delivery address …") |
+| `report_order_issue` | `category` enum, `orderId?`, `description<=1000` | sanitised description | `screen_task` ("Open order … and report this problem to support: …") |
+| `escalate_to_human` | `orderId?`, `summary<=1000` | sanitised summary | `info` → `open_screen {screen:'support', message, orderId?}` |
+
+A typed answer that completes a `cart_choice` card is handed off the same
+way (`screen_task`, choice closed as `superseded`). The card-action endpoint
+(`POST …/threads/:threadId/actions`) still commits taps from older clients.
+
 ## Writes (T1)
 
 | Tool | Args | Backing use-case | Notes |
 | --- | --- | --- | --- |
-| `save_address` | supplied street, PIN, contact name and mobile | `ADDRESSES.create` | only after an explicit request with all fields in the current user message; saves without a location and asks for confirmation only when required by the admin's location setting |
-| `set_cart_item_qty` | `variantId`, `quantity 0..max`, `addressId?` | `CART_SERVICE.putItem` (absolute) | audited `AGENT_CART_CHANGED` |
-| `clear_cart` | – | `CART_SERVICE.deleteCart` | audited `AGENT_CART_CLEARED`; no-op on empty cart |
-| `select_address_for_order` | `addressId` | `CART_SERVICE.getOrCreateActiveCart` | rebinds store, returns re-evaluated issues; audited `AGENT_CART_ADDRESS` |
-| `report_order_issue` | `category` enum, `orderId?`, `description<=1000` | `SUPPORT.create` (reference `agent:{thread}:{callId}`) | ticket id only |
-| `escalate_to_human` | `orderId?`, `summary<=1000` | `SUPPORT.create` (`escalation`) | sanitised summary |
 | `set_reorder_nudges` | `enabled` | `agent_nudge_preferences` upsert | audited `AGENT_NUDGE_PREFERENCE` |
 
 ## Confirmations (T2 — draft → card → `interrupt()` → execute stored payload)

@@ -84,7 +84,12 @@ export class ScriptedChatModel extends BaseChatModel {
                 'Please choose the milk you want from the product card, then ask me to place the order.',
               );
       } else if (humanText === 'order 2 milk' && toolName === 'set_cart_item_qty')
-        message = call('place_order');
+        // Cart tools only propose an on-screen task; nothing is in the cart yet.
+        message = new AIMessage(
+          result.data?.proposed === true
+            ? 'Tap Do it on screen and I will add the milk to your cart.'
+            : 'I could not prepare that cart change.',
+        );
       else if (toolName === 'place_order')
         message = new AIMessage(
           result.data?.status === 'executed'

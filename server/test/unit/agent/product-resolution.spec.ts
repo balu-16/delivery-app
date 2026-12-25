@@ -325,7 +325,7 @@ describe('assistant buttermilk regression', () => {
     expect(mentionSurvivesLongerNameStrip('add curd', ['Butter'], longer)).toBe(false);
   });
 
-  test('the resolved Buttermilk variant passes validation', async () => {
+  test('the resolved Buttermilk variant passes validation and becomes an on-screen task', async () => {
     const store = new AgentCandidateStore();
     await searchTool(previewDeps(), {
       userText: 'Add butter milk to my cart',
@@ -334,19 +334,28 @@ describe('assistant buttermilk regression', () => {
     }).invoke({ query: 'butter milk' }, { toolCallId: 'search-1' });
     const execute = jest.fn(async () => ({ version: 2 }));
     const transaction = jest.fn(() => ({ execute }));
+    const putItem = jest.fn();
+    const events: { event: string; data?: { type?: string; payload?: { task?: string } } }[] = [];
     const outcome = JSON.parse(
       await writeTool(
-        { db: { transaction }, cart: {} },
+        { db: { transaction }, cart: { putItem } },
         'msg-1',
         store,
         'Add 1 bottle of butter milk',
       ).invoke(
         { variantId: BUTTERMILK, quantity: 1, displayedUnitPricePaise: '2500' },
-        { toolCallId: 'write-1' },
+        { toolCallId: 'write-1', writer: (event) => events.push(event as never) },
       ),
     );
-    expect(outcome).toMatchObject({ ok: true, data: { version: 2 } });
-    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({
+      ok: true,
+      data: { proposed: true, task: 'Add 1 × Buttermilk 500 ml to the cart' },
+    });
+    expect(transaction).not.toHaveBeenCalled();
+    expect(putItem).not.toHaveBeenCalled();
+    const card = events.find((event) => event.event === 'card');
+    expect(card?.data?.type).toBe('screen_task');
+    expect(card?.data?.payload?.task).toBe('Add 1 × Buttermilk 500 ml to the cart');
   });
 
   test('a recognized product still needs an explicit quantity for a model cart write', async () => {

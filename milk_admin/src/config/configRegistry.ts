@@ -118,6 +118,8 @@ export const SETTINGS: ConfigSetting[] = [
   { key: 'agent_max_steps_per_run', group: 'Support and communications', label: 'Assistant steps per run', hint: 'Maximum steps in one assistant run', kind: 'integer', effect: 'Assistant' },
   { key: 'agent_daily_turn_limit_per_user', group: 'Support and communications', label: 'Assistant messages per day', hint: 'Maximum per customer', kind: 'integer', effect: 'Assistant' },
   { key: 'agent_daily_token_budget_per_user', group: 'Support and communications', label: 'Assistant token budget per day', hint: 'Maximum tokens per customer per day', kind: 'integer', effect: 'Assistant' },
+  { key: 'agent_daily_screen_steps_per_user', group: 'Support and communications', label: 'Milo on-screen steps per day', hint: 'Maximum screen-agent steps per customer per day', kind: 'integer', effect: 'Assistant' },
+  { key: 'agent_screen_image_mode', group: 'Support and communications', label: 'Milo screenshots', hint: 'off = only element labels leave the phone; primary_only = screenshots go to the primary AI model', kind: 'enum', effect: 'Assistant', options: ['off', 'primary_only'] },
   { key: 'agent_max_order_value_paise', group: 'Support and communications', label: 'Assistant order value cap', hint: 'Largest order the assistant may place', kind: 'money', units: '₹', effect: 'Assistant' },
   { key: 'agent_max_qty_per_line', group: 'Support and communications', label: 'Assistant quantity cap', hint: 'Maximum quantity per line the assistant may order', kind: 'integer', effect: 'Assistant' },
   { key: 'agent_history_max_tokens', group: 'Support and communications', label: 'Assistant history size', hint: 'Maximum tokens of history kept per thread', kind: 'integer', effect: 'Assistant' },
@@ -340,6 +342,7 @@ export const INTEGER_RANGES: Record<string, [number, number]> = {
   reportDownloadTtlSeconds: [30, 300], notificationRetentionDays: [1, 3650],
   agent_max_tool_calls_per_turn: [1, 100], agent_max_steps_per_run: [1, 200],
   agent_daily_token_budget_per_user: [1, 10000000], agent_max_qty_per_line: [1, 1000],
+  agent_daily_screen_steps_per_user: [1, 10000],
   agent_history_max_tokens: [256, 100000], agent_thread_retention_days: [1, 365],
   agent_confirm_ttl_seconds: [30, 86400], referralCreditExpiryMonths: [1, 12],
 }

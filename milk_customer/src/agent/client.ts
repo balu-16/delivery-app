@@ -9,12 +9,17 @@ const root = '/v1/customer/agent';
 const path = (threadId: string) => `${root}/threads/${encodeURIComponent(threadId)}`;
 export { agentTurnBlocker, type AgentTurnBlocker } from './turn-guard';
 
+/** Raw screen-step decision; the loop validates it (normalizeDecision). */
 export interface ScreenStepWireDecision {
   action: string;
   targetId?: string;
   text?: string;
   route?: string;
   say?: string;
+  direction?: 'up' | 'down';
+  listId?: string;
+  key?: string;
+  failure?: string;
 }
 async function request<T>(suffix: string, method: 'GET' | 'POST' | 'DELETE' = 'GET', body?: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
   return customerRequest<T>(`${root}${suffix}`, { token: await accessToken(), method, ...(body === undefined ? {} : { body }), ...(signal ? { signal } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
@@ -38,7 +43,7 @@ export const agentClient = {
     stream(`${path(threadId)}/resume`, { draftId, decision, locale, clientActionId }, signal, onEvent),
   currentRun: (threadId: string) => request<AgentRun | null>(`/threads/${encodeURIComponent(threadId)}/runs/current`),
   transcribe: (audioBase64: string) => request<{ text: string }>('/transcribe', 'POST', { audioBase64 }),
-  screenStep: async (payload: { task: string; locale?: AgentLocale; snapshot: unknown; history?: unknown[]; imageBase64?: string }, signal?: AbortSignal) => {
+  screenStep: async (payload: { task: string; locale?: AgentLocale; snapshot: unknown; history?: unknown[]; imageBase64?: string; runId?: string; stepIndex?: number }, signal?: AbortSignal) => {
     // Vision+reasoning steps routinely exceed the 12s default request
     // timeout — allow up to a minute. The 60s client timeout must stay
     // ABOVE the server ladder sum (18s + 12s + 12s = 42s); the caller's

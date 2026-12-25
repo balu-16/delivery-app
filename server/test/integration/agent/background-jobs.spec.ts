@@ -43,7 +43,7 @@ beforeAll(async () => {
     (${stranger}::uuid,'CUSTOMER',${`background-${stranger}`},${`${stranger}@example.test`},'Other',true)`.execute(
     db.db,
   );
-  await sql`INSERT INTO consents(user_id,type,version) VALUES(${customer}::uuid,'ai_assistant','1')`.execute(
+  await sql`INSERT INTO consents(user_id,type,version) VALUES(${customer}::uuid,'ai_assistant','2')`.execute(
     db.db,
   );
   await sql`INSERT INTO feature_flags(key,enabled) VALUES('agent_enabled',true) ON CONFLICT(key) DO UPDATE SET enabled=true`.execute(

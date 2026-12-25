@@ -76,9 +76,9 @@ function CropPreview({
   const zoomOutRef = useRef<ComponentRef<typeof View>>(null);
   const zoomInRef = useRef<ComponentRef<typeof View>>(null);
   const centerRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget('profile-cover.zoom-out', { measure: () => measureNode(zoomOutRef.current), activate: () => { if (!disabled && crop.zoom > 1) zoom(-0.25); }, meta: { label: 'Zoom cover out button', kind: 'button' } });
-  useAgentTarget('profile-cover.zoom-in', { measure: () => measureNode(zoomInRef.current), activate: () => { if (!disabled && crop.zoom < COVER_MAX_ZOOM) zoom(0.25); }, meta: { label: 'Zoom cover in button', kind: 'button' } });
-  useAgentTarget('profile-cover.center', { measure: () => measureNode(centerRef.current), activate: () => { if (!disabled) onChange(CENTERED_CROP); }, meta: { label: 'Center cover photo button', kind: 'button' } });
+  useAgentTarget('profile-cover.zoom-out', { measure: () => measureNode(zoomOutRef.current), activate: () => { if (!disabled && crop.zoom > 1) zoom(-0.25); }, meta: { label: 'Zoom cover out button', kind: 'button' }, overlay: true });
+  useAgentTarget('profile-cover.zoom-in', { measure: () => measureNode(zoomInRef.current), activate: () => { if (!disabled && crop.zoom < COVER_MAX_ZOOM) zoom(0.25); }, meta: { label: 'Zoom cover in button', kind: 'button' }, overlay: true });
+  useAgentTarget('profile-cover.center', { measure: () => measureNode(centerRef.current), activate: () => { if (!disabled) onChange(CENTERED_CROP); }, meta: { label: 'Center cover photo button', kind: 'button' }, overlay: true });
   const accessibilityMoves: Record<string, [number, number]> = {
     left: [24, 0],
     right: [-24, 0],
@@ -169,6 +169,7 @@ function CropPreview({
 function CoverPresetButton({ presetId, title, image, selected, disabled, onChoose }: { presetId: PresetId; title: string; image: ImageProps['source']; selected: boolean; disabled: boolean; onChoose: () => void }) {
   const ref = useRef<ComponentRef<typeof Pressable>>(null);
   useAgentTarget(`profile-cover.preset:${presetId}`, {
+    overlay: true,
     measure: () => measureNode(ref.current),
     activate: () => { if (!disabled) onChoose(); },
     meta: { label: `Choose cover preset ${title}${selected ? ', selected' : ''}`, kind: 'button' },
@@ -334,12 +335,12 @@ export function ProfileCoverEditor({
   const restoreDefaultRef = useRef<ComponentRef<typeof View>>(null);
   const reloadRef = useRef<ComponentRef<typeof View>>(null);
   const saveCoverRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget('profile-cover.close', { measure: () => measureNode(closeRef.current), activate: onClose, meta: { label: 'Close cover editor button', kind: 'button' } });
-  useAgentTarget('profile-cover.choose-photo', { measure: () => measureNode(choosePhotoRef.current), activate: () => { if (!working) void pick(); }, meta: { label: 'Choose photo cover button', kind: 'button' } });
-  useAgentTarget('profile-cover.restore-default', { measure: () => measureNode(restoreDefaultRef.current), activate: () => { if (!working) choose({ kind: 'default' }); }, meta: { label: 'Restore default cover button', kind: 'button' } });
-  useAgentTarget('profile-cover.reload', { measure: () => measureNode(reloadRef.current), activate: () => { if (!working) void onRefresh(); }, meta: { label: 'Reload saved cover button', kind: 'button' } });
+  useAgentTarget('profile-cover.close', { measure: () => measureNode(closeRef.current), activate: onClose, meta: { label: 'Close cover editor button', kind: 'button' }, overlay: true });
+  useAgentTarget('profile-cover.choose-photo', { measure: () => measureNode(choosePhotoRef.current), activate: () => { if (!working) void pick(); }, meta: { label: 'Choose photo cover button', kind: 'button' }, overlay: true });
+  useAgentTarget('profile-cover.restore-default', { measure: () => measureNode(restoreDefaultRef.current), activate: () => { if (!working) choose({ kind: 'default' }); }, meta: { label: 'Restore default cover button', kind: 'button' }, overlay: true });
+  useAgentTarget('profile-cover.reload', { measure: () => measureNode(reloadRef.current), activate: () => { if (!working) void onRefresh(); }, meta: { label: 'Reload saved cover button', kind: 'button' }, overlay: true });
   // SENSITIVE: saving the cover commits it — measure only, a human taps it.
-  useAgentTarget('profile-cover.save', { measure: () => measureNode(saveCoverRef.current), meta: { label: 'Save cover button', kind: 'sensitive' } });
+  useAgentTarget('profile-cover.save', { measure: () => measureNode(saveCoverRef.current), meta: { label: 'Save cover button', kind: 'sensitive' }, overlay: true });
 
   return (
     <Modal

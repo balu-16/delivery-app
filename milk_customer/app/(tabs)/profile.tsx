@@ -3,7 +3,6 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import {
-  Alert,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -12,6 +11,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { showDialog } from '@/src/ui/dialog';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { AppText } from '@/components/ui/AppText';
@@ -31,6 +31,8 @@ import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 import { agentClient } from '@/src/agent/client';
 import { agentStrings } from '@/src/agent/strings';
 import { COVER_RATIO } from '@/src/profile/cover-crop';
+import { useAgentScrollView } from '@/src/agent/use-agent-scroll';
+import { MiloTypeButton } from '@/components/connected/MiloTypeButton';
 
 type Sheet = 'edit' | 'settings' | 'language' | 'ai_privacy' | null;
 type ProfileIcon = React.ComponentProps<typeof Ionicons>['name'];
@@ -106,6 +108,7 @@ function Shortcut({
 
 export default function Profile() {
   const insets = useSafeAreaInsets();
+  const agentScroll = useAgentScrollView();
   const { width, fontScale } = useWindowDimensions();
   const params = useLocalSearchParams<{ open?: string }>();
   const { profile, wallet, loadWallet, logout } = useCustomer();
@@ -237,7 +240,7 @@ export default function Profile() {
 
   const managePrivacy = () => {
     if (working) return;
-    Alert.alert(assistantText.withdraw, assistantText.withdrawConfirm, [
+    showDialog(assistantText.withdraw, assistantText.withdrawConfirm, [
       { text: assistantText.keep, style: 'cancel' },
       {
         text: assistantText.withdraw,
@@ -263,10 +266,10 @@ export default function Profile() {
   useAgentTarget('profile.change-cover', { measure: () => measureNode(coverRef.current), activate: () => setCoverEditor(userId), meta: { label: 'Change cover button', kind: 'button' } });
   useAgentTarget('profile.edit', { measure: () => measureNode(identityRef.current), activate: () => showSheet('edit'), meta: { label: 'Edit profile button', kind: 'button' } });
   useAgentTarget('profile.referral-banner', { measure: () => measureNode(referralRef.current), activate: () => router.push('/referrals'), meta: { label: 'Invite friends and earn banner', kind: 'button' } });
-  useAgentTarget('profile.edit-name', { measure: () => measureNode(nameInputRef.current), focus: () => nameInputRef.current?.focus(), setText: (value) => setName(value.slice(0, 100)), meta: { label: 'Your name field', kind: 'input' } });
-  useAgentTarget('profile.save', { measure: () => measureNode(saveNameRef.current), meta: { label: 'Save name button', kind: 'sensitive' } });
-  useAgentTarget('profile.language-english', { measure: () => measureNode(languageRef.current), activate: () => setSheet(null), meta: { label: 'English language button', kind: 'button' } });
-  useAgentTarget('profile.withdraw-consent', { measure: () => measureNode(withdrawRef.current), meta: { label: assistantText.withdraw, kind: 'sensitive' } });
+  useAgentTarget('profile.edit-name', { measure: () => measureNode(nameInputRef.current), focus: () => nameInputRef.current?.focus(), setText: (value) => setName(value.slice(0, 100)), meta: { label: 'Your name field', kind: 'input', value: name }, overlay: true });
+  useAgentTarget('profile.save', { measure: () => measureNode(saveNameRef.current), meta: { label: 'Save name button', kind: 'sensitive' }, overlay: true });
+  useAgentTarget('profile.language-english', { measure: () => measureNode(languageRef.current), activate: () => setSheet(null), meta: { label: 'English language button', kind: 'button' }, overlay: true });
+  useAgentTarget('profile.withdraw-consent', { measure: () => measureNode(withdrawRef.current), meta: { label: assistantText.withdraw, kind: 'sensitive' }, overlay: true });
 
   const summary = details?.userId === userId ? details : undefined;
   const referral = summary?.referral;
@@ -296,7 +299,7 @@ export default function Profile() {
 
   return (
     <Screen>
-      <ScrollView
+      <ScrollView {...agentScroll.props}
         contentContainerStyle={{
           paddingBottom: Math.max(insets.bottom, 10) + layout.grassHeightAboveBottomInset + 16,
           flexGrow: 1,
@@ -335,6 +338,8 @@ export default function Profile() {
             <AppText allowFontScaling accessibilityRole="header" style={styles.title}>
               Profile
             </AppText>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <MiloTypeButton style={[styles.gear]} />
             <Pressable
               ref={settingsRef}
               accessibilityRole="button"
@@ -344,6 +349,7 @@ export default function Profile() {
             >
               <Ionicons name="settings-outline" size={23} color={colors.brownDark} />
             </Pressable>
+            </View>
           </View>
           <Pressable
             ref={coverRef}

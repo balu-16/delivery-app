@@ -31,8 +31,14 @@ export const ProductTile = memo(function ProductTile({ item, select, variantCoun
   const ref = useRef<PressableInstance>(null);
   const tileRef = useRef<ComponentRef<typeof View>>(null);
   const tileAgentIds = agentActive ? [...new Set([item.variantId, ...(agentVariantIds ?? [])])] : [];
-  useAgentTargets(tileAgentIds.map(id => `product:${id}`), { measure: () => measureNode(tileRef.current), activate: () => select(item), meta: { label: item.name, kind: 'product' } });
-  useAgentTargets(tileAgentIds.map(id => `product:${id}.add`), (id) => { const vid = id.slice('product:'.length, -'.add'.length); const targetItem = agentVariantItems?.find(v => v.variantId === vid) ?? item; const inCart = Number(useCustomer.getState().cart?.lines.find(l => l.variantId === vid)?.quantity ?? 0); return { measure: () => measureNode(ref.current), activate: () => { if (!disabled && !('availability' in targetItem && targetItem.availability === 'OUT_OF_STOCK')) void add(targetItem.variantId, 1, targetItem); }, meta: { label: `Add ${targetItem.name} to cart${inCart > 0 ? `, ${inCart} already in cart` : ''}`, kind: 'add-button' } }; });
+  // Labels carry what the tile SHOWS (size, price, stock) so the agent can
+  // compare and answer without a screenshot.
+  const facts = (value: DisplayItem) => {
+    const size = quantityLabelOf(value);
+    const stock = 'availability' in value && value.availability === 'OUT_OF_STOCK' ? ', out of stock' : '';
+    return `${size ? `, ${size}` : ''}, ${formatPaise(value.sellingPaise)}${stock}`;
+  };
+  useAgentTargets(tileAgentIds.map(id => `product:${id}`), { measure: () => measureNode(tileRef.current), activate: () => select(item), meta: { label: `${baseName ?? item.name}${facts(item)}${variantCount > 1 ? `, ${variantCount} sizes` : ''}`, kind: 'product' } });
   const { fly } = useFlyToCart();
   const quantity = useCustomer(s => Number(s.cart?.lines.find(l => l.variantId === item.variantId)?.quantity ?? 0));
   const add = useCustomer(s => s.updateCart);
@@ -53,6 +59,7 @@ export const ProductTile = memo(function ProductTile({ item, select, variantCoun
   const blocked = useCustomer(s => !!s.pendingPlacement);
   const outOfStock = 'availability' in item && item.availability === 'OUT_OF_STOCK';
   const disabled = outOfStock || blocked;
+  useAgentTargets(tileAgentIds.map(id => `product:${id}.add`), (id) => { const vid = id.slice('product:'.length, -'.add'.length); const targetItem = agentVariantItems?.find(v => v.variantId === vid) ?? item; const inCart = Number(useCustomer.getState().cart?.lines.find(l => l.variantId === vid)?.quantity ?? 0); return { measure: () => measureNode(ref.current), activate: () => { if (!disabled && !('availability' in targetItem && targetItem.availability === 'OUT_OF_STOCK')) void add(targetItem.variantId, 1, targetItem); }, meta: { label: `Add ${targetItem.name}${facts(targetItem)} to cart${inCart > 0 ? `, ${inCart} already in cart` : ''}`, kind: 'add-button', state: { disabled: disabled || ('availability' in targetItem && targetItem.availability === 'OUT_OF_STOCK') } } }; });
   const photo = useProductPhoto(item.images[0], item.name);
   const onAdd = (event: GestureResponderEvent) => { const line=useCustomer.getState().cart?.lines.find(value => value.variantId === item.variantId); if (!line || line.unitPricePaise === item.sellingPaise) fly(photo.source ?? images.logoEmblem, ref, event); void add(item.variantId, 1, item); };
   return <View ref={tileRef} style={[styles.tile, style]}>

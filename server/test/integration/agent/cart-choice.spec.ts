@@ -20,12 +20,12 @@ afterAll(async () => {
   if (world) await closeP5World(world);
 }, 300000);
 
-test('a typed size survives a reconnect and a competing tap, with one durable cart increment', async () => {
+test('a typed answer hands the choice to the screen (no cart write); an older-client tap commits once', async () => {
   const db = world.db.db;
   const userId = world.customer;
   const first = await world.variant();
   const second = await world.variant();
-  await sql`INSERT INTO consents(user_id,type,version) VALUES(${userId}::uuid,'ai_assistant','1')`.execute(
+  await sql`INSERT INTO consents(user_id,type,version) VALUES(${userId}::uuid,'ai_assistant','2')`.execute(
     db,
   );
   await sql`INSERT INTO feature_flags(key,enabled) VALUES('agent_enabled',true)
@@ -126,8 +126,19 @@ test('a typed size survives a reconnect and a competing tap, with one durable ca
       payload: { ...tap.payload, ...ref(initial) },
     }),
   ).rejects.toThrow('CONCURRENT_MODIFICATION');
+  // Older clients still commit through the card-action endpoint (unchanged).
+  await actions.perform(tap);
+  expect((await cart.get(userId))?.lines).toMatchObject([{ variantId: first.id, quantity: '2' }]);
+  // A typed answer for the same, already committed choice never writes again.
   const messageId = uuidV7();
-  await Promise.all([actions.perform(tap), send('2', messageId, choice)]);
+  const lateTyped = await send('2', messageId, choice);
+  const lateText = lateTyped.events
+    .filter((e) => e.event === 'message.delta')
+    .map((e) => (e.data as { text: string }).text)
+    .join('');
+  expect(lateText).toBe(
+    'That choice has changed. Use the latest options or ask for the item again.',
+  );
   await expect(actions.perform({ ...tap, clientActionId: uuidV7() })).resolves.toMatchObject({
     replayed: true,
   });
@@ -137,10 +148,11 @@ test('a typed size survives a reconnect and a competing tap, with one durable ca
   expect((await cart.get(userId))?.lines).toMatchObject([{ variantId: first.id, quantity: '2' }]);
 
   const next = card((await send('Add milk to cart')).events);
+  // Same client message id: the saved local reply replays without re-running.
   const replay = await send('2', messageId, choice);
-  expect(
-    replay.events.some((e) => e.event === 'message.delta' && e.data.text.includes('cart')),
-  ).toBe(true);
+  expect(replay.events.some((e) => e.event === 'message.delta' && e.data.text === lateText)).toBe(
+    true,
+  );
   expect((await cart.get(userId))?.lines[0]?.quantity).toBe('2');
   await expect(
     actions.perform({ ...tap, payload: { ...tap.payload, ...ref(next) } }),
@@ -168,20 +180,36 @@ test('a typed size survives a reconnect and a competing tap, with one durable ca
   expect(history.find((c) => c.cardId === next.cardId)?.payload.status).toBe('stale');
   const replacement = history.at(-1)!;
   expect(replacement.payload.variants).toMatchObject([{ variantId: second.id }]);
+  // F-04: a typed answer that completes a choice never writes the cart. It
+  // closes the choice and offers a screen_task the customer starts.
+  const before = (await cart.get(userId))?.lines;
   const typed = await send('1', uuidV7(), ref(replacement));
   expect(typed.events).toContainEqual(
     expect.objectContaining({
       event: 'message.delta',
-      data: { text: 'Added one Milk to your cart.' },
+      data: {
+        text: 'Tap Do it on screen and I will add one Milk 1 l to your cart while you watch.',
+      },
     }),
   );
+  expect(card(typed.events)).toMatchObject({
+    type: 'screen_task',
+    payload: { task: 'Add 1 × Milk 1 l to the cart', actionLabel: 'Do it on screen' },
+  });
+  expect((await cart.get(userId))?.lines).toEqual(before);
   const reopened = (await threads.messages(userId, threadId)).messages.flatMap(
     (message) => message.cards,
   );
-  expect(reopened.find((c) => c.cardId === replacement.cardId)?.payload).toMatchObject({
-    status: 'committed',
-    selection: { variantId: second.id, quantity: 1, answeredInMessage: true },
-  });
+  expect(reopened.find((c) => c.cardId === replacement.cardId)?.payload.status).toBe('superseded');
+  // The handed-off choice can no longer be committed by an older client's tap.
+  await expect(
+    actions.perform({
+      ...tap,
+      cardId: replacement.cardId,
+      clientActionId: uuidV7(),
+      payload: { ...ref(replacement), variantId: second.id, quantity: 1 },
+    }),
+  ).rejects.toThrow('DRAFT_NOT_PENDING');
   expect(card((await send('Where is my cart?')).events).payload.options).toEqual([
     { label: 'Open cart', action: 'open_screen', payload: { screen: 'cart' } },
   ]);

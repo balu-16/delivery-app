@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import type { MaterialTopTabBarProps } from 'expo-router/js-top-tabs';
 import { Image } from 'expo-image';
-import { useEffect, useRef, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { Animated as NativeAnimated, Easing, StyleSheet, useWindowDimensions, type PressableInstance, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -40,6 +40,9 @@ const tabConfig: Record<
   profile: { label: 'Profile', icon: 'person-outline', activeIcon: 'person' },
 };
 
+/** The tab bar is visible on every tab screen. */
+const TAB_ROUTES = ['/home', '/products', '/my-dairy', '/cart', '/profile'] as const;
+
 export function TabBar({ state, position, navigateToTab, brushX, brushStrength }: MaterialTopTabBarProps & { brushX: SharedValue<number>; brushStrength: SharedValue<number> }) {
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
@@ -50,15 +53,17 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
   const cartRef = useRef<PressableInstance>(null);
   // Screen-agent targets: every tab registers its live position + real
   // press handler so the snapshot loop can navigate tabs visibly. The
-  // centre cow registers as tab.milo (measure-only; snapshots exclude it
-  // because tapping the cow means STOP, never navigation).
+  // centre cow IS the My Dairy tab: for the agent it registers as
+  // tab.my-dairy with a plain tab switch (never the cow's stop/interrupt
+  // handler — the agent must not stop itself by "tapping" the cow).
   const tabNodeRefs = useRef(new Map<TabKey, unknown>());
   const tabPressRefs = useRef(new Map<TabKey, () => void>());
-  useAgentTarget('tab.home', { measure: () => measureNode(tabNodeRefs.current.get('home')), activate: () => tabPressRefs.current.get('home')?.(), meta: { label: 'Home tab', kind: 'tab' } });
-  useAgentTarget('tab.products', { measure: () => measureNode(tabNodeRefs.current.get('products')), activate: () => tabPressRefs.current.get('products')?.(), meta: { label: 'Products tab', kind: 'tab' } });
-  useAgentTarget('tab.cart', { measure: () => measureNode(tabNodeRefs.current.get('cart')), activate: () => tabPressRefs.current.get('cart')?.(), meta: { label: 'Cart tab', kind: 'tab' } });
-  useAgentTarget('tab.profile', { measure: () => measureNode(tabNodeRefs.current.get('profile')), activate: () => tabPressRefs.current.get('profile')?.(), meta: { label: 'Profile tab', kind: 'tab' } });
-  useAgentTarget('tab.milo', { measure: () => measureNode(tabNodeRefs.current.get('my-dairy')), meta: { label: 'My Dairy (Milo) tab', kind: 'tab' } });
+  useAgentTarget('tab.home', { measure: () => measureNode(tabNodeRefs.current.get('home')), activate: () => tabPressRefs.current.get('home')?.(), meta: { label: 'Home tab', kind: 'tab' }, routes: TAB_ROUTES });
+  useAgentTarget('tab.products', { measure: () => measureNode(tabNodeRefs.current.get('products')), activate: () => tabPressRefs.current.get('products')?.(), meta: { label: 'Products tab', kind: 'tab' }, routes: TAB_ROUTES });
+  useAgentTarget('tab.cart', { measure: () => measureNode(tabNodeRefs.current.get('cart')), activate: () => tabPressRefs.current.get('cart')?.(), meta: { label: 'Cart tab', kind: 'tab' }, routes: TAB_ROUTES });
+  useAgentTarget('tab.profile', { measure: () => measureNode(tabNodeRefs.current.get('profile')), activate: () => tabPressRefs.current.get('profile')?.(), meta: { label: 'Profile tab', kind: 'tab' }, routes: TAB_ROUTES });
+  const tabNavigateRefs = useRef(new Map<TabKey, () => void>());
+  useAgentTarget('tab.my-dairy', { measure: () => measureNode(tabNodeRefs.current.get('my-dairy')), activate: () => tabNavigateRefs.current.get('my-dairy')?.(), meta: { label: 'My Dairy tab', kind: 'tab' }, routes: TAB_ROUTES });
   const setTarget = useCartTargetStore((store) => store.setTarget);
   const count = useCustomer((store) =>
     store.cart?.lines.reduce((total, line) => total + Number(line.quantity), 0) ?? 0,
@@ -107,6 +112,34 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
     );
   };
 
+  /** Human press: the cow (My Dairy) stops/interrupts Milo when active. */
+  const pressFor = (index: number) => () => {
+    const route = state.routes[index]!;
+    const isCenter = route.name === 'my-dairy';
+    selectionFeedback();
+    // VX8-4: cow tap while Milo is mid-conversation = interrupt
+    // (the registered owner handler barge-in/stops it); no tab
+    // switch, no hop. Inactive/idle/error/standby keeps the tab.
+    // A visible agent run takes priority: cow tap stops Milo's
+    // on-screen work instead of navigating.
+    if (isCenter && agentRunning) {
+      stopAgent();
+      return;
+    }
+    if (isCenter && voiceActive && interruptVoice) {
+      interruptVoice();
+      return;
+    }
+    if (isCenter) hop();
+    if (index !== activeIndex) navigateToTab(route.key);
+  };
+  // Latest handlers for the screen-agent tab targets, refreshed after
+  // every commit (never written during render).
+  useEffect(() => {
+    tabPressRefs.current = new Map(state.routes.map((route, index) => [route.name as TabKey, pressFor(index)]));
+    tabNavigateRefs.current = new Map(state.routes.map((route, index) => [route.name as TabKey, () => { if (index !== state.index) navigateToTab(route.key); }]));
+  });
+
   return (
     <View
       pointerEvents="box-none"
@@ -131,29 +164,11 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
           const isCenter = key === 'my-dairy';
           const emphasis = position.interpolate({ inputRange: [index - 1, index, index + 1], outputRange: [0, 1, 0], extrapolate: 'clamp' });
 
-          const onPress = () => {
-            selectionFeedback();
-            // VX8-4: cow tap while Milo is mid-conversation = interrupt
-            // (the registered owner handler barge-in/stops it); no tab
-            // switch, no hop. Inactive/idle/error/standby keeps the tab.
-            // A visible agent run takes priority: cow tap stops Milo's
-            // on-screen work instead of navigating.
-            if (isCenter && agentRunning) {
-              stopAgent();
-              return;
-            }
-            if (isCenter && voiceActive && interruptVoice) {
-              interruptVoice();
-              return;
-            }
-            if (isCenter) hop();
-            if (!isActive) navigateToTab(route.key);
-          };
-          // Latest press handler for the screen-agent tab targets.
-          tabPressRefs.current.set(key, onPress);
+          const onPress = pressFor(index);
 
           if (isCenter) {
             return (
+              // agent-exempt: registered as tab.my-dairy (its child node is measured via tabNodeRefs)
               <PressableScale
                 key={route.key}
                 onPress={onPress}
@@ -199,6 +214,7 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
           }
 
           return (
+            // agent-exempt: registered as tab.<name> (its child node is measured via tabNodeRefs)
             <PressableScale
               key={route.key}
               onPress={onPress}
@@ -248,12 +264,9 @@ export function TabBar({ state, position, navigateToTab, brushX, brushStrength }
  */
 function CowRing({ state, motionEnabled }: { state: VoiceState; motionEnabled: boolean }) {
   const ring = cowRingFor(state);
-  const rotateRef = useRef(new NativeAnimated.Value(0));
-  const pulseRef = useRef(new NativeAnimated.Value(0));
-  const breatheRef = useRef(new NativeAnimated.Value(1));
-  const rotate = rotateRef.current;
-  const pulse = pulseRef.current;
-  const breathe = breatheRef.current;
+  const [rotate] = useState(() => new NativeAnimated.Value(0));
+  const [pulse] = useState(() => new NativeAnimated.Value(0));
+  const [breathe] = useState(() => new NativeAnimated.Value(1));
 
   useEffect(() => {
     rotate.setValue(0);

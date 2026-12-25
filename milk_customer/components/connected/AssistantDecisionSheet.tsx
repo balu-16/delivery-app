@@ -34,12 +34,12 @@ export function AssistantDecisionSheet({ card, onClose, onAddresses, onCart, onP
   const browseProductsRef = useRef<ComponentRef<typeof View>>(null);
   const reviewCartRef = useRef<ComponentRef<typeof View>>(null);
   const askSupportRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget('assistant-decision.online-info', { measure: () => measureNode(onlineInfoRef.current), activate: () => setOnlineInfo(true), meta: { label: 'Online payment coming soon button', kind: 'button' } });
-  useAgentTarget('assistant-decision.back-to-order', { measure: () => measureNode(backToOrderRef.current), activate: onClose, meta: { label: 'Back to order button', kind: 'button' } });
-  useAgentTarget('assistant-decision.choose-address', { measure: () => measureNode(chooseAddressRef.current), activate: onAddresses, meta: { label: 'Choose another address button', kind: 'button' } });
-  useAgentTarget('assistant-decision.browse-products', { measure: () => measureNode(browseProductsRef.current), activate: onProducts, meta: { label: 'Browse available products button', kind: 'button' } });
-  useAgentTarget('assistant-decision.review-cart', { measure: () => measureNode(reviewCartRef.current), activate: onCart, meta: { label: 'Review cart button', kind: 'button' } });
-  useAgentTarget('assistant-decision.ask-support', { measure: () => measureNode(askSupportRef.current), activate: onSupport, meta: { label: 'Ask our support team button', kind: 'button' } });
+  useAgentTarget('assistant-decision.online-info', { measure: () => measureNode(onlineInfoRef.current), activate: () => setOnlineInfo(true), meta: { label: 'Online payment coming soon button', kind: 'button' }, overlay: true });
+  useAgentTarget('assistant-decision.back-to-order', { measure: () => measureNode(backToOrderRef.current), activate: onClose, meta: { label: 'Back to order button', kind: 'button' }, overlay: true });
+  useAgentTarget('assistant-decision.choose-address', { measure: () => measureNode(chooseAddressRef.current), activate: onAddresses, meta: { label: 'Choose another address button', kind: 'button' }, overlay: true });
+  useAgentTarget('assistant-decision.browse-products', { measure: () => measureNode(browseProductsRef.current), activate: onProducts, meta: { label: 'Browse available products button', kind: 'button' }, overlay: true });
+  useAgentTarget('assistant-decision.review-cart', { measure: () => measureNode(reviewCartRef.current), activate: onCart, meta: { label: 'Review cart button', kind: 'button' }, overlay: true });
+  useAgentTarget('assistant-decision.ask-support', { measure: () => measureNode(askSupportRef.current), activate: onSupport, meta: { label: 'Ask our support team button', kind: 'button' }, overlay: true });
   const items = Array.isArray(payload.items) ? payload.items : [];
   return <BottomSheet visible={!!card} onClose={onClose} agentCloseId="assistant-decision.close" title={payment ? 'Payment details' : title}>
     <View style={{ gap: 12 }}>

@@ -1,15 +1,15 @@
 import { z } from 'zod';
-import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { hashCanonical } from '../../../common/idempotency/idempotency.js';
 import { uuidV7 } from '../../../common/ids/ids.js';
 import type { Database, Json, TransactionContext } from '../../../platform/database/database.js';
 import type { AddressOperations } from '../../addresses/contracts/addresses.js';
 import type { CartService } from '../../cart/contracts/cart.js';
-import type { Support } from '../../support/contracts/support.js';
+import type { AgentCard } from '../contracts/agent.js';
 import { assertQuantity, sanitizeAgentText } from './guards.js';
 import type { AgentToolKit } from './tool-kit.js';
-import { requireAgentPermission, assertAgentCommitAllowed, lockAgentThread } from './security.js';
+import { lockAgentThread } from './security.js';
+import { productLabel, SCREEN_TASK_NOTE, screenTaskCard } from './screen-task.js';
 import {
   assertWriteCandidate,
   requestedAddQuantity,
@@ -18,12 +18,19 @@ import {
 } from './product-candidates.js';
 import { canonicalProductKey, type ExactCandidate } from './product-resolver.js';
 
+/**
+ * Chat write tools never change data the customer cannot see. Cart,
+ * address and support tools validate their input against real data, then
+ * return a proposal: a prefilled screen (`open_screen`) or a `screen_task`
+ * card the customer taps so the on-screen agent performs it visibly.
+ * Explicit card taps (actions API, older clients) still use
+ * addAgentCartItem below; orders, cancellations and refunds stay on the
+ * draft + Approve path in confirm-tools.
+ */
 interface Dependencies {
   db: Database;
-  locationRequired?: () => Promise<boolean>;
   addresses: AddressOperations;
   cart: CartService;
-  support: Support;
 }
 interface Context {
   userId: string;
@@ -157,20 +164,32 @@ async function recentUserTexts(deps: Dependencies, threadId: string): Promise<st
   }
 }
 
-/** Absolute quantity writes are audited and replayed by the model's tool-call id. */
-async function writeAgentCart(
+interface CartWriteInput {
+  variantId: string;
+  quantity: number;
+  addressId?: string;
+  displayedUnitPricePaise?: string;
+  mode: 'set' | 'add';
+}
+
+/**
+ * Shared cart-request validation: quantity bounds and, for model-initiated
+ * requests, the same-message candidate / cross-turn mention checks. Used by
+ * real writes (card taps) and by proposals, so a proposal only ever names a
+ * product the server resolved.
+ */
+async function resolveCartWrite(
   deps: Dependencies,
   context: Context,
-  input: {
-    variantId: string;
-    quantity: number;
-    addressId?: string;
-    displayedUnitPricePaise?: string;
-    mode: 'set' | 'add';
-  },
+  input: CartWriteInput,
   toolCallId: string,
-  { noteId, displayedCardPrice, tx: choiceTx }: CartWriteOptions = {},
-) {
+  noteId?: string,
+): Promise<{
+  input: CartWriteInput;
+  guarded: boolean;
+  serverPriced: boolean;
+  match?: ExactCandidate;
+}> {
   assertQuantity(input.quantity, context.maxQuantity, input.mode === 'set');
   if (!toolCallId || toolCallId.length > 200) throw new Error('INVALID_INPUT');
   // Model-initiated writes must name a variant the server resolved for this
@@ -215,7 +234,22 @@ async function writeAgentCart(
       if (quantity > match.maxPerOrder) throw new Error('INVALID_QUANTITY');
       input = { ...input, mode: 'add', quantity, displayedUnitPricePaise: match.sellingPaise };
     }
+    return { input, guarded, serverPriced, match };
   }
+  return { input, guarded, serverPriced };
+}
+
+/** Absolute quantity writes are audited and replayed by the model's tool-call id. */
+async function writeAgentCart(
+  deps: Dependencies,
+  context: Context,
+  requested: CartWriteInput,
+  toolCallId: string,
+  { noteId, displayedCardPrice, tx: choiceTx }: CartWriteOptions = {},
+) {
+  const resolved = await resolveCartWrite(deps, context, requested, toolCallId, noteId);
+  const { guarded, serverPriced } = resolved;
+  const input = resolved.input;
   if (
     !choiceTx &&
     input.addressId &&
@@ -309,7 +343,16 @@ async function writeAgentCart(
   };
   return choiceTx ? write(choiceTx) : deps.db.transaction().execute(write);
 }
-export function setAgentCartQuantity(
+type Writer = ((chunk: unknown) => void) | null | undefined;
+function emitCard(writer: Writer, card: AgentCard): void {
+  writer?.({ event: 'card', data: card });
+}
+
+/**
+ * Validated cart change as an on-screen task: nothing is written. The
+ * product must resolve exactly as it would for a real write.
+ */
+export async function proposeAgentCartQuantity(
   deps: Dependencies,
   context: Context,
   input: {
@@ -319,9 +362,41 @@ export function setAgentCartQuantity(
     displayedUnitPricePaise?: string;
   },
   toolCallId: string,
-) {
-  return writeAgentCart(deps, context, { ...input, mode: 'set' }, toolCallId);
+): Promise<{ card: AgentCard; task: string }> {
+  const resolved = await resolveCartWrite(deps, context, { ...input, mode: 'set' }, toolCallId);
+  if (
+    input.addressId &&
+    !(await deps.addresses.list(context.userId)).some((item) => item.id === input.addressId)
+  )
+    throw new Error('ADDRESS_NOT_FOUND');
+  let item = resolved.match;
+  if (!item) {
+    try {
+      item = await resolveVariantCandidate(deps, input.variantId, context.maxQuantity);
+    } catch {
+      item = undefined;
+    }
+  }
+  if (!item) throw new Error('CANDIDATE_NOT_RESOLVED');
+  const quantity = resolved.input.quantity;
+  const name = productLabel(item.name, item.variantName);
+  const sized = item.variantName
+    ? `${sanitizeAgentText(item.name, 160)} (${sanitizeAgentText(item.variantName, 80)})`
+    : name;
+  const task =
+    resolved.input.mode === 'add'
+      ? `Add ${quantity} × ${name} to the cart`
+      : quantity === 0
+        ? `Remove ${sized} from the cart`
+        : `Set ${sized} to ${quantity} in the cart`;
+  const card = screenTaskCard({
+    title: quantity === 0 ? 'Remove from cart' : 'Update your cart',
+    description: task,
+    task,
+  });
+  return { card, task: String(card.payload.task) };
 }
+
 export function addAgentCartItem(
   deps: Dependencies,
   context: Context,
@@ -341,7 +416,7 @@ export function createWriteTools(deps: Dependencies, context: Context, kit: Agen
   return [
     kit.define(
       'save_address',
-      'Save a written address only when the customer explicitly asks you to add or save it and supplies the street, PIN, contact name and Indian mobile number in this conversation. Never invent a location or any field. The address is saved without a delivery location; if required, the customer confirms the location before ordering.',
+      'Prefill the address screen with a written address only when the customer explicitly asks you to add or save it and supplies the street, PIN, contact name and Indian mobile number in this conversation. Never invent a location or any field. This saves nothing: the customer checks the details on screen and taps Save themselves.',
       z.object({
         line1: z.string().min(1).max(200),
         line2: z.string().max(200).optional(),
@@ -387,74 +462,41 @@ export function createWriteTools(deps: Dependencies, context: Context, kit: Agen
         )
           throw new Error('ADDRESS_SAVE_NOT_REQUESTED');
         if (!runtime.toolCallId) throw new Error('INVALID_INPUT');
-        const draft = {
-          line1: input.line1.trim(),
-          ...(input.line2?.trim() ? { line2: input.line2.trim() } : {}),
-          pincode: input.pincode,
-          contactName: input.contactName.trim(),
-          contactPhone: `+91${phone}`,
-          point: null,
-        };
-        const reference = `agent-address:${createHash('sha256')
-          .update(
-            `${context.threadId}:${context.clientMessageId ?? runtime.toolCallId}:${hashCanonical(draft)}`,
-          )
-          .digest('hex')}`;
-        const saved = await deps.addresses.create(
-          context.userId,
-          draft,
-          true,
-          reference,
-          async (tx) => {
-            await requireAgentPermission(context.userId, tx);
-            const thread =
-              await sql`SELECT id FROM agent_threads WHERE id=${context.threadId}::uuid AND user_id=${context.userId}::uuid AND status='active' FOR UPDATE`.execute(
-                tx,
-              );
-            if (!thread.rows.length) throw new Error('THREAD_ARCHIVED');
-            await assertAgentCommitAllowed(tx, context.userId, context.threadId);
-          },
-        );
-        const locationRequired = deps.locationRequired ? await deps.locationRequired() : true;
-        if (
-          locationRequired &&
-          !saved.address.point &&
-          kit.showCardOnce('delivery-address-required')
-        )
-          runtime.writer?.({
-            event: 'card',
-            data: {
-              cardId: uuidV7(),
-              type: 'info',
-              payload: {
-                title: 'Address saved',
-                description:
-                  'Confirm the delivery location when you are there to check products and place an order.',
-                options: [
-                  {
-                    label: 'Confirm location',
-                    action: 'open_screen',
-                    payload: {
-                      screen: 'addresses',
-                      addressId: saved.address.id,
-                      needsLocation: true,
-                    },
+        const line2 = input.line2?.trim();
+        // Same open_screen payload as the address cards in read-tools: the
+        // client fills the form visibly and the customer taps Save.
+        if (kit.showCardOnce('address-proposal'))
+          emitCard(runtime.writer, {
+            cardId: uuidV7(),
+            type: 'info',
+            payload: {
+              title: 'Review your address',
+              description: 'Check the details on the address screen, then tap Save.',
+              options: [
+                {
+                  label: 'Review address',
+                  action: 'open_screen',
+                  payload: {
+                    screen: 'addresses',
+                    line1: input.line1.trim(),
+                    ...(line2 ? { line2 } : {}),
+                    pincode: input.pincode,
+                    contact: input.contactName.trim(),
+                    phone,
                   },
-                ],
-              },
+                },
+              ],
             },
           });
         return {
-          addressId: saved.address.id,
-          saved: true,
-          locationRequired,
-          locationConfirmed: saved.address.point !== null,
+          proposed: true,
+          note: 'The customer reviews the prefilled address on screen and taps Save themselves. Do not say it is saved.',
         };
       },
     ),
     kit.define(
       'set_cart_item_qty',
-      'Set the absolute quantity of a product after the customer asks to change the cart. Use only a variant id from the exact matches returned by product search for this same message. For a new item, pass the current displayed price returned by search. Use zero only when explicitly asked to remove an item.',
+      'Prepare an on-screen task that changes the quantity of a product after the customer asks to change the cart. Use only a variant id from the exact matches returned by product search for this same message. For a new item, pass the current displayed price returned by search. Use zero only when explicitly asked to remove an item. This changes nothing by itself: the customer taps Do it on screen and Milo makes the change visibly.',
       z.object({
         variantId: z.string().uuid().describe('A product variant id returned by search'),
         quantity: z.number().int().min(0).describe('Desired total quantity; zero removes the item'),
@@ -465,63 +507,44 @@ export function createWriteTools(deps: Dependencies, context: Context, kit: Agen
           .optional()
           .describe('Current sellingPaise returned by product search'),
       }),
-      async (input, runtime) => setAgentCartQuantity(deps, context, input, runtime.toolCallId),
+      async (input, runtime) => {
+        const { card, task } = await proposeAgentCartQuantity(
+          deps,
+          context,
+          input,
+          runtime.toolCallId,
+        );
+        emitCard(runtime.writer, card);
+        return { proposed: true, task, note: SCREEN_TASK_NOTE };
+      },
     ),
     kit.define(
       'clear_cart',
-      'Empty the cart only when the customer asks to clear it or to remove everything. Never use this to make room for a new order without asking.',
+      'Prepare an on-screen task that empties the cart, only when the customer asks to clear it or to remove everything. Never use this to make room for a new order without asking. This changes nothing by itself: the customer taps Do it on screen.',
       z.object({}),
       async (_input, runtime) => {
         if (!runtime.toolCallId || runtime.toolCallId.length > 200)
           throw new Error('INVALID_INPUT');
-        const hash = hashCanonical({ op: 'clear_cart' });
-        return deps.db.transaction().execute(async (tx) => {
-          const user =
-            await sql`SELECT id FROM users WHERE id=${context.userId}::uuid AND status='ACTIVE' FOR UPDATE`.execute(
-              tx,
-            );
-          if (!user.rows.length) throw new Error('ACCOUNT_DISABLED');
-          await requireAgentPermission(context.userId, tx);
-          const thread = await sql<{
-            status: string;
-          }>`SELECT status FROM agent_threads WHERE id=${context.threadId}::uuid AND user_id=${context.userId}::uuid FOR UPDATE`.execute(
-            tx,
-          );
-          if (!thread.rows[0]) throw new Error('RESOURCE_NOT_FOUND');
-          if (thread.rows[0].status !== 'active') throw new Error('THREAD_ARCHIVED');
-          await assertAgentCommitAllowed(tx, context.userId, context.threadId);
-          const prior = await sql<{
-            request_hash: string;
-            result: Json;
-          }>`SELECT request_hash,result FROM agent_tool_operations WHERE thread_id=${context.threadId}::uuid AND user_id=${context.userId}::uuid AND tool_call_id=${runtime.toolCallId}`.execute(
-            tx,
-          );
-          if (prior.rows[0]) {
-            if (prior.rows[0].request_hash !== hash) throw new Error('IDEMPOTENCY_KEY_REUSED');
-            return prior.rows[0].result;
-          }
-          const cart = await deps.cart.get(context.userId, tx);
-          const cleared = Boolean(cart && cart.lines.length);
-          const result: { cleared: boolean; removedItems: number } = cleared
-            ? { cleared: true, removedItems: cart!.lines.length }
-            : { cleared: false, removedItems: 0 };
-          if (cleared)
-            await deps.cart.deleteCart(context.userId, { expectedVersion: cart!.version, tx });
-          await sql`INSERT INTO agent_tool_operations(thread_id,tool_call_id,user_id,request_hash,result) VALUES(${context.threadId}::uuid,${runtime.toolCallId},${context.userId}::uuid,${hash},${JSON.stringify(result)}::jsonb)`.execute(
-            tx,
-          );
-          if (cleared) {
-            await sql`INSERT INTO audit_log(id,actor_id,action,subject_type,subject_id,details) VALUES(${uuidV7()}::uuid,${context.userId}::uuid,'AGENT_CART_CLEARED','cart',${cart!.cartId},${JSON.stringify({ source: 'AGENT', threadId: context.threadId })}::jsonb)`.execute(
-              tx,
-            );
-          }
-          return result as unknown as Json;
+        const cart = await deps.cart.get(context.userId);
+        const items = cart?.lines.length ?? 0;
+        if (!items) return { proposed: false, itemCount: 0, note: 'The cart is already empty.' };
+        const card = screenTaskCard({
+          title: 'Empty your cart',
+          description: `Removes ${items} item${items === 1 ? '' : 's'} from your cart.`,
+          task: 'Remove every item from the cart',
         });
+        emitCard(runtime.writer, card);
+        return {
+          proposed: true,
+          itemCount: items,
+          task: card.payload.task,
+          note: SCREEN_TASK_NOTE,
+        };
       },
     ),
     kit.define(
       'select_address_for_order',
-      'Point the current cart at a saved address. This may switch the serving store and re-evaluate the cart items. Use the ids returned by list_addresses only.',
+      'Prepare an on-screen task that chooses a saved delivery address for the cart. This may switch the serving store and re-check the cart items. Use the ids returned by list_addresses only. This changes nothing by itself: the customer taps Do it on screen.',
       z.object({ addressId: z.string().uuid().describe('A saved address id from list_addresses') }),
       async (input, runtime) => {
         if (!runtime.toolCallId || runtime.toolCallId.length > 200)
@@ -529,57 +552,19 @@ export function createWriteTools(deps: Dependencies, context: Context, kit: Agen
         const addresses = await deps.addresses.list(context.userId);
         const selected = addresses.find((address) => address.id === input.addressId);
         if (!selected) throw new Error('ADDRESS_NOT_FOUND');
-        const hash = hashCanonical({ op: 'select_address', addressId: input.addressId });
-        return deps.db.transaction().execute(async (tx) => {
-          const user =
-            await sql`SELECT id FROM users WHERE id=${context.userId}::uuid AND status='ACTIVE' FOR UPDATE`.execute(
-              tx,
-            );
-          if (!user.rows.length) throw new Error('ACCOUNT_DISABLED');
-          await requireAgentPermission(context.userId, tx);
-          const thread = await sql<{
-            status: string;
-          }>`SELECT status FROM agent_threads WHERE id=${context.threadId}::uuid AND user_id=${context.userId}::uuid FOR UPDATE`.execute(
-            tx,
-          );
-          if (!thread.rows[0]) throw new Error('RESOURCE_NOT_FOUND');
-          if (thread.rows[0].status !== 'active') throw new Error('THREAD_ARCHIVED');
-          await assertAgentCommitAllowed(tx, context.userId, context.threadId);
-          const prior = await sql<{
-            request_hash: string;
-            result: Json;
-          }>`SELECT request_hash,result FROM agent_tool_operations WHERE thread_id=${context.threadId}::uuid AND user_id=${context.userId}::uuid AND tool_call_id=${runtime.toolCallId}`.execute(
-            tx,
-          );
-          if (prior.rows[0]) {
-            if (prior.rows[0].request_hash !== hash) throw new Error('IDEMPOTENCY_KEY_REUSED');
-            return prior.rows[0].result;
-          }
-          const cart = await deps.cart.getOrCreateActiveCart(context.userId, input.addressId, tx);
-          const result = {
-            addressId: cart.addressId,
-            storeId: cart.storeId,
-            version: cart.version,
-            items: cart.lines.map((line) => ({
-              variantId: line.variantId,
-              name: sanitizeAgentText(line.productName, 160),
-              quantity: line.quantity,
-            })),
-            issues: cart.issues.map((issue) => ({ code: issue.code })),
-          } as unknown as Json;
-          await sql`INSERT INTO agent_tool_operations(thread_id,tool_call_id,user_id,request_hash,result) VALUES(${context.threadId}::uuid,${runtime.toolCallId},${context.userId}::uuid,${hash},${JSON.stringify(result)}::jsonb)`.execute(
-            tx,
-          );
-          await sql`INSERT INTO audit_log(id,actor_id,action,subject_type,subject_id,details) VALUES(${uuidV7()}::uuid,${context.userId}::uuid,'AGENT_CART_ADDRESS','cart',${cart.cartId},${JSON.stringify({ source: 'AGENT', threadId: context.threadId, addressId: input.addressId })}::jsonb)`.execute(
-            tx,
-          );
-          return result;
+        const place = `${sanitizeAgentText(selected.line1, 200)}, ${selected.pincode}`;
+        const card = screenTaskCard({
+          title: 'Use this delivery address',
+          description: place,
+          task: `Choose the delivery address ${place}`,
         });
+        emitCard(runtime.writer, card);
+        return { proposed: true, task: card.payload.task, note: SCREEN_TASK_NOTE };
       },
     ),
     kit.define(
       'report_order_issue',
-      'Create a support ticket when a customer asks to report a missing, damaged, wrong or late item, or asks for a person.',
+      'Prepare an on-screen task that reports a missing, damaged, wrong or late item to support, or asks for a person. This sends nothing by itself: the customer taps Do it on screen and taps Send themselves.',
       z.object({
         category: z
           .enum(['missing_item', 'damaged', 'wrong_item', 'late', 'other'])
@@ -592,29 +577,27 @@ export function createWriteTools(deps: Dependencies, context: Context, kit: Agen
           .describe('Short factual description supplied by the customer'),
       }),
       async (input, runtime) => {
-        const body = sanitizeAgentText(input.description, 1000);
+        if (!runtime.toolCallId || runtime.toolCallId.length > 200)
+          throw new Error('INVALID_INPUT');
+        const body = sanitizeAgentText(input.description, 1000).replace(/\s+/g, ' ');
         if (!body) throw new Error('INVALID_INPUT');
-        const id = await deps.support.create(
-          context.userId,
-          {
-            category: input.category,
-            ...(input.orderId ? { orderId: input.orderId } : {}),
-            body,
-            reference: `agent:${context.threadId}:${runtime.toolCallId}`.slice(0, 150),
-          },
-          {
-            beforeCreate: async (tx) => {
-              await requireAgentPermission(context.userId, tx);
-              await assertAgentCommitAllowed(tx, context.userId, context.threadId);
-            },
-          },
-        );
-        return { ticketId: id, status: 'OPEN' };
+        const kind = ISSUE_LABELS[input.category];
+        const summary = `${kind}: ${body}`.slice(0, 320);
+        const task = input.orderId
+          ? `Open order ${input.orderId.slice(0, 8)} and report this problem to support: ${summary}`
+          : `Open Help and support and report this problem: ${summary}`;
+        const card = screenTaskCard({
+          title: 'Report this problem',
+          description: 'Milo opens the support screen with your message. You tap Send.',
+          task,
+        });
+        emitCard(runtime.writer, card);
+        return { proposed: true, task: card.payload.task, note: SCREEN_TASK_NOTE };
       },
     ),
     kit.define(
       'escalate_to_human',
-      'Bring in a human support agent when the customer asks for a person, is upset, or the request cannot be handled by the app or this chat. Summarise the issue briefly without personal details.',
+      'Offer the support screen with a prefilled message when the customer asks for a person, is upset, or the request cannot be handled by the app or this chat. Summarise the issue briefly without personal details. This sends nothing: the customer reviews the message and taps Send themselves.',
       z.object({
         orderId: z.string().uuid().optional().describe('The relevant order id, if known'),
         summary: z
@@ -626,23 +609,40 @@ export function createWriteTools(deps: Dependencies, context: Context, kit: Agen
       async (input, runtime) => {
         const body = sanitizeAgentText(input.summary, 1000);
         if (!body) throw new Error('INVALID_INPUT');
-        const id = await deps.support.create(
-          context.userId,
-          {
-            category: 'escalation',
-            ...(input.orderId ? { orderId: input.orderId } : {}),
-            body,
-            reference: `agent:${context.threadId}:${runtime.toolCallId}`.slice(0, 150),
+        emitCard(runtime.writer, {
+          cardId: uuidV7(),
+          type: 'info',
+          payload: {
+            title: 'Message our support team',
+            description: 'Review the message on the support screen, then tap Send.',
+            options: [
+              {
+                label: 'Review message',
+                action: 'open_screen',
+                payload: {
+                  screen: 'support',
+                  message: body,
+                  ...(input.orderId ? { orderId: input.orderId } : {}),
+                },
+              },
+            ],
           },
-          {
-            beforeCreate: async (tx) => {
-              await requireAgentPermission(context.userId, tx);
-              await assertAgentCommitAllowed(tx, context.userId, context.threadId);
-            },
-          },
-        );
-        return { ticketId: id, status: 'OPEN' };
+        });
+        return {
+          proposed: true,
+          note: 'The customer reviews the message and taps Send themselves.',
+        };
       },
     ),
   ];
 }
+
+const ISSUE_LABELS: Readonly<
+  Record<'missing_item' | 'damaged' | 'wrong_item' | 'late' | 'other', string>
+> = {
+  missing_item: 'Missing item',
+  damaged: 'Damaged item',
+  wrong_item: 'Wrong item',
+  late: 'Late delivery',
+  other: 'Other problem',
+};

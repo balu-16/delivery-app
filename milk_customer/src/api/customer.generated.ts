@@ -1669,6 +1669,11 @@ export interface components {
             maxMessageChars: number;
             disclosureVersion: string;
             supportedLocales: ("en" | "hi" | "te")[];
+            /**
+             * @description off: never capture or send screen-step screenshots
+             * @enum {string}
+             */
+            screenImageMode: "off" | "primary_only";
         };
         TranscribeDto: {
             audioBase64: string;
@@ -1718,6 +1723,14 @@ export interface components {
             task: string;
             /** @enum {string} */
             locale?: "en" | "hi" | "te";
+            /**
+             * Format: uuid
+             * @description Client run id (uuid v4) for this task
+             */
+            runId?: string;
+            /** @description Zero-based step in the run */
+            stepIndex?: number;
+            /** @description route (<=128) + elements (<=80; id, label, kind, rect, route?, hasActivate?, hasSetText?, hasSubmit?, hasFocus?, state?{disabled,selected,checked,expanded,busy}, value? <=200) + lists? (<=8; listId, total?, visibleStart?, visibleEnd?, items <=30 of {key,label}) */
             snapshot: {
                 [key: string]: unknown;
             };
@@ -1729,11 +1742,25 @@ export interface components {
         };
         ScreenDecisionDto: {
             /** @enum {string} */
-            action: "tap" | "type" | "submit" | "navigate" | "scroll" | "ask" | "done";
+            action: "tap" | "type" | "clear" | "submit" | "navigate" | "back" | "scroll" | "scrollTo" | "ask" | "done";
             targetId?: string | null;
             text?: string | null;
             route?: string | null;
             say?: string | null;
+            /**
+             * @description scroll only
+             * @enum {string}
+             */
+            direction?: "up" | "down";
+            /** @description scrollTo only */
+            listId?: string;
+            /** @description scrollTo only: item key in that list */
+            key?: string;
+            /**
+             * @description Present when a done decision is a failure, not a completed task
+             * @enum {string}
+             */
+            failure?: "timeout" | "unparseable" | "model-unavailable" | "unsafe" | "quota";
         };
         FeedbackDto: {
             /** @enum {string} */

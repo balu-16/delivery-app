@@ -31698,6 +31698,16 @@
           "agent_daily_turn_limit_per_user": {
             "type": "number"
           },
+          "agent_daily_screen_steps_per_user": {
+            "type": "number"
+          },
+          "agent_screen_image_mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "primary_only"
+            ]
+          },
           "notificationQuietHoursStart": {
             "type": "number"
           },
@@ -31803,6 +31813,8 @@
           "agent_proactive_nudges_enabled",
           "agent_nudge_max_per_week",
           "agent_daily_turn_limit_per_user",
+          "agent_daily_screen_steps_per_user",
+          "agent_screen_image_mode",
           "notificationQuietHoursStart",
           "notificationQuietHoursEnd",
           "catalogLowStockThreshold",

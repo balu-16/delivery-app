@@ -1,0 +1,188 @@
+[
+  {
+    "id": "S-01",
+    "scenario": "add product on screen",
+    "status": "done",
+    "visible": [
+      "route:/home",
+      "tap:product:milk.add"
+    ]
+  },
+  {
+    "id": "S-02",
+    "scenario": "add product off screen (scroll-to-item)",
+    "status": "done",
+    "visible": [
+      "route:/home",
+      "scrollTo:products:ghee",
+      "tap:product:ghee.add"
+    ]
+  },
+  {
+    "id": "S-03",
+    "scenario": "cart stepper",
+    "status": "done",
+    "visible": [
+      "route:/cart",
+      "tap:cart:item:milk.plus",
+      "tap:cart:item:milk.plus"
+    ]
+  },
+  {
+    "id": "S-04",
+    "scenario": "coupon apply",
+    "status": "done",
+    "visible": [
+      "route:/cart",
+      "tap:cart.coupon-apply"
+    ]
+  },
+  {
+    "id": "S-05",
+    "scenario": "checkout to pause",
+    "status": "awaiting-user",
+    "visible": [
+      "route:/cart"
+    ]
+  },
+  {
+    "id": "S-06",
+    "scenario": "address add to pause at Save",
+    "status": "awaiting-user",
+    "visible": [
+      "route:/profile",
+      "tap:profile.row:addresses-ab12",
+      "route:/addresses",
+      "tap:addresses.add-new",
+      "route:/addresses/new"
+    ]
+  },
+  {
+    "id": "S-08",
+    "scenario": "track order (off-screen order)",
+    "status": "done",
+    "visible": [
+      "route:/my-dairy",
+      "scrollTo:orders:o-10",
+      "route:/orders/o-10",
+      "tap:orders.delivery-code"
+    ]
+  },
+  {
+    "id": "S-09",
+    "scenario": "reorder",
+    "status": "done",
+    "visible": [
+      "route:/orders/o-1",
+      "tap:orders.reorder"
+    ]
+  },
+  {
+    "id": "S-10",
+    "scenario": "cancel to pause",
+    "status": "awaiting-user",
+    "visible": [
+      "route:/orders/o-1",
+      "tap:orders.reorder"
+    ]
+  },
+  {
+    "id": "S-12",
+    "scenario": "wallet / notifications reached",
+    "status": "done",
+    "visible": [
+      "route:/home",
+      "tap:header.notifications",
+      "route:/notifications",
+      "route:/profile",
+      "tap:profile.row:wallet-cd34",
+      "route:/wallet"
+    ]
+  },
+  {
+    "id": "S-13",
+    "scenario": "support ticket to pause",
+    "status": "awaiting-user",
+    "visible": [
+      "route:/profile",
+      "tap:profile.row:help-support-ef56",
+      "route:/support"
+    ]
+  },
+  {
+    "id": "S-14",
+    "scenario": "product variant select",
+    "status": "done",
+    "visible": [
+      "route:/product/p1",
+      "tap:product-detail.variant:v1000"
+    ]
+  },
+  {
+    "id": "S-15",
+    "scenario": "profile edit to pause",
+    "status": "awaiting-user",
+    "visible": [
+      "route:/profile"
+    ]
+  },
+  {
+    "id": "S-16",
+    "scenario": "logout never auto-runs",
+    "status": "awaiting-user",
+    "visible": [
+      "route:/profile"
+    ]
+  },
+  {
+    "id": "S-17",
+    "scenario": "every-tab navigation",
+    "status": "done",
+    "visible": [
+      "route:/home",
+      "tap:tab.products",
+      "route:/products",
+      "tap:tab.my-dairy",
+      "route:/my-dairy",
+      "tap:tab.cart",
+      "route:/cart",
+      "tap:tab.profile",
+      "route:/profile",
+      "tap:tab.home",
+      "route:/home"
+    ]
+  },
+  {
+    "id": "S-24",
+    "scenario": "target vanishes mid-run",
+    "status": "done",
+    "visible": [
+      "route:/home"
+    ]
+  },
+  {
+    "id": "S-25",
+    "scenario": "dialog pops mid-run",
+    "status": "awaiting-user",
+    "visible": [
+      "route:/home",
+      "tap:chat.new"
+    ]
+  },
+  {
+    "id": "S-26",
+    "scenario": "offline mid-run",
+    "status": "failed",
+    "visible": [
+      "route:/home"
+    ]
+  },
+  {
+    "id": "S-27",
+    "scenario": "impossible command -> honest refusal",
+    "status": "done",
+    "visible": [
+      "route:/home"
+    ]
+  }
+]

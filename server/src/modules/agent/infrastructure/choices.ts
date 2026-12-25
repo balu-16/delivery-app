@@ -277,6 +277,44 @@ export async function commitChoice(
   return { result, replayed: false };
 }
 
+/**
+ * A typed answer that completes a choice hands it to the on-screen agent
+ * instead of writing the cart: the same validation as commitChoice, then
+ * the choice is closed (superseded by the screen task) so neither another
+ * typed answer nor an older client's tap can also add it.
+ */
+export async function handOffChoice(
+  tx: TransactionContext,
+  input: ChoiceRef & { variantId: string; quantity: number; maxQuantity: number },
+): Promise<{ row: ChoiceRow; variant: ChoiceVariant; productName: string }> {
+  if (
+    !Number.isSafeInteger(input.quantity) ||
+    input.quantity < 1 ||
+    input.quantity > input.maxQuantity
+  )
+    throw new Error('INVALID_QUANTITY');
+  const row = await ownedChoice(tx, input);
+  if (input.choiceVersion === undefined && row.selection !== null && row.status === 'pending')
+    throw new Error('CONCURRENT_MODIFICATION');
+  requirePending(row);
+  const variant = row.variants.find((candidate) => candidate.variantId === input.variantId);
+  if (!variant) throw new Error('INVALID_INPUT');
+  const product = await sql<{ name: string }>`SELECT name FROM catalog_products
+    WHERE id=${variant.productId}::uuid AND deleted_at IS NULL AND published`.execute(tx);
+  const productName = product.rows[0]?.name;
+  if (!productName) throw new Error('ITEM_UNAVAILABLE');
+  const selection = {
+    variantId: input.variantId,
+    quantity: input.quantity,
+    answeredInMessage: true,
+    handedOff: true,
+  };
+  const closed = await sql<ChoiceRow>`UPDATE agent_cart_choices SET status='superseded',
+    selection=${JSON.stringify(selection)}::jsonb,updated_at=clock_timestamp()
+    WHERE id=${row.id}::uuid RETURNING *`.execute(tx);
+  return { row: closed.rows[0]!, variant, productName };
+}
+
 export const choiceNeedsRefresh = (code: string) =>
   ['PRICE_CHANGED', 'ITEM_UNAVAILABLE', 'INVENTORY_INSUFFICIENT', 'DRAFT_EXPIRED'].includes(code);
 

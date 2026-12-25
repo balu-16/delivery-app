@@ -14,7 +14,9 @@ export function ErrorBanner() {
   const clear = useCustomer(x => x.clearError);
   const dismissRef = useRef<ComponentRef<typeof View>>(null);
   useAgentTarget(error ? 'error-banner.dismiss' : '', { measure: () => measureNode(dismissRef.current), activate: clear, meta: { label: 'Dismiss error button', kind: 'button' } });
-  return error ? <View style={styles.error}><AppText style={styles.errorText}>{error}</AppText><View ref={dismissRef}><Button label="Dismiss" size="sm" variant="ghost" onPress={clear} /></View></View> : null;
+  const messageRef = useRef<ComponentRef<typeof View>>(null);
+  useAgentTarget(error ? 'error-banner.message' : '', { measure: () => measureNode(messageRef.current), meta: { label: `Error message: ${error ?? ''}`.slice(0, 160), kind: 'text' } });
+  return error ? <View ref={messageRef} style={styles.error}><AppText style={styles.errorText}>{error}</AppText><View ref={dismissRef}><Button label="Dismiss" size="sm" variant="ghost" onPress={clear} /></View></View> : null;
 }
 export const shared = StyleSheet.create({
   scroll: { paddingHorizontal: 18, paddingTop: 12, paddingBottom: 165, gap: 12 },

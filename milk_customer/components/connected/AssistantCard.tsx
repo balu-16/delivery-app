@@ -5,6 +5,7 @@ import { agentStrings } from '@/src/agent/strings';
 import { cartChoiceExpiresAt, cartChoiceId, cartChoiceQuestion, cartChoiceReference, cartChoiceSelection, cartChoiceSubmitted, cartChoiceVariants } from '@/src/agent/cart-choice';
 import { formatPaise } from '@/src/utils/money';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { AgentPressable } from '@/components/ui/AgentPressable';
 
 type Props = { card: AgentCard; locale?: string | null; busy: boolean; onDecision: (id: string, decision: 'approve' | 'reject') => void; onAction: (cardId: string, action: string, payload: Record<string, unknown>) => void | Promise<void>; onReview: (card: AgentCard) => void };
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
@@ -14,7 +15,29 @@ export function AssistantCard(props: Props) {
       <CartChoiceCard card={props.card} locale={props.locale} busy={props.busy} onAction={props.onAction} />
     </View>;
   }
+  if (props.card.type === 'screen_task') return <ScreenTaskCard {...props} />;
   return <StandardCard {...props} />;
+}
+
+/** A change the assistant prepared but did NOT make: the customer taps
+ *  "Do it on screen" and Milo performs it visibly on the real screens
+ *  (cart, address, support…), pausing before any final button. */
+function ScreenTaskCard({ card, locale, busy, onAction }: Props) {
+  const t = agentStrings(locale);
+  const title = text(card.payload.title) || t.doOnScreen;
+  const description = text(card.payload.description);
+  const task = text(card.payload.task).slice(0, 500);
+  const label = text(card.payload.actionLabel) || t.doOnScreen;
+  const [started, setStarted] = useState(false);
+  const ref = useRef<ComponentRef<typeof Pressable>>(null);
+  // The agent must never start its own proposed task: sensitive measure-only.
+  useAgentTarget(task ? `agent-card:${card.cardId}.screen-task` : '', { measure: () => measureNode(ref.current), meta: { label: `${label} button`, kind: 'sensitive' } });
+  return <View style={styles.card}>
+    <Text style={styles.itemName}>{title}</Text>
+    {!!description && <Text style={styles.muted}>{description}</Text>}
+    {started ? <Text style={styles.muted}>{t.screenTaskRunning}</Text> : null}
+    {!!task && <Pressable ref={ref} accessibilityRole="button" accessibilityLabel={label} disabled={busy} onPress={() => { setStarted(true); void onAction(card.cardId, 'screen_task', { task }); }} style={styles.option}><Text style={styles.optionText}>{label}</Text></Pressable>}
+  </View>;
 }
 
 /** Product-list item row: qty stepper + Add register as agent targets. */
@@ -132,7 +155,7 @@ function StandardCard({ card, locale, busy, onDecision, onAction, onReview }: Pr
     {card.type === 'order_confirm' && !!text(payload.walletCashPaise) && text(payload.walletCashPaise) !== '0' && <View style={styles.item}><Text style={styles.grow}>{t.wallet}</Text><Text>-{formatPaise(text(payload.walletCashPaise))}</Text></View>}
     {card.type === 'order_confirm' && !!text(payload.walletPromoPaise) && text(payload.walletPromoPaise) !== '0' && <View style={styles.item}><Text style={styles.grow}>{t.promotionalBalance}</Text><Text>-{formatPaise(text(payload.walletPromoPaise))}</Text></View>}
     {card.type === 'order_confirm' && !!text(payload.amountDuePaise) && <View style={styles.item}><Text style={styles.grow}>{t.dueOnDelivery}</Text><Text style={styles.title}>{formatPaise(text(payload.amountDuePaise))}</Text></View>}
-    {card.type === 'order_confirm' && <Pressable accessibilityRole="button" onPress={() => onReview(card)} style={styles.option}><Text style={styles.optionText}>Payment details</Text></Pressable>}
+    {card.type === 'order_confirm' && <AgentPressable agentId={`agent-card:${card.cardId}.payment-details`} agentLabel="Payment details button" accessibilityRole="button" onPress={() => onReview(card)} style={styles.option}><Text style={styles.optionText}>Payment details</Text></AgentPressable>}
     {Array.isArray(payload.missingFields) && payload.missingFields.length > 0 && <Text style={styles.body}>Still needed: {payload.missingFields.filter(field => typeof field === 'string').join(', ')}.</Text>}
     {!!text(payload.message) && <Text style={styles.body}>{text(payload.message)}</Text>}
     {options.map((raw, index) => {
@@ -140,13 +163,13 @@ function StandardCard({ card, locale, busy, onDecision, onAction, onReview }: Pr
       const option = raw as Record<string, unknown>, label = text(option.label), action = text(option.action);
       if (!label || !action) return null;
       if (card.type === 'product_list' && action === 'add_to_cart') return null;
-      return <Pressable key={`${action}-${index}`} accessibilityRole="button" disabled={busy} onPress={() => onAction(card.cardId, action, typeof option.payload === 'object' && option.payload !== null ? option.payload as Record<string, unknown> : {})} style={styles.option}><Text style={styles.optionText}>{label}</Text></Pressable>;
+      return <AgentPressable agentId={`agent-card:${card.cardId}.option:${index}`} agentLabel={`${label} button`} agentKind={action === 'open_screen' ? 'button' : 'sensitive'} key={`${action}-${index}`} accessibilityRole="button" disabled={busy} onPress={() => onAction(card.cardId, action, typeof option.payload === 'object' && option.payload !== null ? option.payload as Record<string, unknown> : {})} style={styles.option}><Text style={styles.optionText}>{label}</Text></AgentPressable>;
     })}
-    {issue && <Pressable accessibilityRole="button" onPress={() => onReview(card)} style={styles.option}><Text style={styles.optionText}>See options</Text></Pressable>}
+    {issue && <AgentPressable agentId={`agent-card:${card.cardId}.see-options`} agentLabel="See options button" accessibilityRole="button" onPress={() => onReview(card)} style={styles.option}><Text style={styles.optionText}>See options</Text></AgentPressable>}
     {confirm && !!draftId && <>
       {!!outcomeLabel && <Text style={styles.body} accessibilityLiveRegion="polite">{outcomeLabel}</Text>}
       {!!expiresAt && (!status || status === 'pending' || status === 'expired') && <Text style={styles.muted}>{expired || status === 'expired' ? t.expired : `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`}</Text>}
-      {(expired || status === 'expired' || status === 'stale') && <Pressable accessibilityRole="button" disabled={busy} onPress={() => onAction(card.cardId, 'retry_confirmation', { type: card.type })} style={styles.option}><Text style={styles.optionText}>Refresh details</Text></Pressable>}
+      {(expired || status === 'expired' || status === 'stale') && <AgentPressable agentId={`agent-card:${card.cardId}.refresh`} agentLabel="Refresh details button" agentKind="sensitive" accessibilityRole="button" disabled={busy} onPress={() => onAction(card.cardId, 'retry_confirmation', { type: card.type })} style={styles.option}><Text style={styles.optionText}>Refresh details</Text></AgentPressable>}
       <View style={styles.actions}><Pressable ref={approveRef} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled }} onPress={() => onDecision(draftId, 'approve')} style={[styles.primary, disabled && styles.disabled]}><Text style={styles.primaryText}>{busy ? t.pending : t.approve}</Text></Pressable><Pressable ref={rejectRef} disabled={disabled || approved} accessibilityRole="button" accessibilityState={{ disabled: disabled || approved }} onPress={() => onDecision(draftId, 'reject')} style={[styles.option, (disabled || approved) && styles.disabled]}><Text style={styles.optionText}>{t.reject}</Text></Pressable></View>
     </>}
   </View>;
@@ -210,31 +233,31 @@ function CartChoiceCard({ card, locale, busy, onAction }: Pick<Props, 'card' | '
       <View style={styles.choiceRow}>
         {variants.map(variant => {
           const active = variantId === variant.variantId;
-          return <Pressable key={variant.variantId} accessibilityRole="button" accessibilityLabel={`Choose ${variant.label}`}
+          return <AgentPressable agentId={`agent-card:${card.cardId}.variant:${variant.variantId}`} agentLabel={`Choose ${variant.label}`} agentState={{ selected: active }} key={variant.variantId} accessibilityRole="button" accessibilityLabel={`Choose ${variant.label}`}
             accessibilityState={{ selected: active, disabled: blocked }} disabled={blocked}
             onPress={() => { setOther(false); setPickedVariant(variant.variantId); }}
             style={[styles.choicePill, active && styles.choiceActive]}>
             <Text style={[styles.choiceText, active && styles.choiceTextActive]}>
               {variant.label}{variant.sellingPaise ? ` · ${formatPaise(variant.sellingPaise)}` : ''}
             </Text>
-          </Pressable>;
+          </AgentPressable>;
         })}
       </View>
       {selectedVariant && <View style={styles.choiceRow}>
         {(selection.quantity ? [selection.quantity] : [1, 2]).map(quantity => {
           const active = submittingQuantity === quantity;
           const label = `${quantity} ${quantity === 1 ? 'pack' : 'packs'}`;
-          return <Pressable key={quantity} accessibilityRole="button" accessibilityLabel={selection.quantity ? `Add ${label}` : label}
+          return <AgentPressable agentId={`agent-card:${card.cardId}.qty:${quantity}`} agentLabel={`${label} button`} agentKind="sensitive" key={quantity} accessibilityRole="button" accessibilityLabel={selection.quantity ? `Add ${label}` : label}
             accessibilityState={{ selected: active, disabled: blocked }} disabled={blocked}
             onPress={() => void submit(quantity)} style={[styles.choicePill, active && styles.choiceActive]}>
             <Text style={[styles.choiceText, active && styles.choiceTextActive]}>{selection.quantity ? `Add ${label}` : quantity}</Text>
-          </Pressable>;
+          </AgentPressable>;
         })}
-        {!selection.quantity && <Pressable accessibilityRole="button" accessibilityLabel="Other quantity"
+        {!selection.quantity && <AgentPressable agentId={`agent-card:${card.cardId}.qty-other`} agentLabel="Other quantity button" agentState={{ selected: other }} accessibilityRole="button" accessibilityLabel="Other quantity"
           accessibilityState={{ selected: other, disabled: blocked }} disabled={blocked}
           onPress={() => setOther(true)} style={[styles.choicePill, other && styles.choiceActive]}>
           <Text style={[styles.choiceText, other && styles.choiceTextActive]}>Other</Text>
-        </Pressable>}
+        </AgentPressable>}
       </View>}
       {other && selectedVariant && <Text style={styles.muted}>Type your answer, for example “4 packs of {selectedVariant.label}”.</Text>}
       {remaining !== null && <Text style={styles.muted}>{t_expired(remaining)}</Text>}

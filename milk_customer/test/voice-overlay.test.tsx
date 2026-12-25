@@ -4,6 +4,26 @@ import { VoiceOverlay } from '../components/connected/VoiceOverlay';
 import { useVoiceSessionStore } from '../store/voiceSessionStore';
 import { createNativeVoicePorts, voiceAccessGranted, voiceSupported, type NativeVoiceHandlers } from '../src/agent/voice-native';
 import { agentClient } from '../src/agent/client';
+import { resetAgentRegistry, setAgentRoute, useAgentUiStore } from '../store/agentUiStore';
+import { resetMiloRun } from '../src/agent/run-manager';
+
+// A product "+" on the Home screen whose label changes when pressed, so the
+// loop's outcome verification sees a real on-screen effect before "done".
+const fakeAdd = { presses: 0, meta: { label: 'Add milk to cart', kind: 'add-button' } as { label: string; kind: string } };
+const TAP_ADD = { action: 'tap', targetId: 'product:milk.add', say: 'Adding it' };
+function registerFakeAdd() {
+  setAgentRoute('/home');
+  useAgentUiStore.getState().registerTarget('product:milk.add', {
+    measure: async () => ({ x: 20, y: 300, width: 120, height: 44 }),
+    activate: () => { fakeAdd.presses += 1; fakeAdd.meta.label = `Add milk to cart, ${fakeAdd.presses} in cart`; },
+    meta: fakeAdd.meta,
+  });
+}
+/** Scripted model: returns the queued decisions in order, then the last one. */
+function scripted(...decisions: object[]) {
+  const queue = [...decisions];
+  return async () => (queue.length > 1 ? queue.shift() : queue[0]) as never;
+}
 
 const mockPush = jest.fn();
 const mockHandlers: { current?: { onResult: (t: string, f: boolean) => void; onEnd: () => void; onError: (c?: string) => void } } = {};
@@ -92,8 +112,11 @@ beforeEach(() => {
     onEvent({ event: 'message.delta', data: { text: 'Milk is in your cart.' } } as never);
   });
   // Screen-agent loop: wake command becomes a task; the (mocked) model
-  // decides "done" immediately — no card conversation, no message stream.
-  jest.mocked(agentClient.screenStep).mockResolvedValue({ action: 'done', say: 'Milk is in your cart.' } as never);
+  // presses the visible + then reports done — no card conversation.
+  fakeAdd.presses = 0;
+  fakeAdd.meta.label = 'Add milk to cart';
+  registerFakeAdd();
+  jest.mocked(agentClient.screenStep).mockImplementation(scripted(TAP_ADD, { action: 'done', say: 'Milk is in your cart.' }));
 });
 
 // Unmount every render between tests: without this, test 1's live tree
@@ -103,6 +126,8 @@ beforeEach(() => {
 // previous test left behind (mock continuations calling setState).
 afterEach(async () => {
   cleanup();
+  resetMiloRun();
+  resetAgentRegistry();
   await act(async () => { await Promise.resolve(); });
   await act(async () => { await Promise.resolve(); });
 });
@@ -126,9 +151,9 @@ test('VX5: Hey Milo on Home starts a screen task in place — silent (no TTS), n
 });
 
 test('asked question continues with the spoken answer as the next task', async () => {
-  jest.mocked(agentClient.screenStep)
-    .mockResolvedValueOnce({ action: 'ask', say: 'Which size — 500 g or 1 kg?' } as never)
-    .mockResolvedValue({ action: 'done', say: 'Curd added.' } as never);
+  jest.mocked(agentClient.screenStep).mockImplementation(scripted(
+    { action: 'ask', say: 'Which size — 500 g or 1 kg?' }, TAP_ADD, { action: 'done', say: 'Curd added.' },
+  ));
   await render(<VoiceOverlay />);
   await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
   await act(async () => { mockHandlers.current?.onResult('Hey Milo add curd', true); });
@@ -137,7 +162,7 @@ test('asked question continues with the spoken answer as the next task', async (
   // Controller returned to listening after the ask: the answer utterance
   // continues the same task with the answer appended.
   await act(async () => { mockHandlers.current?.onResult('500 g', true); });
-  await waitFor(() => expect(agentClient.screenStep).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(jest.mocked(agentClient.screenStep).mock.calls.length).toBeGreaterThanOrEqual(2));
   const secondTask = jest.mocked(agentClient.screenStep).mock.calls[1][0].task;
   expect(secondTask).toContain('add curd');
   expect(secondTask).toContain('user answered: 500 g');
@@ -145,16 +170,16 @@ test('asked question continues with the spoken answer as the next task', async (
 });
 
 test('failed task keeps context: the next utterance continues it instead of starting over', async () => {
-  jest.mocked(agentClient.screenStep)
-    .mockResolvedValueOnce({ action: 'done', say: 'I could not continue that safely. Please try again in chat.' } as never)
-    .mockResolvedValue({ action: 'done', say: 'Apple added.' } as never);
+  jest.mocked(agentClient.screenStep).mockImplementation(scripted(
+    { action: 'done', failure: 'unsafe', say: 'I could not continue that safely. Please try again.' }, TAP_ADD, { action: 'done', say: 'Apple added.' },
+  ));
   await render(<VoiceOverlay />);
   await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
   await act(async () => { mockHandlers.current?.onResult('Hey Milo could you please add', true); });
   await waitFor(() => expect(screen.queryByText(/could not continue that safely/i)).toBeTruthy(), { timeout: 8000 });
   // User finishes their sentence — it must continue the previous task.
   await act(async () => { mockHandlers.current?.onResult('Apple to cart', true); });
-  await waitFor(() => expect(agentClient.screenStep).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(jest.mocked(agentClient.screenStep).mock.calls.length).toBeGreaterThanOrEqual(2));
   const secondTask = jest.mocked(agentClient.screenStep).mock.calls[1][0].task;
   expect(secondTask).toContain('could you please add');
   expect(secondTask).toContain('user answered: Apple to cart');
@@ -162,16 +187,16 @@ test('failed task keeps context: the next utterance continues it instead of star
 });
 
 test('fresh command after a failure is not composed into the failed task (no poisoning)', async () => {
-  jest.mocked(agentClient.screenStep)
-    .mockResolvedValueOnce({ action: 'done', say: 'I could not continue that safely. Please try again in chat.' } as never)
-    .mockResolvedValue({ action: 'done', say: 'Milk added.' } as never);
+  jest.mocked(agentClient.screenStep).mockImplementation(scripted(
+    { action: 'done', failure: 'unsafe', say: 'I could not continue that safely. Please try again.' }, TAP_ADD, { action: 'done', say: 'Milk added.' },
+  ));
   await render(<VoiceOverlay />);
   await waitFor(() => expect(mockRecognizer.start).toHaveBeenCalled());
   await act(async () => { mockHandlers.current?.onResult('Hey Milo could you please add', true); });
   await waitFor(() => expect(screen.queryByText(/could not continue that safely/i)).toBeTruthy(), { timeout: 8000 });
   // A new command must start clean, not be sent as an "answer" to the failure.
   await act(async () => { mockHandlers.current?.onResult('add milk', true); });
-  await waitFor(() => expect(agentClient.screenStep).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(jest.mocked(agentClient.screenStep).mock.calls.length).toBeGreaterThanOrEqual(2));
   const secondTask = jest.mocked(agentClient.screenStep).mock.calls[1][0].task;
   expect(secondTask).toBe('add milk');
   await waitFor(() => expect(screen.queryByText('Milk added.')).toBeTruthy(), { timeout: 8000 });

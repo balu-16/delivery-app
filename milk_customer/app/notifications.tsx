@@ -17,6 +17,7 @@ import { accessToken } from '@/src/auth/session';
 import { assistantNotificationTarget } from '@/src/agent/notification-target';
 import { resolveCustomerNotification, shouldNavigateCustomer } from '@/src/notifications/resolver';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { pickLabel, useAgentScrollView } from '@/src/agent/use-agent-scroll';
 
 const dateFn = (v: string) => {
   const d = new Date(v);
@@ -26,7 +27,7 @@ const dateFn = (v: string) => {
 /** Notification row: registers as a screen-agent target while listed. */
 function NotificationRow({ item, onTap }: { item: Notification; onTap: (item: Notification) => void }) {
   const ref = useRef<ComponentRef<typeof Pressable>>(null);
-  useAgentTarget(`notifications.item:${item.id}`, { measure: () => measureNode(ref.current), activate: () => onTap(item), meta: { label: `Notification ${item.title}`, kind: 'button' } });
+  useAgentTarget(`notifications.item:${item.id}`, { measure: () => measureNode(ref.current), activate: () => onTap(item), meta: { label: `Notification${item.readAt ? '' : ' (unread)'}: ${item.title} — ${item.body}`.slice(0, 160), kind: 'button' } });
   return (
     <Pressable ref={ref} onPress={() => onTap(item)} accessibilityRole="button" accessibilityLabel={`Notification ${item.title}`}>
       <Card style={!item.readAt ? styles.unread : undefined}>
@@ -67,9 +68,10 @@ export default function NotificationsPage() {
     else router.push('/notifications');
   };
 
+  const agentScroll = useAgentScrollView({ listId: 'notifications', items: notifications.map(item => ({ key: item.id, label: pickLabel(item) })), targetIdFor: (key) => `notifications.item:${key}` });
   return (
     <Screen>
-      <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
+      <ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
         <PageHeader title="Notifications" sub="Order updates and alerts" onBack={() => router.canGoBack() ? router.back() : router.replace('/profile')} />
         <ErrorBanner />
         <PushSettings />

@@ -22,7 +22,10 @@ import { AppText } from '@/components/ui/AppText';
 import { colors, shadows } from '@/constants/theme';
 import { useMotionEnabled } from '@/hooks/useMotionEnabled';
 import { selectionFeedback } from '@/utils/haptics';
-import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { AgentOverlayLayer, measureNode, useAgentTarget } from '@/store/agentUiStore';
+
+/** Everything inside an open sheet is overlay content for the agent. */
+const agentLayer = (children: ReactNode) => <AgentOverlayLayer>{children}</AgentOverlayLayer>;
 
 export function BottomSheet({
   visible,
@@ -73,7 +76,7 @@ export function BottomSheet({
   };
 
   const closeRef = useRef<ComponentRef<typeof Pressable>>(null);
-  useAgentTarget(visible && agentCloseId ? agentCloseId : '', { measure: () => measureNode(closeRef.current), activate: close, meta: { label: 'Close sheet button', kind: 'button' } });
+  useAgentTarget(visible && agentCloseId ? agentCloseId : '', { measure: () => measureNode(closeRef.current), activate: close, meta: { label: 'Close sheet button', kind: 'button' }, overlay: true });
 
   const pan = Gesture.Pan()
     .activeOffsetY(8)
@@ -118,8 +121,8 @@ export function BottomSheet({
           keyboardShouldPersistTaps="handled"
           refreshControl={refreshControl}
           contentContainerStyle={{ paddingBottom: 6, flexGrow: 1 }}
-        >{children}</ScrollView>
-      ) : <View>{children}</View>}
+        >{agentLayer(children)}</ScrollView>
+      ) : <View>{agentLayer(children)}</View>}
     </Animated.View>
   );
 
@@ -133,6 +136,7 @@ export function BottomSheet({
     >
       <View style={styles.modal}>
         <Animated.View style={[styles.backdrop, backdropStyle]}>
+          {/* agent-exempt: backdrop duplicates the registered agentCloseId close target */}
           <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityLabel="Close" />
         </Animated.View>
         {keyboardAware ? (

@@ -1,6 +1,7 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useRef, type ComponentRef } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { showDialog } from '@/src/ui/dialog';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppText } from '@/components/ui/AppText';
 import { Button } from '@/components/ui/Button';
@@ -13,6 +14,7 @@ import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
 
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { pickLabel, useAgentScrollView } from '@/src/agent/use-agent-scroll';
 
 function AddressesRow({ id, line1, subText, selected, locationNeeded, isDefault, onSelect, onDelete, onEdit, onConfirmLocation }: { id: string; line1: string; subText: string; selected: boolean; locationNeeded: boolean; isDefault: boolean; onSelect: () => void; onDelete: () => void; onEdit: () => void; onConfirmLocation: () => void }) {
   const rowRef = useRef<ComponentRef<typeof Pressable>>(null);
@@ -66,16 +68,17 @@ export default function AddressesPage() {
   };
 
   const onDelete = (id: string) => {
-    // Destructive confirm stays a system Alert (VX2 exemption).
-    Alert.alert('Delete this address?', 'This address will be removed from your saved addresses.', [
+    // Destructive confirm: in-app dialog (agent-visible; Delete stays a human tap).
+    showDialog('Delete this address?', 'This address will be removed from your saved addresses.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: () => { void removeAddress(id).catch(() => undefined); } },
     ]);
   };
 
+  const agentScroll = useAgentScrollView({ listId: 'addresses', items: addresses.map(item => ({ key: item.id, label: pickLabel(item) })), targetIdFor: (key) => `addresses.card:${key}` });
   return (
     <Screen>
-      <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
+      <ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
         <PageHeader title="Addresses" sub="Choose or manage your delivery addresses" onBack={() => router.canGoBack() ? router.back() : router.replace('/profile')} />
         <ErrorBanner />
         {loading && addresses.length === 0 ? <CardListSkeleton count={2} label="Loading addresses" /> : addresses.length === 0 ? (

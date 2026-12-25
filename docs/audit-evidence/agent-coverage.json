@@ -1,0 +1,384 @@
+{
+  "total": 277,
+  "registered": 230,
+  "exempt": 47,
+  "unregistered": 0,
+  "perFile": [
+    {
+      "file": "app/(tabs)/cart.tsx",
+      "total": 26,
+      "registered": 26,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/(tabs)/my-dairy.tsx",
+      "total": 6,
+      "registered": 5,
+      "exempt": 1,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/(tabs)/profile.tsx",
+      "total": 10,
+      "registered": 10,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/addresses/[addressId]/edit.tsx",
+      "total": 2,
+      "registered": 2,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/addresses/[addressId]/location.tsx",
+      "total": 3,
+      "registered": 3,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/addresses/index.tsx",
+      "total": 6,
+      "registered": 6,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/addresses/new.tsx",
+      "total": 1,
+      "registered": 1,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/agent.tsx",
+      "total": 28,
+      "registered": 27,
+      "exempt": 1,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/chat-history.tsx",
+      "total": 3,
+      "registered": 3,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/index.tsx",
+      "total": 3,
+      "registered": 0,
+      "exempt": 3,
+      "fileExemption": "pre-sign-in onboarding pager",
+      "unregistered": 0
+    },
+    {
+      "file": "app/notifications.tsx",
+      "total": 3,
+      "registered": 3,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/orders/[orderId].tsx",
+      "total": 9,
+      "registered": 9,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/product/[id].tsx",
+      "total": 7,
+      "registered": 7,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/referrals.tsx",
+      "total": 12,
+      "registered": 12,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/support/[ticketId].tsx",
+      "total": 4,
+      "registered": 4,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/support/index.tsx",
+      "total": 4,
+      "registered": 4,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "app/wallet.tsx",
+      "total": 2,
+      "registered": 2,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/AddressForm.tsx",
+      "total": 12,
+      "registered": 12,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/AddressPanel.tsx",
+      "total": 19,
+      "registered": 19,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/AgentActionOverlay.tsx",
+      "total": 2,
+      "registered": 0,
+      "exempt": 2,
+      "fileExemption": "Milo's own stop controls (never agent targets)",
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/AssistantCard.tsx",
+      "total": 13,
+      "registered": 13,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/AssistantDecisionSheet.tsx",
+      "total": 6,
+      "registered": 6,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/AssistantHelpSheet.tsx",
+      "total": 4,
+      "registered": 4,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/AuthGate.tsx",
+      "total": 20,
+      "registered": 0,
+      "exempt": 20,
+      "fileExemption": "pre-sign-in forms: the agent only runs signed in",
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/BackButton.tsx",
+      "total": 1,
+      "registered": 0,
+      "exempt": 1,
+      "fileExemption": "primitive: registers via agentId",
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/Catalog.tsx",
+      "total": 24,
+      "registered": 24,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/MiloOrb.tsx",
+      "total": 1,
+      "registered": 0,
+      "exempt": 1,
+      "fileExemption": "Milo's own orb (stop/interrupt)",
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/MiloTextEntry.tsx",
+      "total": 4,
+      "registered": 0,
+      "exempt": 4,
+      "fileExemption": "Milo's own typed entry",
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/MiloTypeButton.tsx",
+      "total": 1,
+      "registered": 0,
+      "exempt": 1,
+      "fileExemption": "Milo's own entry button",
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/PageHeader.tsx",
+      "total": 1,
+      "registered": 1,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/ProductTile.tsx",
+      "total": 3,
+      "registered": 3,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/ProfileCoverEditor.tsx",
+      "total": 9,
+      "registered": 9,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/PushNotifications.tsx",
+      "total": 3,
+      "registered": 3,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/Shared.tsx",
+      "total": 1,
+      "registered": 1,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/connected/VoiceOverlay.tsx",
+      "total": 3,
+      "registered": 0,
+      "exempt": 3,
+      "fileExemption": "Milo's own voice pills",
+      "unregistered": 0
+    },
+    {
+      "file": "components/navigation/TabBar.tsx",
+      "total": 2,
+      "registered": 0,
+      "exempt": 2,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/product/ProductGallery.tsx",
+      "total": 1,
+      "registered": 1,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/product/RatingStars.tsx",
+      "total": 1,
+      "registered": 1,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/product/ReviewsSection.tsx",
+      "total": 3,
+      "registered": 3,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/product/VariantDropdown.tsx",
+      "total": 2,
+      "registered": 2,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/ui/AgentPressable.tsx",
+      "total": 1,
+      "registered": 0,
+      "exempt": 1,
+      "fileExemption": "primitive that registers itself from agentId",
+      "unregistered": 0
+    },
+    {
+      "file": "components/ui/BottomSheet.tsx",
+      "total": 2,
+      "registered": 1,
+      "exempt": 1,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/ui/Button.tsx",
+      "total": 2,
+      "registered": 0,
+      "exempt": 2,
+      "fileExemption": "primitive: callers register it (wrapping ref or agentId)",
+      "unregistered": 0
+    },
+    {
+      "file": "components/ui/Chip.tsx",
+      "total": 1,
+      "registered": 0,
+      "exempt": 1,
+      "fileExemption": "primitive: callers register it",
+      "unregistered": 0
+    },
+    {
+      "file": "components/ui/DialogHost.tsx",
+      "total": 1,
+      "registered": 1,
+      "exempt": 0,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/ui/PermissionPromptHost.tsx",
+      "total": 3,
+      "registered": 2,
+      "exempt": 1,
+      "fileExemption": null,
+      "unregistered": 0
+    },
+    {
+      "file": "components/ui/QuantityStepper.tsx",
+      "total": 2,
+      "registered": 0,
+      "exempt": 2,
+      "fileExemption": "primitive: callers register its steppers",
+      "unregistered": 0
+    }
+  ]
+}

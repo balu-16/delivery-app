@@ -1,0 +1,3 @@
+tsc exit=0
+lint exit=1
+jest exit=1

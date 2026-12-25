@@ -27,7 +27,8 @@ export function SimilarProducts({
 }) {
   const [items, setItems] = useState<DisplayItem[]>([]);
   const currentBase = baseNameOf(current).toLowerCase();
-  const family = useMemo(() => new Set(familyVariantIds), [familyVariantIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  const familyKey = familyVariantIds.join(',');
+  const family = useMemo(() => new Set(familyKey ? familyKey.split(',') : []), [familyKey]);
 
   useEffect(() => {
     let active = true;

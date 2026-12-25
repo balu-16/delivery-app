@@ -4,7 +4,7 @@ import type { Database, Json, TransactionContext } from '../../../platform/datab
 import type { AgentCard } from '../contracts/agent.js';
 import { assertAgentCommitAllowed, lockAgentThread, requireAgentPermission } from './security.js';
 import { countedTokenWindowStart } from './usage-cutoff.js';
-import { PROMPT_VERSION } from './prompts/system.base.v3.js';
+import { PROMPT_VERSION } from './prompts/system.base.v4.js';
 
 interface ExistingRun {
   id: string;
@@ -46,35 +46,45 @@ interface SavedLocalReply extends LocalReply {
 }
 
 /**
- * Daily usage since the IST day start. Turns count today’s model runs;
- * counted tokens start at the later of the day start and any account cutoff,
- * so a development reset zeroes counted tokens without hiding turns.
+ * Daily usage since the IST day start. Turns count today’s model runs and
+ * screen steps count today’s on-screen agent decisions (quota refusals
+ * excluded). Counted tokens (chat runs plus screen steps) start at the later
+ * of the day start and any account cutoff, so a development reset zeroes
+ * counted tokens without hiding turns.
  */
-async function usageSince(
-  tx: TransactionContext,
+export async function dailyAgentUsage(
+  db: Database | TransactionContext,
   userId: string,
-): Promise<{ turns: number; tokens: number }> {
+): Promise<{ turns: number; tokens: number; screenSteps: number }> {
   const day = await sql<{
     day_start: string;
   }>`SELECT ((clock_timestamp() AT TIME ZONE 'Asia/Kolkata')::date AT TIME ZONE 'Asia/Kolkata') AS day_start`.execute(
-    tx,
+    db,
   );
   const dayStart = new Date(day.rows[0]?.day_start ?? new Date());
   const cutoff = await sql<{
     token_cutoff_at: string | null;
-  }>`SELECT token_cutoff_at FROM agent_usage_cutoffs WHERE user_id=${userId}::uuid`.execute(tx);
+  }>`SELECT token_cutoff_at FROM agent_usage_cutoffs WHERE user_id=${userId}::uuid`.execute(db);
   const rawCutoff = cutoff.rows[0]?.token_cutoff_at ?? null;
   const tokenStart = countedTokenWindowStart(dayStart, rawCutoff ? new Date(rawCutoff) : null);
   const usage = await sql<{
     turns: string;
     tokens: string;
-  }>`SELECT count(*) FILTER (WHERE skill IS DISTINCT FROM ${LOCAL_SKILL})::text AS turns,COALESCE(sum(input_tokens+output_tokens) FILTER (WHERE created_at >= ${tokenStart.toISOString()}::timestamptz),0)::text AS tokens FROM agent_runs
-    WHERE user_id=${userId}::uuid AND created_at >= ${dayStart.toISOString()}::timestamptz`.execute(
-    tx,
-  );
+    screen_steps: string;
+  }>`SELECT
+      (SELECT count(*) FILTER (WHERE skill IS DISTINCT FROM ${LOCAL_SKILL}) FROM agent_runs
+        WHERE user_id=${userId}::uuid AND created_at >= ${dayStart.toISOString()}::timestamptz)::text AS turns,
+      ((SELECT COALESCE(sum(input_tokens+output_tokens),0) FROM agent_runs
+          WHERE user_id=${userId}::uuid AND created_at >= ${tokenStart.toISOString()}::timestamptz)
+        + (SELECT COALESCE(sum(COALESCE(input_tokens,0)+COALESCE(output_tokens,0)),0) FROM agent_screen_steps
+          WHERE user_id=${userId}::uuid AND created_at >= ${tokenStart.toISOString()}::timestamptz))::text AS tokens,
+      (SELECT count(*) FROM agent_screen_steps
+        WHERE user_id=${userId}::uuid AND created_at >= ${dayStart.toISOString()}::timestamptz
+          AND failure IS DISTINCT FROM 'quota')::text AS screen_steps`.execute(db);
   return {
     turns: Number(usage.rows[0]?.turns ?? 0),
     tokens: Number(usage.rows[0]?.tokens ?? 0),
+    screenSteps: Number(usage.rows[0]?.screen_steps ?? 0),
   };
 }
 
@@ -140,7 +150,7 @@ export class AgentRuns {
           tx,
         );
       if (pending.rows.length) throw new Error('DRAFT_PENDING');
-      const usage = await usageSince(tx, input.userId);
+      const usage = await dailyAgentUsage(tx, input.userId);
       const inputReservation = input.text.length;
       if (
         usage.turns >= input.dailyTurns ||
@@ -280,7 +290,7 @@ export class AgentRuns {
           throw new Error('DRAFT_NOT_PENDING');
         return { kind: 'resolved', status: draft.status, result: draft.result };
       }
-      const usage = await usageSince(tx, input.userId);
+      const usage = await dailyAgentUsage(tx, input.userId);
       if (
         usage.turns >= input.dailyTurns ||
         usage.tokens + input.outputReservation > input.dailyTokens

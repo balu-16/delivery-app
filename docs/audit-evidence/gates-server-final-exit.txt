@@ -1,0 +1,4 @@
+typecheck exit=0
+lint exit=0
+format exit=0
+unit exit=0

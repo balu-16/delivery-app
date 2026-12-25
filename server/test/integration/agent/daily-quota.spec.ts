@@ -4,6 +4,8 @@ import { sql } from 'kysely';
 import { uuidV7 } from '../../../src/common/ids/ids.js';
 import { createDatabase, type DatabaseHandle } from '../../../src/platform/database/database.js';
 import { AgentRuns } from '../../../src/modules/agent/infrastructure/runs.js';
+import { AgentScreenSteps } from '../../../src/modules/agent/infrastructure/screen-steps.js';
+import { PostgresAgentPrivacy } from '../../../src/modules/agent/infrastructure/privacy.js';
 import { startTestServices, type TestServices } from '../../helpers/services.js';
 import { assertDisposableAgentDatabase } from './disposable-database.js';
 
@@ -27,7 +29,7 @@ beforeAll(async () => {
     (${frozen}::uuid,'CUSTOMER',${`frozen-${frozen}`},${`${frozen}@example.test`},'Frozen',true)`.execute(
     db.db,
   );
-  await sql`INSERT INTO consents(user_id,type,version) VALUES(${customer}::uuid,'ai_assistant','1'),(${frozen}::uuid,'ai_assistant','1')`.execute(
+  await sql`INSERT INTO consents(user_id,type,version) VALUES(${customer}::uuid,'ai_assistant','2'),(${frozen}::uuid,'ai_assistant','2')`.execute(
     db.db,
   );
   await sql`INSERT INTO feature_flags(key,enabled) VALUES('agent_enabled',true) ON CONFLICT(key) DO UPDATE SET enabled=true`.execute(
@@ -103,4 +105,79 @@ test('a cutoff zeroes counted tokens at 150,000 while turns remain', async () =>
   // Turns include the new started run; counted tokens only cover it.
   expect(Number(usage.counted)).toBeGreaterThanOrEqual(0);
   expect(Number(usage.counted)).toBeLessThan(150000);
+});
+
+test('screen-step tokens count toward the chat budget; steps are metered, replayable and erased', async () => {
+  const user = uuidV7();
+  const thread = uuidV7();
+  const run = uuidV7();
+  await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name,email_verified) VALUES
+    (${user}::uuid,'CUSTOMER',${`screen-${user}`},${`${user}@example.test`},'Screen',true)`.execute(
+    db.db,
+  );
+  await sql`INSERT INTO consents(user_id,type,version) VALUES(${user}::uuid,'ai_assistant','2')`.execute(
+    db.db,
+  );
+  await sql`INSERT INTO agent_threads(id,user_id) VALUES(${thread}::uuid,${user}::uuid)`.execute(
+    db.db,
+  );
+  const steps = new AgentScreenSteps(db.db);
+  const base = {
+    userId: user,
+    runId: run,
+    route: '/products',
+    elementCount: 12,
+    targetId: 'catalog.search',
+    role: 'primary-text',
+    model: 'meta/muse-ember-1.1',
+    latencyMs: 900,
+    taskHash: 'sha256:test',
+  };
+  await steps.record({
+    ...base,
+    stepIndex: 1,
+    action: 'type',
+    failure: null,
+    inputTokens: 40000,
+    outputTokens: 1000,
+  });
+  await steps.record({
+    ...base,
+    stepIndex: 0,
+    action: 'tap',
+    failure: null,
+    inputTokens: null,
+    outputTokens: null,
+  });
+  // Quota refusals are recorded but never count as used steps.
+  await steps.record({
+    ...base,
+    stepIndex: 2,
+    action: 'done',
+    failure: 'quota',
+    role: 'none',
+    model: null,
+    inputTokens: null,
+    outputTokens: null,
+  });
+  await expect(steps.usageToday(user)).resolves.toEqual({ screenSteps: 2, tokens: 41000 });
+  await expect(
+    new AgentRuns(db.db).begin({
+      userId: user,
+      threadId: thread,
+      clientMessageId: uuidV7(),
+      text: 'Add curd to cart',
+      dailyTurns: 20,
+      dailyTokens: 41050,
+      outputReservation: 100,
+    }),
+  ).rejects.toThrow('AGENT_DAILY_LIMIT');
+  const replay = await steps.replay(run);
+  expect(replay.map((row) => [row.step_index, row.action, row.failure])).toEqual([
+    [0, 'tap', null],
+    [1, 'type', null],
+    [2, 'done', 'quota'],
+  ]);
+  await db.db.transaction().execute((tx) => new PostgresAgentPrivacy(db.db).eraseForUser(user, tx));
+  await expect(steps.replay(run)).resolves.toEqual([]);
 });

@@ -134,6 +134,8 @@ export class ConfigValuesResponseDto {
   @ApiProperty() agent_proactive_nudges_enabled!: boolean;
   @ApiProperty() agent_nudge_max_per_week!: number;
   @ApiProperty() agent_daily_turn_limit_per_user!: number;
+  @ApiProperty() agent_daily_screen_steps_per_user!: number;
+  @ApiProperty({ enum: ['off', 'primary_only'] }) agent_screen_image_mode!: 'off' | 'primary_only';
   @ApiProperty() notificationQuietHoursStart!: number;
   @ApiProperty() notificationQuietHoursEnd!: number;
   @ApiProperty() catalogLowStockThreshold!: number;

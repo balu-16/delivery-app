@@ -8,7 +8,8 @@ import { AppConfigModule } from '../app-config/app-config.module.js';
 import { ADMIN_CONFIG, type AdminConfig } from '../app-config/contracts/config.js';
 import { IdentityModule } from '../identity/identity.module.js';
 import { IDENTITY_AUTHORIZER, type IdentityAuthorizer } from '../identity/contracts/identity.js';
-import { AGENT_OPERATIONS } from './contracts/agent.js';
+import { AGENT_OPERATIONS, type AgentOperations } from './contracts/agent.js';
+import { SCREEN_STEP } from './contracts/screen-step.js';
 import { AgentConfiguration } from './infrastructure/config.js';
 import { AgentThreads } from './infrastructure/threads.js';
 import { CustomerAgentService } from './infrastructure/agent-service.js';
@@ -34,6 +35,7 @@ import { CheckoutModule } from '../checkout/checkout.module.js';
 import { CHECKOUT, type CheckoutOperations } from '../checkout/contracts/checkout.js';
 import { AgentNudges } from './infrastructure/nudges.js';
 import { ScreenStepService } from './infrastructure/screen-step.js';
+import { AgentScreenSteps } from './infrastructure/screen-steps.js';
 import { DispatchModule } from '../dispatch/dispatch.module.js';
 import { CUSTOMER_TRACKING, type CustomerTracking } from '../dispatch/contracts/tasks.js';
 import { ServiceabilityModule } from '../serviceability/serviceability.module.js';
@@ -167,11 +169,22 @@ import { COUPONS, type CouponValidation } from '../coupons/contracts/coupons.js'
       },
     },
     {
-      provide: ScreenStepService,
-      useFactory: (config: ConfigService) => new ScreenStepService(config),
-      inject: [ConfigService],
+      provide: SCREEN_STEP,
+      inject: [ConfigService, ADMIN_CONFIG, PLATFORM_DATABASE, AGENT_OPERATIONS],
+      useFactory: (
+        runtime: ConfigService,
+        config: AdminConfig,
+        handle: DatabaseHandle,
+        agent: AgentOperations,
+      ) =>
+        new ScreenStepService(runtime, undefined, {
+          appConfig: config,
+          authorize: (userId) => agent.assertScreenAllowed(userId),
+          steps: new AgentScreenSteps(handle.db),
+          taskHashKey: runtime.get('AGENT_TASK_HASH_KEY') || undefined,
+        }),
     },
   ],
-  exports: [AGENT_OPERATIONS, ScreenStepService],
+  exports: [AGENT_OPERATIONS, SCREEN_STEP],
 })
 export class AgentModule {}

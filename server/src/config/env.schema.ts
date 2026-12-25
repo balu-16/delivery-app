@@ -61,6 +61,8 @@ const envBaseSchema = z
     META_MODEL: z.string().default('muse-ember-1.1'),
     META_TRANSCRIBE_MODEL: z.string().default('muse-voice-transcribe-1.0'),
     FFMPEG_PATH: optional,
+    // Optional HMAC key for the screen-step task hash (agent_screen_steps.task_hash).
+    AGENT_TASK_HASH_KEY: optional,
     LANGSMITH_TRACING: z.enum(['true', 'false']).default('false'),
     LANGSMITH_API_KEY: optional,
     STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),

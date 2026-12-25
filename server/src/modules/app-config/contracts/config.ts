@@ -21,6 +21,10 @@ export interface ConfigValues extends PhaseConfigValues {
   agent_max_steps_per_run: number;
   agent_daily_turn_limit_per_user: number;
   agent_daily_token_budget_per_user: number;
+  /** On-screen agent decisions per customer per IST day. */
+  agent_daily_screen_steps_per_user: number;
+  /** Whether screen-step screenshots may reach the primary model. */
+  agent_screen_image_mode: 'off' | 'primary_only';
   agent_confirm_ttl_seconds: number;
   agent_max_order_value_paise: string;
   agent_max_qty_per_line: number;

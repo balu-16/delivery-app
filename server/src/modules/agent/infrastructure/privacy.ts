@@ -48,6 +48,7 @@ export class PostgresAgentPrivacy implements AgentPrivacy {
       threads.rows.map((row) => row.id),
     );
     await sql`DELETE FROM agent_nudge_preferences WHERE user_id=${userId}::uuid`.execute(tx);
+    await sql`DELETE FROM agent_screen_steps WHERE user_id=${userId}::uuid`.execute(tx);
     await sql`DELETE FROM agent_threads WHERE user_id=${userId}::uuid`.execute(tx);
     await sql`DELETE FROM address_creation_operations WHERE user_id=${userId}::uuid`.execute(tx);
   }
@@ -99,6 +100,10 @@ export class PostgresAgentPrivacy implements AgentPrivacy {
   async purgeExpired(days: number, batch: number): Promise<void> {
     if (!Number.isSafeInteger(days) || days < 1 || !Number.isSafeInteger(batch) || batch < 1)
       throw new Error('INVALID_INPUT');
+    // Screen-step metadata follows the same retention as assistant threads.
+    await sql`DELETE FROM agent_screen_steps WHERE id IN (
+        SELECT id FROM agent_screen_steps WHERE created_at < clock_timestamp()-${days}*interval '1 day'
+        ORDER BY created_at,id LIMIT ${batch} FOR UPDATE SKIP LOCKED)`.execute(this.db);
     await this.db.transaction().execute(async (tx) => {
       const threads = await sql<{
         id: string;

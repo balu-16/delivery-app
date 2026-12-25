@@ -41,6 +41,7 @@ import {
   type Principal,
   type UserProfiles,
 } from '../../../modules/identity/contracts/identity.js';
+import { AGENT_DISCLOSURE_VERSION } from '../../../modules/agent/contracts/agent.js';
 class CustomerProfileResponseDto extends ProfileResponseDto {
   @ApiPropertyOptional() emailVerified?: boolean;
 }
@@ -154,7 +155,9 @@ export class CustomerIdentityController {
   async aiConsentStatus(
     @CurrentPrincipal() principal: Principal,
   ): Promise<{ accepted: boolean; version: string }> {
-    const version = '1';
+    // Same disclosure version every agent route enforces (bumped when the
+    // disclosure text changes materially, e.g. screenshots in v2).
+    const version = AGENT_DISCLOSURE_VERSION;
     return {
       accepted: await this.identity.hasConsent(principal.userId, 'ai_assistant', version),
       version,

@@ -12,9 +12,12 @@ import { colors } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
 import { useRefresh } from '@/hooks/useRefresh';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { useAgentScrollView } from '@/src/agent/use-agent-scroll';
+import { AgentInfo } from '@/components/ui/AgentInfo';
 
 export default function WalletPage() {
   const insets = useSafeAreaInsets();
+  const agentScroll = useAgentScrollView();
   const wallet = useCustomer(s => s.wallet);
   const ledger = useCustomer(s => s.ledger);
   const accountLoad = useCustomer(s => s.accountLoad);
@@ -30,16 +33,16 @@ export default function WalletPage() {
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
+      <ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
         <PageHeader title="Wallet" sub="Cash and promotional balances" onBack={() => router.canGoBack() ? router.back() : router.replace('/profile')} />
         <ErrorBanner />
         {accountLoad.wallet === 'idle' || accountLoad.wallet === 'loading' ? (
           <CardListSkeleton count={1} label="Loading wallet balance" />
         ) : accountLoad.wallet === 'error' ? (
-          <Card><AppText style={shared.muted}>Couldn’t load your wallet.</AppText><View ref={retryBalanceRef}><Button label="Try again" size="sm" variant="soft" onPress={() => void loadWallet()} /></View></Card>
+          <Card><AgentInfo agentId="wallet.status" label="Couldn’t load your wallet."><AppText style={shared.muted}>Couldn’t load your wallet.</AppText></AgentInfo><View ref={retryBalanceRef}><Button label="Try again" size="sm" variant="soft" onPress={() => void loadWallet()} /></View></Card>
         ) : (
           <Card>
-            <AppText style={shared.label}>Cash balance {wallet ? formatPaise(wallet.cashPaise) : '—'}</AppText>
+            <AgentInfo agentId="wallet.balance" label={wallet ? `Wallet: cash balance ${formatPaise(wallet.cashPaise)}, promotional balance ${formatPaise(wallet.promoPaise)}` : ''}><AppText style={shared.label}>Cash balance {wallet ? formatPaise(wallet.cashPaise) : '—'}</AppText></AgentInfo>
             <AppText style={shared.label}>Promotional balance {wallet ? formatPaise(wallet.promoPaise) : '—'}</AppText>
           </Card>
         )}

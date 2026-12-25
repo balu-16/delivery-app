@@ -17,6 +17,7 @@ import { useRefresh } from '@/hooks/useRefresh';
 import { sendSupportMessage, supportSendError } from '@/src/support/send-message';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
 import { UUID_RE } from '@/src/utils/order-groups';
+import { pickLabel, useAgentScrollView } from '@/src/agent/use-agent-scroll';
 
 const dateFn = (v: string) => {
   const d = new Date(v);
@@ -52,7 +53,7 @@ export default function SupportListPage() {
   const sending = useRef(false);
   const messageRef = useRef<ComponentRef<typeof TextInput>>(null);
   const sendRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget('support.message', { measure: () => measureNode(messageRef.current), focus: () => messageRef.current?.focus(), setText: (value) => setText(value.slice(0, 2000)), meta: { label: 'Support message box', kind: 'input' } });
+  useAgentTarget('support.message', { measure: () => measureNode(messageRef.current), focus: () => messageRef.current?.focus(), setText: (value) => setText(value.slice(0, 2000)), meta: { label: 'Support message box', kind: 'input', value: text } });
   useAgentTarget('support.send', { measure: () => measureNode(sendRef.current), meta: { label: 'Send message button', kind: 'sensitive' } });
   const retryRef = useRef<ComponentRef<typeof View>>(null);
 
@@ -100,9 +101,10 @@ export default function SupportListPage() {
     } catch (e) { setError(supportSendError(e)); } finally { sending.current = false; setWorking(false); }
   };
 
+  const agentScroll = useAgentScrollView({ listId: 'support-tickets', items: tickets.map(item => ({ key: item.id, label: pickLabel(item) })), targetIdFor: (key) => `support.ticket:${key}` });
   return (
     <Screen>
-      <ScrollView contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
+      <ScrollView {...agentScroll.props} contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}>
         <PageHeader title="Help and support" sub="Your requests" onBack={() => router.canGoBack() ? router.back() : router.replace('/profile')} />
         {helpItem?.state === 'VISIBLE' ? <Card>{helpItem.title ? <AppText style={shared.label}>{helpItem.title}</AppText> : null}{helpItem.body ? <AppText style={shared.body}>{helpItem.body}</AppText> : null}</Card>
         : helpItem?.state === 'DISABLED' || helpItem?.state === 'INACTIVE' ? null

@@ -1,3 +1,5 @@
+> **Superseded (2026-12-25).** This document predates the audit and fix pass in the root `plan.md`. The current agent design, decisions and status live there; treat this file as history only.
+
 # Agent method analysis — scripted flows vs snapshot loop vs screenshot/vision
 
 Date: 2026-12-18. Question: how should the in-app agent "see" the screen and act?

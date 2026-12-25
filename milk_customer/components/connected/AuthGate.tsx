@@ -20,8 +20,10 @@ import { runPermissionsOnboarding } from '@/src/permissions/onboarding';
 import { VoiceOverlay } from '@/components/connected/VoiceOverlay';
 import { AgentActionOverlay } from '@/components/connected/AgentActionOverlay';
 import { setScreenCapture } from '@/src/agent/screen-capture';
+import { useAgentUiStore } from '@/store/agentUiStore';
 import { captureRef, captureScreen } from 'react-native-view-shot';
 import { indianPhoneE164, indianPhoneInput } from '@/src/utils/indian-phone';
+import { MiloTextEntry } from '@/components/connected/MiloTextEntry';
 
 type Stage = 'login' | 'signup' | 'verify' | 'forgot' | 'reset' | 'newPassword';
 type Notice = { text: string; error: boolean };
@@ -65,10 +67,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // (notifications -> location -> microphone). Fire-and-forget: it must
   // never block or break the app shell.
   const profileUserId = useCustomer(state => state.profile?.userId);
-  // Phase-2 screenshot capture: photograph the signed-in app root (the
-  // overlays sit OUTSIDE the captured subtree, so the agent's own dot is
-  // never in its screenshot). Downscaled JPEG base64 for the screen-step
-  // model's visual verification; failures degrade to snapshot-only.
+  // Screenshot capture for the screen agent (used only when the server's
+  // screenImageMode allows images; default 'off' sends element labels
+  // only). Downscaled JPEG base64; failures degrade to snapshot-only.
   const shotNodeRef = useRef<unknown>(null);
   useEffect(() => {
     if (status !== 'signedIn') {
@@ -78,11 +79,22 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setScreenCapture(async () => {
       // captureScreen photographs the whole window (including BottomSheet
       // Modals, which captureRef(root) would miss); fall back to the root
-      // view if the platform refuses a full-screen capture.
+      // view if the platform refuses a full-screen capture. Milo's overlay
+      // is made transparent for the capture frame so its own dot, pill and
+      // glow never appear in the image (only used when the server's
+      // screenImageMode allows screenshots at all).
+      const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      useAgentUiStore.setState({ concealed: true });
       try {
-        return await captureScreen({ format: 'jpg', quality: 0.55, width: 480, result: 'base64' });
-      } catch {
-        return captureRef(shotNodeRef.current as never, { format: 'jpg', quality: 0.55, width: 480, result: 'base64' });
+        await nextFrame();
+        await nextFrame();
+        try {
+          return await captureScreen({ format: 'jpg', quality: 0.55, width: 480, result: 'base64' });
+        } catch {
+          return await captureRef(shotNodeRef.current as never, { format: 'jpg', quality: 0.55, width: 480, result: 'base64' });
+        }
+      } finally {
+        useAgentUiStore.setState({ concealed: false });
       }
     });
     return () => setScreenCapture(null);
@@ -95,7 +107,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // VX5: the shell voice overlay owns the global wake session in place
   // (Hey Milo converses over any tab — no navigation to /agent).
   if (status === 'loading') return <HomeSkeletonShell />;
-  if (status === 'signedIn') return <><View ref={(node) => { shotNodeRef.current = node; }} style={{ flex: 1 }}>{children}</View><VoiceOverlay /><AgentActionOverlay /></>;
+  if (status === 'signedIn') return <><View ref={(node) => { shotNodeRef.current = node; }} style={{ flex: 1 }}>{children}</View><VoiceOverlay /><AgentActionOverlay /><MiloTextEntry /></>;
   if (status === 'unavailable') return (
     <View style={[styles.root, { paddingTop: insets.top + 24, paddingHorizontal: 24 }]}>
       <View style={styles.card}>

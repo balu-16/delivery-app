@@ -17,7 +17,8 @@ export async function checkRuntimeSchema(db: Database, useSqs: boolean): Promise
       (SELECT slot FROM public.app_content LIMIT 0),
       (SELECT id FROM public.app_content_history LIMIT 0),
       (SELECT template_key FROM public.notification_template_overrides LIMIT 0),
-      (SELECT id FROM public.notification_template_history LIMIT 0)
+      (SELECT id FROM public.notification_template_history LIMIT 0),
+      (SELECT id FROM public.agent_screen_steps LIMIT 0)
     LIMIT 0
   `.execute(db);
   if (useSqs)

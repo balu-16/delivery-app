@@ -64,17 +64,21 @@ function setupWorld(): World {
     meta: { label: 'Products tab', kind: 'tab' },
   });
   reg('tab.milo', { measure: async () => rect(860), meta: { label: 'Milo tab', kind: 'tab' } });
+  // Actions change what the user sees (input value, results label, cart
+  // count) so the loop's outcome verification observes a real effect.
+  const searchMeta: NonNullable<AgentTarget['meta']> = { label: 'Search products box', kind: 'input', value: '' };
+  const addMeta: NonNullable<AgentTarget['meta']> = { label: 'Add A2 milk to cart', kind: 'add-button' };
   reg('catalog.search', {
     measure: async () => rect(100),
     focus: () => { world.focused.push('catalog.search'); },
-    setText: (value) => { world.typed.push({ target: 'catalog.search', text: value }); },
-    submit: () => { world.submitted.push('catalog.search'); },
-    meta: { label: 'Search products box', kind: 'input' },
+    setText: (value) => { world.typed.push({ target: 'catalog.search', text: value }); searchMeta.value = value; },
+    submit: () => { world.submitted.push('catalog.search'); addMeta.label = 'Add A2 milk to cart (search result)'; },
+    meta: searchMeta,
   });
   reg('product:v1.add', {
     measure: async () => rect(400),
-    activate: () => { world.activated.push('product:v1.add'); },
-    meta: { label: 'Add A2 milk to cart', kind: 'add-button' },
+    activate: () => { world.activated.push('product:v1.add'); addMeta.label = 'Add A2 milk to cart, 1 in cart'; },
+    meta: addMeta,
   });
   reg('address.save', {
     measure: async () => rect(700),
@@ -145,7 +149,7 @@ test('loop happy path: tap Products tab → type → submit → tap add (real pr
     expect(typedFinal(world)).toBe('A2 milk');
     expect(world.focused).toContain('catalog.search');
     expect(world.submitted).toEqual(['catalog.search']);
-    expect(result.history.map((h) => h.result)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok']);
+    expect(result.history.map((h) => h.result)).toEqual(['ok-verified', 'ok-verified', 'ok-verified', 'ok-verified', 'ok']);
   } finally { teardown(world); }
 });
 
@@ -247,7 +251,8 @@ test('failed step is recorded in history and the model can re-plan to done', asy
       },
     });
     expect(result.status).toBe('done');
-    expect(result.history[0]).toMatchObject({ action: 'tap', targetId: 'card.plain', result: 'failed' });
+    // A measure-only card has no tap capability: recorded, looped back.
+    expect(result.history[0]).toMatchObject({ action: 'tap', targetId: 'card.plain', result: 'invalid-decision' });
   } finally { teardown(world); }
 });
 
@@ -698,12 +703,14 @@ test('scroll with a registered scroller executes it and records ok (never fake-o
     });
     expect(result.status).toBe('done');
     expect(scrolled).toEqual([SCREEN_SCROLL_DY]);
-    expect(result.history[0]).toMatchObject({ action: 'scroll', result: 'ok' });
+    // Nothing on screen changed in this fake world: honestly no-effect.
+    expect(result.history[0]).toMatchObject({ action: 'scroll', result: 'no-effect' });
   } finally { teardown(world); }
 });
 
 test('stepApi timeout-named errors surface the too-long copy; other throws keep reach-assistant copy', async () => {
   const world = setupWorld();
+  let calls = 0;
   try {
     const timeoutError = new Error('screen step timed out');
     timeoutError.name = 'TimeoutError';
@@ -720,10 +727,12 @@ test('stepApi timeout-named errors surface the too-long copy; other throws keep 
       task: 'add milk',
       locale: 'en',
       getRoute: () => world.route,
-      stepApi: async () => { throw new Error('network down'); },
+      stepApi: async () => { calls += 1; throw new Error('network down'); },
     });
     expect(unreachable.status).toBe('failed');
-    expect(unreachable.say).toBe('I could not reach the assistant. Please try again.');
+    expect(unreachable.say).toBe('I could not reach Milo. Please check your connection and try again.');
+    // One transport retry for plain network failures, never more.
+    expect(calls).toBe(2);
 
     expect(isScreenStepTimeoutError(timeoutError)).toBe(true);
     expect(isScreenStepTimeoutError(new Error('request timed out'))).toBe(true);

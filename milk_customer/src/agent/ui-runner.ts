@@ -28,7 +28,10 @@ export type UiStep =
   | { kind: 'submit'; target: string; label: string }
   | { kind: 'highlight'; target: string; label: string; settleMs?: number }
   | { kind: 'tap'; target: string; label: string; activate?: boolean }
+  | { kind: 'clear'; target: string; label: string }
+  | { kind: 'back'; label: string }
   | { kind: 'scroll'; dy: number; label?: string }
+  | { kind: 'scrollTo'; listId: string; key: string; label?: string }
   | { kind: 'wait'; ms: number; label?: string }
   | { kind: 'narrate'; text: string }
   | { kind: 'pauseForUser'; target?: string; text: string };
@@ -45,6 +48,10 @@ export interface UiAdapters {
   /** Real list scroll when a screen scroller is registered; absent/false
    *  means unsupported — the scroll step fails honestly, never fake-ok. */
   scrollBy?(dy: number): boolean | Promise<boolean>;
+  /** Bring a registered list item on screen (scroll-to-item); false = unsupported. */
+  scrollToKey?(listId: string, key: string): boolean | Promise<boolean>;
+  /** Pop one screen (router.back); false when there is nothing to go back to. */
+  back?(): boolean | Promise<boolean>;
   narrate(text: string): void;
   delay(ms: number): Promise<void>;
 }
@@ -101,6 +108,16 @@ export async function runUiPlan(
           }
           break;
         }
+        case 'clear':
+          if (!(await adapters.setTargetText(step.target, ''))) throw new Error(`target not clearable: ${step.target}`);
+          await adapters.delay(120);
+          break;
+        case 'back': {
+          const went = adapters.back ? await adapters.back() : false;
+          if (!went) throw new Error('back unsupported');
+          await adapters.delay(300);
+          break;
+        }
         case 'submit':
           if (!(await adapters.submitTarget(step.target))) throw new Error(`target not submittable: ${step.target}`);
           await adapters.delay(200);
@@ -127,6 +144,12 @@ export async function runUiPlan(
         case 'scroll': {
           const scrolled = adapters.scrollBy ? await adapters.scrollBy(step.dy) : false;
           if (!scrolled) throw new Error('scroll unsupported');
+          break;
+        }
+        case 'scrollTo': {
+          const found = adapters.scrollToKey ? await adapters.scrollToKey(step.listId, step.key) : false;
+          if (!found) throw new Error('scroll-to unsupported');
+          await adapters.delay(350);
           break;
         }
         case 'wait':

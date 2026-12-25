@@ -1,3 +1,5 @@
+import type { ScreenImageMode } from './screen-step.js';
+
 export type AgentLocale = 'en' | 'hi' | 'te';
 export interface AgentChoiceReference {
   choiceId: string;
@@ -15,6 +17,9 @@ export type AgentCardType =
   | 'cancel_confirm'
   | 'refund_confirm'
   | 'cart_choice'
+  // A proposed change the customer starts with one tap; the on-screen agent
+  // then performs it visibly. Payload: { title, description?, task, actionLabel? }.
+  | 'screen_task'
   // Legacy recurring card: kept so stored chats decode and render read-only.
   | 'subscription_confirm'
   | 'quick_replies'
@@ -40,13 +45,18 @@ export interface ToolContext {
   locale: AgentLocale;
   requestId: string;
 }
-export const AGENT_DISCLOSURE_VERSION = '1';
+/** v2 (2026-12-25): the disclosure now covers screenshots of the customer's
+ *  screen sent to the AI provider while Milo works on screen. A version bump
+ *  makes every customer re-confirm before the assistant runs again. */
+export const AGENT_DISCLOSURE_VERSION = '2';
 export interface AgentConfigView {
   enabled: boolean;
   suggestedPrompts: string[];
   maxMessageChars: number;
   disclosureVersion: string;
   supportedLocales: AgentLocale[];
+  /** Screen-step screenshots: the client skips capture when 'off'. */
+  screenImageMode: ScreenImageMode;
 }
 export const AGENT_OPERATIONS = Symbol('AGENT_OPERATIONS');
 export interface AgentRunView {
@@ -71,6 +81,8 @@ export interface AgentOperations {
   ): Promise<void>;
   transcribe(userId: string, audioBase64: string): Promise<{ text: string }>;
   assertAllowed(userId: string, threadId?: string): Promise<void>;
+  /** The chat availability checks, applied to the on-screen agent. */
+  assertScreenAllowed(userId: string): Promise<void>;
   run(
     input: {
       userId: string;

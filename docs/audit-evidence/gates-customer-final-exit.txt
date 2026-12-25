@@ -1,0 +1,5 @@
+tsc exit=0
+lint exit=0
+screen manifest in sync
+manifest exit=0
+jest exit=0

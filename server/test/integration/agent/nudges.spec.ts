@@ -88,7 +88,7 @@ const createUser = async (status = 'ACTIVE'): Promise<string> => {
   const email = `nudge-${id}@example.test`;
   await sql`INSERT INTO users(id,pool,cognito_sub,normalized_email,name,status,email_verified) VALUES
     (${id}::uuid,'CUSTOMER',${sub},${email},'Customer',${status},true)`.execute(db.db);
-  await sql`INSERT INTO consents(user_id,type,version) VALUES(${id}::uuid,'ai_assistant','1')`.execute(
+  await sql`INSERT INTO consents(user_id,type,version) VALUES(${id}::uuid,'ai_assistant','2')`.execute(
     db.db,
   );
   return id;

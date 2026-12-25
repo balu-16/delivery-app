@@ -13,7 +13,8 @@ import { Card, ErrorBanner, formatPaise, Heading, shared } from '@/components/co
 import { useProductPhoto } from '@/components/connected/useProductPhoto';
 import { colors, fonts } from '@/constants/theme';
 import { useCustomer } from '@/src/store/customer';
-import { measureNode, useAgentScroller, useAgentTarget } from '@/store/agentUiStore';
+import { measureNode, useAgentList, useAgentScroller, useAgentTarget } from '@/store/agentUiStore';
+import { flatListScrollToKey } from '@/src/agent/use-agent-scroll';
 import { useRefresh } from '@/hooks/useRefresh';
 import { feeBandTotalPaise, lookupFeeBand } from '@/src/store/fees-cache';
 import { customerApi, type Coupon, type ServerCart } from '@/src/api/customer';
@@ -22,6 +23,8 @@ import { ORDER_CONFIRMATION_WAIT, deriveCheckoutStatus, describePlacementOrder, 
 import { enablePushNotifications, pushOptedOut, usePushStatus } from '@/src/notifications/push';
 import { confirmPermission } from '@/src/permissions/permission-prompt';
 import type { CartProduct } from '@/src/store/cart-sync';
+import { MiloTypeButton } from '@/components/connected/MiloTypeButton';
+import { AgentInfo } from '@/components/ui/AgentInfo';
 
 function MoneyRow({ label, value }: { label: string; value: string }) {
   return <View style={styles.moneyRow}><AppText style={shared.body}>{label}</AppText><AppText style={shared.label}>{formatPaise(value)}</AppText></View>;
@@ -155,7 +158,7 @@ export default function Cart() {
   const browseFarmRef = useRef<ComponentRef<typeof View>>(null);
   const confirmLocRef = useRef<ComponentRef<typeof View>>(null);
   const retryPlacementRef = useRef<ComponentRef<typeof View>>(null);
-  useAgentTarget(agentActive ? 'cart.coupon-input' : '', { measure: () => measureNode(couponInputRef.current), focus: () => couponInputRef.current?.focus(), setText: (v) => setCouponCode(v.slice(0, 40)), meta: { label: 'Offer code box', kind: 'input' } });
+  useAgentTarget(agentActive ? 'cart.coupon-input' : '', { measure: () => measureNode(couponInputRef.current), focus: () => couponInputRef.current?.focus(), setText: (v) => setCouponCode(v.slice(0, 40)), meta: { label: 'Offer code box', kind: 'input', value: couponCode } });
   useAgentTarget(agentActive ? 'cart.coupon-apply' : '', { measure: () => measureNode(couponApplyRef.current), activate: () => { if (couponCode.trim() && !locked && offersReady) void changeCoupon(couponCode); }, meta: { label: 'Apply offer code button', kind: 'button' } });
   useAgentTarget(agentActive ? 'cart.see-offers' : '', { measure: () => measureNode(seeOffersRef.current), activate: () => { if (offersReady && !locked && !offersLoading) void loadOffers(); }, meta: { label: 'See available offers button', kind: 'button' } });
   useAgentTarget(agentActive ? 'cart.change-address' : '', { measure: async () => (await measureNode(changeAddrRef.current)) ?? measureNode(chooseAddrRef.current), activate: () => { if (!locked) setAddressOpen(true); }, meta: { label: 'Change delivery address button', kind: 'button' } });
@@ -210,6 +213,10 @@ export default function Cart() {
   const currentOffers = offers?.addressId === selectedAddress && offers.version === cart?.version ? offers.items : null;
   const itemSubtotal = useMemo(() => (cart?.lines ?? []).reduce((total,line) => total+BigInt(line.lineSubtotalPaise),0n).toString(), [cart?.lines]);
   const retryFees = useCallback(() => { void refreshDeliverySettings().catch(() => undefined); }, [refreshDeliverySettings]);
+  // What the Order summary card shows, as text the agent can read.
+  const summaryLabel = quote
+    ? `Order summary: items ${formatPaise(quote.quote.subtotalPaise)}${quote.quote.fees.map(fee => `, ${fee.kind.replaceAll('_', ' ').toLowerCase()} ${formatPaise(fee.amountPaise)}`).join('')}${BigInt(quote.quote.discountPaise) > 0n ? `, discount ${formatPaise(quote.quote.discountPaise)}` : ''}, total ${formatPaise(quote.quote.totalPaise)}, due on delivery ${formatPaise(quote.quote.amountDuePaise)}`
+    : !selectedAddress ? 'Order summary: choose a delivery address to see delivery charges' : `Order summary: items ${formatPaise(itemSubtotal)}, delivery charges shown at review`;
   // The displayed subtotal selects the band; the quote stays authoritative once it exists.
   const feeBand = !quote && feeEstimate && selectedAddress && cart?.lines.length ? lookupFeeBand(feeEstimate.bands, itemSubtotal) : null;
   const productsById = useMemo(() => new Map(products.map((product) => [product.variantId, product])), [products]);
@@ -218,6 +225,10 @@ export default function Cart() {
   const cartIssuesById = useMemo(() => new Map(cart?.issues.map((issue) => [issue.variantId, issue])), [cart?.issues]);
   const expiryText = useMemo(() => quote ? new Intl.DateTimeFormat('en-IN', {hour:'numeric', minute:'2-digit', timeZone:'Asia/Kolkata'}).format(new Date(quote.intentExpiresAt)) : null, [quote]);
   const lines: ServerCart['lines'] = cart?.lines ?? EMPTY_LINES;
+  useAgentList('cart-lines', agentActive, {
+    items: lines.map(line => ({ key: line.variantId, label: `${line.productName} ${line.variantName}, quantity ${line.quantity}` })),
+    scrollToKey: (key) => flatListScrollToKey(listRef.current, lines, line => line.variantId, key),
+  });
   const renderLine = useCallback(({ item: line }: { item: ServerCart['lines'][number] }) => {
     const item = productsById.get(line.variantId);
     const issue = quoteIssuesById.get(line.variantId) ?? (cartIssuesById.get(line.variantId)?.code === 'PRICE_CHANGED' ? cartIssuesById.get(line.variantId) : undefined);
@@ -225,11 +236,11 @@ export default function Cart() {
     const available = issue?.code === 'QTY_REDUCED' ? Number(/quantity reduced to (\d+)/.exec(issue.detail ?? '')?.[1]) : NaN;
     return <CartLineItem variantId={line.variantId} name={line.productName ?? item?.name ?? 'Cart item'} variantName={line.variantName ?? item?.variantName ?? 'Product'} image={line.image ?? item?.images[0] ?? null} quantity={line.quantity} unitPricePaise={line.unitPricePaise} issueCode={issue?.code ?? null} freshPrice={freshPrice ?? null} available={available} locked={locked} saving={pendingVariantIds.includes(line.variantId)} undoable={undoVariantIds.includes(line.variantId)} updateCart={updateCart} undoCart={undoCart} agentActive={agentActive} />;
   }, [productsById, quoteIssuesById, quoteLinesById, cartIssuesById, locked, pendingVariantIds, undoVariantIds, updateCart, undoCart, agentActive]);
-  return <Screen><View ref={cartScreenRef} style={{flex:1}}><FlatList ref={listRef} onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} data={lines} keyExtractor={item => item.variantId} renderItem={renderLine} style={{flex:1}}
+  return <Screen><View ref={cartScreenRef} style={{flex:1}}><FlatList ref={listRef} onScrollToIndexFailed={(info) => listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: true })} onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16} data={lines} keyExtractor={item => item.variantId} renderItem={renderLine} style={{flex:1}}
     contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]} showsVerticalScrollIndicator={false}
     refreshControl={<RefreshControl refreshing={cartRefreshing} onRefresh={() => void onCartRefresh()} tintColor={colors.green} />}
     ListHeaderComponent={<View style={{gap:12}}>
-    <Heading title="Your cart" sub="Fresh picks, delivered to your door" /><ErrorBanner />
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}><View style={{ flex: 1 }}><Heading title="Your cart" sub="Fresh picks, delivered to your door" /></View><MiloTypeButton /></View><ErrorBanner />
     {cartSyncFailed && <View ref={retrySaveHeaderRef}><Button label="Retry saving cart" variant="soft" onPress={() => void retryCart()} /></View>}
     {placed && lastOrder && placedCopy && <Card><AppText style={shared.label} accessibilityLiveRegion="polite">{placementOrderTitle(lastOrder)} · {placedCopy.title}</AppText><AppText style={shared.muted}>{placedCopy.detail}</AppText><View style={shared.row}>{lastOrder.orderId ? <View ref={viewOrderRef}><Button label="View order" size="sm" variant="soft" onPress={() => router.push({ pathname: '/orders/[orderId]', params: { orderId: lastOrder.orderId } })} /></View> : null}<View ref={viewOrdersPlacedRef}><Button label="View orders" size="sm" variant="ghost" onPress={() => router.push('/my-dairy')} /></View></View></Card>}
     {locked && <Card><AppText style={shared.label} accessibilityLiveRegion="polite">{placing ? 'Placing order…' : 'Checking order…'}</AppText><AppText style={shared.muted}>{ORDER_CONFIRMATION_WAIT} You can keep browsing; this does not create another order.</AppText><View ref={viewOrdersLockedRef}><Button label="View orders" variant="soft" size="sm" onPress={() => router.push('/my-dairy')} /></View></Card>}
@@ -251,7 +262,7 @@ export default function Cart() {
         </>}
       </Card>
       <Card><AppText style={shared.label}>Payment method</AppText><View style={styles.paymentChoice}><Ionicons name="cash-outline" size={22} color={colors.green} /><View style={{flex:1}}><AppText style={shared.label}>Cash on delivery</AppText><AppText style={shared.muted}>{!quote ? 'Availability confirmed when you review your order' : !quote.codAvailable ? 'Unavailable for this order' : 'Pay when your order arrives'}</AppText></View><Ionicons name={quote && !quote.codAvailable ? 'radio-button-off' : 'radio-button-on'} size={20} color={colors.green} /></View><Pressable ref={onlinePayRef} style={styles.paymentChoice} accessibilityRole="button" accessibilityLabel="Online payments" onPress={() => setShowOnlineInfo(true)}><Ionicons name="card-outline" size={22} color={colors.brown} /><View style={{flex:1}}><AppText style={shared.label}>Online payments</AppText><AppText style={shared.muted}>Coming soon</AppText></View><Ionicons name="chevron-forward" size={18} color={colors.textSecondary} /></Pressable>{showOnlineInfo && <AppText style={shared.body}>We’re currently working on online payments.</AppText>}</Card>
-      <Card><AppText style={shared.label}>Order summary</AppText>{quote ? <><MoneyRow label="Items" value={quote.quote.subtotalPaise} />{quote.quote.fees.map((fee, index) => <MoneyRow key={`${fee.kind}-${index}`} label={fee.kind.replaceAll('_', ' ').toLowerCase()} value={fee.amountPaise} />)}<MoneyRow label="Tax included" value={quote.quote.taxTotalPaise} />{BigInt(quote.quote.discountPaise) > 0n && <MoneyRow label="Discount" value={`-${quote.quote.discountPaise}`} />}<MoneyRow label="Total" value={quote.quote.totalPaise} />{quote.quote.wallet && BigInt(quote.quote.wallet.cashPaise) + BigInt(quote.quote.wallet.promoPaise) > 0n && <MoneyRow label="Wallet applied" value={`-${BigInt(quote.quote.wallet.cashPaise) + BigInt(quote.quote.wallet.promoPaise)}`} />}<MoneyRow label="Due on delivery" value={quote.quote.amountDuePaise} />{quote.quote.issues.map((issue,index) => <AppText key={`${issue.code}-${index}`} style={styles.issue} accessibilityLiveRegion="polite">{issue.code === 'PRICE_CHANGED' ? 'A product price changed. Please review it above.' : issue.code === 'ITEM_UNAVAILABLE' ? 'An item is unavailable at this address. Please review it above.' : issue.code === 'QTY_REDUCED' ? 'An item has less stock than requested. Please review it above.' : issue.detail ?? issue.code.replaceAll('_',' ').toLowerCase()}</AppText>)}<AppText style={shared.muted}>Quote expires {expiryText}. {quote.quote.amountDuePaise === '0' ? 'No payment due on delivery.' : quote.codAvailable ? 'Payment: cash on delivery.' : 'Cash on delivery is unavailable.'}</AppText></> : <><MoneyRow label="Items" value={itemSubtotal} />
+      <Card><AgentInfo agentId="cart.summary" label={summaryLabel}><AppText style={shared.label}>Order summary</AppText></AgentInfo>{quote ? <><MoneyRow label="Items" value={quote.quote.subtotalPaise} />{quote.quote.fees.map((fee, index) => <MoneyRow key={`${fee.kind}-${index}`} label={fee.kind.replaceAll('_', ' ').toLowerCase()} value={fee.amountPaise} />)}<MoneyRow label="Tax included" value={quote.quote.taxTotalPaise} />{BigInt(quote.quote.discountPaise) > 0n && <MoneyRow label="Discount" value={`-${quote.quote.discountPaise}`} />}<MoneyRow label="Total" value={quote.quote.totalPaise} />{quote.quote.wallet && BigInt(quote.quote.wallet.cashPaise) + BigInt(quote.quote.wallet.promoPaise) > 0n && <MoneyRow label="Wallet applied" value={`-${BigInt(quote.quote.wallet.cashPaise) + BigInt(quote.quote.wallet.promoPaise)}`} />}<MoneyRow label="Due on delivery" value={quote.quote.amountDuePaise} />{quote.quote.issues.map((issue,index) => <AppText key={`${issue.code}-${index}`} style={styles.issue} accessibilityLiveRegion="polite">{issue.code === 'PRICE_CHANGED' ? 'A product price changed. Please review it above.' : issue.code === 'ITEM_UNAVAILABLE' ? 'An item is unavailable at this address. Please review it above.' : issue.code === 'QTY_REDUCED' ? 'An item has less stock than requested. Please review it above.' : issue.detail ?? issue.code.replaceAll('_',' ').toLowerCase()}</AppText>)}<AppText style={shared.muted}>Quote expires {expiryText}. {quote.quote.amountDuePaise === '0' ? 'No payment due on delivery.' : quote.codAvailable ? 'Payment: cash on delivery.' : 'Cash on delivery is unavailable.'}</AppText></> : <><MoneyRow label="Items" value={itemSubtotal} />
         {!selectedAddress ? <>
           <AppText style={shared.muted}>Choose a delivery address to see estimated delivery charges.</AppText>
           <View ref={chooseAddrRef}><Button label="Choose address" variant="soft" size="sm" disabled={locked} onPress={() => setAddressOpen(true)} /></View>

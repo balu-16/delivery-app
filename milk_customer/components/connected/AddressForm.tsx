@@ -26,7 +26,7 @@ type Props = {
 /** Place-search suggestion row: registers as a screen-agent target. */
 function AddressFormSuggestionRow({ suggestionId, description, onChoose }: { suggestionId: string; description: string; onChoose: () => void }) {
   const ref = useRef<ComponentRef<typeof Pressable>>(null);
-  useAgentTarget(`address.suggestion:${suggestionId}`, { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Select place ${description}`, kind: 'button' } });
+  useAgentTarget(`address-form.suggestion:${suggestionId}`, { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Select place ${description}`, kind: 'button' } });
   return <Pressable ref={ref} onPress={onChoose} accessibilityRole="button" accessibilityLabel={`Select ${description}`}><AppText style={shared.body}>{description}</AppText></Pressable>;
 }
 
@@ -184,17 +184,17 @@ export function AddressForm({ initial, onSave, saving, saveLabel = 'Save address
 
   // Screen-agent targets mirror AddressPanel's address.* pattern; save is
   // sensitive (no activate) so the human taps it.
-  useAgentTarget('address.place-search', { measure: () => measureNode(placeSearchRef.current), focus: () => placeSearchRef.current?.focus(), setText: (v) => onSearchChange(v.slice(0, 200)), submit: () => runSearch(searchQuery), meta: { label: 'Search places box', kind: 'input' } });
-  useAgentTarget('address.line1', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); }, meta: { label: 'Address line 1 field', kind: 'input' } });
-  useAgentTarget('address.line2', { measure: () => measureNode(line2Ref.current), focus: () => line2Ref.current?.focus(), setText: (value) => { setLine2(value.slice(0, 200)); clearField('line2'); }, meta: { label: 'Address line 2 field', kind: 'input' } });
-  useAgentTarget('address.pincode', { measure: () => measureNode(pincodeRef.current), focus: () => pincodeRef.current?.focus(), setText: (value) => { setPincode(value.slice(0, 6)); clearField('pincode'); }, meta: { label: 'PIN code field', kind: 'input' } });
-  useAgentTarget('address.contact', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); }, meta: { label: 'Contact name field', kind: 'input' } });
-  useAgentTarget('address.phone', { measure: () => measureNode(phoneRef.current), focus: () => phoneRef.current?.focus(), setText: (value) => { setPhone(indianPhoneInput(value.slice(0, 15))); clearField('phone'); }, meta: { label: 'Phone number field', kind: 'input' } });
-  useAgentTarget('address.use-location', { measure: () => measureNode(useLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' } });
-  useAgentTarget('address.search-retry', { measure: () => measureNode(searchRetryRef.current), activate: () => { void runSearch(searchQuery); }, meta: { label: 'Retry address search button', kind: 'button' } });
-  useAgentTarget('address.save', { measure: () => measureNode(saveRef.current), meta: { label: saveLabel, kind: 'sensitive' } });
-  useAgentTarget(Object.values(errors).some(message => message?.startsWith('Allow location')) ? 'address.open-settings' : '', { measure: () => measureNode(openSettingsRef.current), activate: () => { void Linking.openSettings().catch(() => undefined); }, meta: { label: 'Open settings to allow location button', kind: 'button' } });
-  useAgentTarget(!hasSearched ? 'address.privacy-link' : '', { measure: () => measureNode(privacyLinkRef.current), activate: () => void Linking.openURL('https://maps.olakrutrim.com/legal/platform-privacy-policy').catch(() => undefined), meta: { label: 'Ola privacy notice link', kind: 'button' } });
+  useAgentTarget('address-form.place-search', { measure: () => measureNode(placeSearchRef.current), focus: () => placeSearchRef.current?.focus(), setText: (v) => onSearchChange(v.slice(0, 200)), submit: () => runSearch(searchQuery), meta: { label: 'Search places box', kind: 'input', value: searchQuery } });
+  useAgentTarget('address-form.line1', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); }, meta: { label: 'Address line 1 field', kind: 'input', value: line1 } });
+  useAgentTarget('address-form.line2', { measure: () => measureNode(line2Ref.current), focus: () => line2Ref.current?.focus(), setText: (value) => { setLine2(value.slice(0, 200)); clearField('line2'); }, meta: { label: 'Address line 2 field', kind: 'input', value: line2 } });
+  useAgentTarget('address-form.pincode', { measure: () => measureNode(pincodeRef.current), focus: () => pincodeRef.current?.focus(), setText: (value) => { setPincode(value.slice(0, 6)); clearField('pincode'); }, meta: { label: 'PIN code field', kind: 'input', value: pincode } });
+  useAgentTarget('address-form.contact', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); }, meta: { label: 'Contact name field', kind: 'input', value: contact } });
+  useAgentTarget('address-form.phone', { measure: () => measureNode(phoneRef.current), focus: () => phoneRef.current?.focus(), setText: (value) => { setPhone(indianPhoneInput(value.slice(0, 15))); clearField('phone'); }, meta: { label: 'Phone number field', kind: 'input', value: phone } });
+  useAgentTarget('address-form.use-location', { measure: () => measureNode(useLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' } });
+  useAgentTarget('address-form.search-retry', { measure: () => measureNode(searchRetryRef.current), activate: () => { void runSearch(searchQuery); }, meta: { label: 'Retry address search button', kind: 'button' } });
+  useAgentTarget('address-form.save', { measure: () => measureNode(saveRef.current), meta: { label: saveLabel, kind: 'sensitive' } });
+  useAgentTarget(Object.values(errors).some(message => message?.startsWith('Allow location')) ? 'address-form.open-settings' : '', { measure: () => measureNode(openSettingsRef.current), activate: () => { void Linking.openSettings().catch(() => undefined); }, meta: { label: 'Open settings to allow location button', kind: 'button' } });
+  useAgentTarget(!hasSearched ? 'address-form.privacy-link' : '', { measure: () => measureNode(privacyLinkRef.current), activate: () => void Linking.openURL('https://maps.olakrutrim.com/legal/platform-privacy-policy').catch(() => undefined), meta: { label: 'Ola privacy notice link', kind: 'button' } });
 
   return (
     <View style={{ gap: 9 }}>

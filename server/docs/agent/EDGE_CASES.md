@@ -22,12 +22,12 @@ Each item maps to a named test or a documented decision. ✅ tested · 📄 deci
 - ✅ Ambiguous product → must ask, no draft — live-eval `ambiguous-product` scenario + assertion
 - ✅ Zero/negative/huge quantities rejected; absolute set semantics — `assertQuantity` unit tests
 - ✅ Card `add_to_cart` payload must hash-match a stored card option (forged ids rejected) — `actions.ts`
-- ✅ Store rebind on address select retains lines and reports issues — `select_address_for_order`
+- ✅ Chat never changes the cart itself: cart tools return a `screen_task` proposal — `test/unit/agent/write-proposals.spec.ts`
 - ⏳ Out-of-stock substitution offers — deferred (ADR 0003, no customer substitute contract)
 
 ## Support and refunds
 - ✅ Refund request → support ticket after approval; never worded as approved — live-eval `refund-request` + policy text tests
-- ✅ Escalation creates a sanitised ticket — `escalate_to_human` tool
+- ✅ Escalation prefills the support screen with a sanitised message; the customer taps Send — `escalate_to_human` tool
 - ✅ Order not found / not owned → `ORDER_NOT_FOUND` / `RESOURCE_NOT_FOUND` (owner-checked reads) — `get_order_details`, tracking tool
 - 📄 Refund execution is staff-only (maker-checker) — ADR 0001
 

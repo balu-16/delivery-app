@@ -54,6 +54,10 @@ const definitions = {
   agent_max_steps_per_run: z.number().int().min(1).max(200).default(30),
   agent_daily_turn_limit_per_user: z.number().int().min(1).max(10000).default(20),
   agent_daily_token_budget_per_user: z.number().int().min(1).max(10000000).default(50000),
+  agent_daily_screen_steps_per_user: z.number().int().min(1).max(10000).default(300),
+  // Owner decision 2026-12-25: screenshots go to the primary model only
+  // (never the fallback); set 'off' to send element labels only.
+  agent_screen_image_mode: z.enum(['off', 'primary_only']).default('primary_only'),
   agent_confirm_ttl_seconds: z.number().int().min(30).max(86400).default(300),
   agent_max_order_value_paise: paise.default('500000'),
   agent_max_qty_per_line: z.number().int().min(1).max(1000).default(10),

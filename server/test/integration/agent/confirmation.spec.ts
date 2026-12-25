@@ -35,7 +35,7 @@ beforeAll(async () => {
   await sql`INSERT INTO agent_threads(id,user_id) VALUES(${thread}::uuid,${customer}::uuid)`.execute(
     db.db,
   );
-  await sql`INSERT INTO consents(user_id,type,version) VALUES(${customer}::uuid,'ai_assistant','1'),(${stranger}::uuid,'ai_assistant','1')`.execute(
+  await sql`INSERT INTO consents(user_id,type,version) VALUES(${customer}::uuid,'ai_assistant','2'),(${stranger}::uuid,'ai_assistant','2')`.execute(
     db.db,
   );
   await sql`INSERT INTO feature_flags(key,enabled) VALUES('agent_enabled',true) ON CONFLICT(key) DO UPDATE SET enabled=true`.execute(

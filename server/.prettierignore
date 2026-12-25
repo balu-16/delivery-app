@@ -6,3 +6,5 @@ coverage/
 artifacts/
 openapi/
 .local/
+# Generated from milk_customer/src/agent/screen-manifest.json
+src/modules/agent/infrastructure/screen-manifest.generated.ts

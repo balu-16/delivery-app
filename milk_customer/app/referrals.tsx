@@ -17,6 +17,7 @@ import { ApiError } from '@/src/api/client';
 import { accessToken } from '@/src/auth/session';
 import { useRefresh } from '@/hooks/useRefresh';
 import { measureNode, useAgentTarget } from '@/store/agentUiStore';
+import { pickLabel, useAgentScrollView } from '@/src/agent/use-agent-scroll';
 
 const date = (value: string) => {
   const d = new Date(value);
@@ -201,11 +202,12 @@ export default function Referrals() {
     } finally { setCreating(false); }
   };
 
+  useAgentTarget(view?.code ? 'referrals.code' : '', { measure: () => measureNode(codeInput.current), meta: { label: 'Your referral ID', kind: 'text', value: view?.code ?? '' } });
   useAgentTarget('referrals.copy-code', { measure: () => measureNode(copyRef.current), activate: () => { if (!disabled && view?.code) void copyCode(); }, meta: { label: 'Copy referral code button', kind: 'button' } });
   useAgentTarget('referrals.share', { measure: () => measureNode(shareRef.current), activate: () => { if (!disabled && view?.code) void sharePermanent(); }, meta: { label: 'Share invite button', kind: 'button' } });
   useAgentTarget('referrals.filter-successful', { measure: () => measureNode(chipSuccessfulRef.current), activate: () => changeFilter('successful'), meta: { label: 'Successful referrals filter', kind: 'button' } });
   useAgentTarget('referrals.filter-pending', { measure: () => measureNode(chipPendingRef.current), activate: () => changeFilter('pending'), meta: { label: 'Pending invites filter', kind: 'button' } });
-  useAgentTarget('referrals.private-note', { measure: () => measureNode(noteInputRef.current), focus: () => noteInputRef.current?.focus(), setText: (value) => { setLabel(value.slice(0, 48)); setCreated(null); setFailedKey(null); }, meta: { label: 'Private note box', kind: 'input' } });
+  useAgentTarget('referrals.private-note', { measure: () => measureNode(noteInputRef.current), focus: () => noteInputRef.current?.focus(), setText: (value) => { setLabel(value.slice(0, 48)); setCreated(null); setFailedKey(null); }, meta: { label: 'Private note box', kind: 'input', value: label } });
   // SENSITIVE: creating an invite commits on the server — measure only, a human taps it.
   useAgentTarget('referrals.create-invite', { measure: () => measureNode(createRef.current), meta: { label: 'Create invite and share button', kind: 'sensitive' } });
   useAgentTarget('referrals.load-more', { measure: () => measureNode(loadMoreRef.current), activate: () => { if (!loadingMore && activeCursor) void loadHistory(filter, false, activeCursor); }, meta: { label: 'Load more referrals button', kind: 'button' } });
@@ -213,9 +215,10 @@ export default function Referrals() {
   useAgentTarget('referrals.retry-history', { measure: () => measureNode(retryHistoryRef.current), activate: () => { void loadHistory(filter, true); }, meta: { label: 'Try again loading referrals history button', kind: 'button' } });
 
   const visibleError = error || actionError;
+  const agentScroll = useAgentScrollView({ listId: 'referrals', items: activeItems.map(item => ({ key: item.id, label: pickLabel(item) || 'Referral' })), targetIdFor: (key) => `referrals.share-again:${key}` });
   return (
     <Screen>
-      <ScrollView
+      <ScrollView {...agentScroll.props}
         contentContainerStyle={[shared.scroll, { paddingTop: insets.top + 12, flexGrow: 1 }]}
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} tintColor={colors.green} />}

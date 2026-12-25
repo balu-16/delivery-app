@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import { BackButton } from '@/components/connected/BackButton';
 import { AppText } from '@/components/ui/AppText';
 import { colors, fonts } from '@/constants/theme';
+import { MiloTypeButton } from '@/components/connected/MiloTypeButton';
 
 /**
  * VX8-4: the back affordance now lives in BackButton (shared fallback:
@@ -17,6 +18,7 @@ export function PageHeader({ title, sub, onBack, fallbackHref }: { title: string
         <AppText style={styles.title}>{title}</AppText>
         {sub ? <AppText style={styles.sub}>{sub}</AppText> : null}
       </View>
+      <MiloTypeButton />
     </View>
   );
 }

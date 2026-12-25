@@ -9,6 +9,13 @@ export function metaAssistantConfigured(config: ConfigService): boolean {
   return Boolean(config.get('META_API_KEY') && config.get('META_BASE_URL'));
 }
 
+/** Label of the primary model the factory resolves (Meta when configured). */
+export function configuredModelLabel(config: ConfigService): string {
+  if (metaAssistantConfigured(config))
+    return `meta/${config.get('META_MODEL')?.trim() || META_DEFAULT_MODEL}`;
+  return `${config.get('LLM_PROVIDER') || 'none'}/${config.get('LLM_MODEL') || 'none'}`;
+}
+
 function apiKeyFor(provider: string, config: ConfigService): string {
   if (provider === 'bedrock') return '';
   if (provider === 'meta') return config.get('META_API_KEY');
@@ -60,18 +67,26 @@ async function buildModel(provider: string, modelName: string, config: ConfigSer
   return model;
 }
 
-/** Provider-specific configuration is confined to this factory. */
+/** Provider-specific configuration is confined to this factory. Labels name
+ *  the models actually built, for logs and usage records. */
 export async function createAssistantModel(config: ConfigService) {
   const provider = config.get('LLM_PROVIDER');
   const metaConfigured = metaAssistantConfigured(config);
   if (provider === 'fake' && !metaConfigured) {
     if (config.get('NODE_ENV') === 'production') throw new Error('FAKE_MODEL_IN_PRODUCTION');
-    return { model: new ScriptedChatModel(), fallback: undefined };
+    return {
+      model: new ScriptedChatModel(),
+      fallback: undefined,
+      modelLabel: 'fake/scripted',
+      fallbackLabel: undefined,
+    };
   }
   if (!provider && !metaConfigured) throw new Error('AGENT_NOT_CONFIGURED');
 
   let legacyModel: Awaited<ReturnType<typeof buildModel>> | undefined;
   let legacyFallbackModel: Awaited<ReturnType<typeof buildModel>> | undefined;
+  let legacyLabel: string | undefined;
+  let legacyFallbackLabel: string | undefined;
   let legacyError: unknown;
   // LLM_PROVIDER=meta selects the meta primary directly (META_MODEL, no
   // LLM_MODEL required); the legacy/provider=nvidia wiring remains the
@@ -81,8 +96,12 @@ export async function createAssistantModel(config: ConfigService) {
       const modelName = config.get('LLM_MODEL');
       if (!modelName) throw new Error('AGENT_NOT_CONFIGURED');
       legacyModel = await buildModel(provider, modelName, config);
+      legacyLabel = `${provider}/${modelName}`;
       const fallbackName = config.get('LLM_FALLBACK_MODEL');
-      if (fallbackName) legacyFallbackModel = await buildModel(provider, fallbackName, config);
+      if (fallbackName) {
+        legacyFallbackModel = await buildModel(provider, fallbackName, config);
+        legacyFallbackLabel = `${provider}/${fallbackName}`;
+      }
     } catch (error) {
       legacyError = error;
       if (!metaConfigured) throw error;
@@ -93,6 +112,7 @@ export async function createAssistantModel(config: ConfigService) {
     const metaModelName = config.get('META_MODEL')?.trim() || META_DEFAULT_MODEL;
     const metaModel = await buildModel('meta', metaModelName, config);
     let fallback = legacyModel ?? legacyFallbackModel;
+    let fallbackLabel = legacyModel ? legacyLabel : legacyFallbackLabel;
     // Meta Ember is the primary; NVIDIA is the automatic fallback when a
     // key is configured and no legacy fallback model was built. A fallback
     // build failure must never take the primary path down with it.
@@ -101,13 +121,20 @@ export async function createAssistantModel(config: ConfigService) {
         const fallbackName =
           config.get('LLM_FALLBACK_MODEL')?.trim() || 'nvidia/nemotron-3.5-super-vl-120b-a12b';
         fallback = await buildModel('nvidia', fallbackName, config);
+        fallbackLabel = `nvidia/${fallbackName}`;
       } catch {
         fallback = undefined;
+        fallbackLabel = undefined;
       }
     }
-    return { model: metaModel, fallback };
+    return { model: metaModel, fallback, modelLabel: `meta/${metaModelName}`, fallbackLabel };
   }
   if (!legacyModel)
     throw legacyError instanceof Error ? legacyError : new Error('AGENT_NOT_CONFIGURED');
-  return { model: legacyModel, fallback: legacyFallbackModel };
+  return {
+    model: legacyModel,
+    fallback: legacyFallbackModel,
+    modelLabel: legacyLabel ?? configuredModelLabel(config),
+    fallbackLabel: legacyFallbackLabel,
+  };
 }

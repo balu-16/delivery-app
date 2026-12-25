@@ -21,18 +21,18 @@ import { ORDER_CONFIRMATION_WAIT } from '@/src/store/checkout-recovery';
 /** Saved-address card: registers as a screen-agent target while listed. */
 function SavedAddressCard({ addressId, line1, subText, selected, locationNeeded, active, onChoose }: { addressId: string; line1: string; subText: string; selected: boolean; locationNeeded: boolean; active: boolean; onChoose: () => void }) {
   const ref = useRef<ComponentRef<typeof Pressable>>(null);
-  useAgentTarget(active ? `address.card:${addressId}` : '', { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Saved address ${line1}`, kind: 'button' } });
+  useAgentTarget(active ? `address-panel.card:${addressId}` : '', { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Saved address ${line1}`, kind: 'button' }, overlay: true });
   return <Pressable ref={ref} onPress={onChoose} accessibilityRole="button" accessibilityLabel={line1}><Card><AppText style={shared.label}>{line1} {selected ? '✓' : ''}</AppText><AppText style={shared.muted}>{subText}</AppText>{locationNeeded && <AppText style={styles.error}>Location needed · Tap to confirm</AppText>}</Card></Pressable>;
 }
 
 /** Place-search suggestion row: registers as a screen-agent target. */
 function PlaceSuggestionRow({ suggestionId, description, onChoose }: { suggestionId: string; description: string; onChoose: () => void }) {
   const ref = useRef<ComponentRef<typeof Pressable>>(null);
-  useAgentTarget(`address.suggestion:${suggestionId}`, { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Select place ${description}`, kind: 'button' } });
+  useAgentTarget(`address-panel.suggestion:${suggestionId}`, { measure: () => measureNode(ref.current), activate: onChoose, meta: { label: `Select place ${description}`, kind: 'button' }, overlay: true });
   return <Pressable ref={ref} onPress={onChoose} accessibilityRole="button" accessibilityLabel={`Select ${description}`}><AppText style={shared.body}>{description}</AppText></Pressable>;
 }
 
-export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocationConfirmed }: { visible: boolean; onClose: () => void; onAddressSaved?: (addressId: string) => void; onLocationConfirmed?: (addressId: string) => void; seed?: { addressId?: string; line1?: string; line2?: string; pincode?: string; phone?: string; contact?: string; focus?: 'line1' | 'pincode' | 'phone' } }) {
+export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocationConfirmed }: { visible: boolean; onClose: () => void; onAddressSaved?: (addressId: string) => void; onLocationConfirmed?: (addressId: string) => void; seed?: { addressId?: string; line1?: string; line2?: string; pincode?: string; phone?: string; contact?: string; focus?: 'line1' | 'pincode' | 'phone'; add?: boolean } }) {
   const addresses = useCustomer(state => state.addresses);
   const selectedAddress = useCustomer(state => state.selectedAddress);
   const locationRequired = useCustomer(state => state.locationRequired);
@@ -188,7 +188,7 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
     if (seed?.pincode) setPincode(seed.pincode);
     if (seed?.phone) setPhone(seed.phone);
     if (seed?.contact) setContact(seed.contact);
-    if (seed?.line1 || seed?.pincode || seed?.focus) setAdding(true);
+    if (seed?.line1 || seed?.pincode || seed?.focus || seed?.add) setAdding(true);
     if (seed?.focus === 'phone') setErrors({ phone: 'Enter the 10-digit mobile number. +91 is added for you.' });
     if (seed?.focus === 'pincode') setErrors({ pincode: 'Enter the 6-digit pincode.' });
     if (seed?.focus === 'line1') setErrors({ line1: 'Enter the street address.' });
@@ -212,24 +212,24 @@ export function AddressPanel({ visible, onClose, seed, onAddressSaved, onLocatio
   const openSettingsRef = useRef<ComponentRef<typeof Pressable>>(null);
   const privacyLinkRef = useRef<ComponentRef<typeof Pressable>>(null);
   const panelActive = visible && adding;
-  useAgentTarget(panelActive ? 'address.contact' : '', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); }, meta: { label: 'Contact name field', kind: 'input' } });
-  useAgentTarget(panelActive ? 'address.line1' : '', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); }, meta: { label: 'Address line 1 field', kind: 'input' } });
-  useAgentTarget(panelActive ? 'address.line2' : '', { measure: () => measureNode(line2Ref.current), focus: () => line2Ref.current?.focus(), setText: (value) => { setLine2(value.slice(0, 200)); clearField('line2'); }, meta: { label: 'Address line 2 field', kind: 'input' } });
-  useAgentTarget(panelActive ? 'address.pincode' : '', { measure: () => measureNode(pincodeRef.current), focus: () => pincodeRef.current?.focus(), setText: (value) => { setPincode(value.slice(0, 6)); clearField('pincode'); }, meta: { label: 'PIN code field', kind: 'input' } });
-  useAgentTarget(panelActive ? 'address.phone' : '', { measure: () => measureNode(phoneRef.current), focus: () => phoneRef.current?.focus(), setText: (value) => { setPhone(indianPhoneInput(value.slice(0, 15))); clearField('phone'); }, meta: { label: 'Phone number field', kind: 'input' } });
-  useAgentTarget(panelActive ? 'address.save' : '', { measure: () => measureNode(saveRef.current), meta: { label: 'Save address button', kind: 'sensitive' } });
-  useAgentTarget(visible && !adding ? 'address.add-new' : '', { measure: () => measureNode(addNewRef.current), activate: () => setAdding(true), meta: { label: 'Add new address button', kind: 'button' } });
-  useAgentTarget(panelActive ? 'address.place-search' : '', { measure: () => measureNode(placeSearchRef.current), focus: () => placeSearchRef.current?.focus(), setText: (v) => onSearchChange(v.slice(0, 200)), submit: () => runSearch(searchQuery), meta: { label: 'Search places box', kind: 'input' } });
-  useAgentTarget(panelActive ? 'address.use-location' : '', { measure: () => measureNode(useLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' } });
-  useAgentTarget(visible && confirming && !adding ? 'address.confirm-use-location' : '', { measure: () => measureNode(confirmLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' } });
+  useAgentTarget(panelActive ? 'address-panel.contact' : '', { measure: () => measureNode(contactRef.current), focus: () => contactRef.current?.focus(), setText: (value) => { setContact(value.slice(0, 120)); clearField('contact'); }, meta: { label: 'Contact name field', kind: 'input', value: contact }, overlay: true });
+  useAgentTarget(panelActive ? 'address-panel.line1' : '', { measure: () => measureNode(line1Ref.current), focus: () => line1Ref.current?.focus(), setText: (value) => { setLine1(value.slice(0, 200)); clearField('line1'); }, meta: { label: 'Address line 1 field', kind: 'input', value: line1 }, overlay: true });
+  useAgentTarget(panelActive ? 'address-panel.line2' : '', { measure: () => measureNode(line2Ref.current), focus: () => line2Ref.current?.focus(), setText: (value) => { setLine2(value.slice(0, 200)); clearField('line2'); }, meta: { label: 'Address line 2 field', kind: 'input', value: line2 }, overlay: true });
+  useAgentTarget(panelActive ? 'address-panel.pincode' : '', { measure: () => measureNode(pincodeRef.current), focus: () => pincodeRef.current?.focus(), setText: (value) => { setPincode(value.slice(0, 6)); clearField('pincode'); }, meta: { label: 'PIN code field', kind: 'input', value: pincode }, overlay: true });
+  useAgentTarget(panelActive ? 'address-panel.phone' : '', { measure: () => measureNode(phoneRef.current), focus: () => phoneRef.current?.focus(), setText: (value) => { setPhone(indianPhoneInput(value.slice(0, 15))); clearField('phone'); }, meta: { label: 'Phone number field', kind: 'input', value: phone }, overlay: true });
+  useAgentTarget(panelActive ? 'address-panel.save' : '', { measure: () => measureNode(saveRef.current), meta: { label: 'Save address button', kind: 'sensitive' }, overlay: true });
+  useAgentTarget(visible && !adding ? 'address-panel.add-new' : '', { measure: () => measureNode(addNewRef.current), activate: () => setAdding(true), meta: { label: 'Add new address button', kind: 'button' }, overlay: true });
+  useAgentTarget(panelActive ? 'address-panel.place-search' : '', { measure: () => measureNode(placeSearchRef.current), focus: () => placeSearchRef.current?.focus(), setText: (v) => onSearchChange(v.slice(0, 200)), submit: () => runSearch(searchQuery), meta: { label: 'Search places box', kind: 'input', value: searchQuery }, overlay: true });
+  useAgentTarget(panelActive ? 'address-panel.use-location' : '', { measure: () => measureNode(useLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' }, overlay: true });
+  useAgentTarget(visible && confirming && !adding ? 'address-panel.confirm-use-location' : '', { measure: () => measureNode(confirmLocRef.current), activate: () => { if (!locating) void locate(); }, meta: { label: 'Use current location button', kind: 'button' }, overlay: true });
   // SENSITIVE: confirming a location commits it — measure only, a human taps it (mirrors location-confirm.confirm).
-  useAgentTarget(visible && confirming && !adding ? 'address.confirm-location' : '', { measure: () => measureNode(confirmLocationRef.current), meta: { label: 'Confirm location button', kind: 'sensitive' } });
-  useAgentTarget(visible && confirming && !adding ? 'address.not-now' : '', { measure: () => measureNode(notNowRef.current), activate: () => { setConfirming(null); setPoint(null); setNotice(''); setError(''); onClose(); }, meta: { label: 'Not now button', kind: 'button' } });
-  useAgentTarget(panelActive && searchState === 'error' ? 'address.search-retry' : '', { measure: () => measureNode(searchRetryRef.current), activate: () => void runSearch(searchQuery), meta: { label: 'Retry address search button', kind: 'button' } });
-  useAgentTarget(panelActive ? 'address.cancel' : '', { measure: () => measureNode(cancelRef.current), activate: () => { setAdding(false); setErrors({}); setError(''); }, meta: { label: 'Cancel button', kind: 'button' } });
-  useAgentTarget(visible && !adding && !confirming && !!notice ? 'address.got-it' : '', { measure: () => measureNode(gotItRef.current), activate: () => { setNotice(''); onClose(); }, meta: { label: 'Got it button', kind: 'button' } });
-  useAgentTarget(visible && Object.values(errors).some(message => message?.startsWith('Allow location')) ? 'address.open-settings' : '', { measure: () => measureNode(openSettingsRef.current), activate: () => { void Linking.openSettings().catch(() => undefined); }, meta: { label: 'Open settings to allow location button', kind: 'button' } });
-  useAgentTarget(panelActive && !hasSearched ? 'address.privacy-link' : '', { measure: () => measureNode(privacyLinkRef.current), activate: () => void Linking.openURL('https://maps.olakrutrim.com/legal/platform-privacy-policy').catch(() => undefined), meta: { label: 'Ola privacy notice link', kind: 'button' } });
+  useAgentTarget(visible && confirming && !adding ? 'address-panel.confirm-location' : '', { measure: () => measureNode(confirmLocationRef.current), meta: { label: 'Confirm location button', kind: 'sensitive' }, overlay: true });
+  useAgentTarget(visible && confirming && !adding ? 'address-panel.not-now' : '', { measure: () => measureNode(notNowRef.current), activate: () => { setConfirming(null); setPoint(null); setNotice(''); setError(''); onClose(); }, meta: { label: 'Not now button', kind: 'button' }, overlay: true });
+  useAgentTarget(panelActive && searchState === 'error' ? 'address-panel.search-retry' : '', { measure: () => measureNode(searchRetryRef.current), activate: () => void runSearch(searchQuery), meta: { label: 'Retry address search button', kind: 'button' }, overlay: true });
+  useAgentTarget(panelActive ? 'address-panel.cancel' : '', { measure: () => measureNode(cancelRef.current), activate: () => { setAdding(false); setErrors({}); setError(''); }, meta: { label: 'Cancel button', kind: 'button' }, overlay: true });
+  useAgentTarget(visible && !adding && !confirming && !!notice ? 'address-panel.got-it' : '', { measure: () => measureNode(gotItRef.current), activate: () => { setNotice(''); onClose(); }, meta: { label: 'Got it button', kind: 'button' }, overlay: true });
+  useAgentTarget(visible && Object.values(errors).some(message => message?.startsWith('Allow location')) ? 'address-panel.open-settings' : '', { measure: () => measureNode(openSettingsRef.current), activate: () => { void Linking.openSettings().catch(() => undefined); }, meta: { label: 'Open settings to allow location button', kind: 'button' }, overlay: true });
+  useAgentTarget(panelActive && !hasSearched ? 'address-panel.privacy-link' : '', { measure: () => measureNode(privacyLinkRef.current), activate: () => void Linking.openURL('https://maps.olakrutrim.com/legal/platform-privacy-policy').catch(() => undefined), meta: { label: 'Ola privacy notice link', kind: 'button' }, overlay: true });
   const fieldError = (field: AddressField) => errors[field] ? <View><AppText accessibilityLiveRegion="polite" style={styles.error}>{errors[field]}</AppText>{errors[field]?.startsWith('Allow location') ? <Pressable ref={openSettingsRef} accessibilityRole="button" accessibilityLabel="Open settings to allow location" onPress={() => { void Linking.openSettings().catch(() => undefined); }}><AppText style={styles.settingsLink}>Open Settings</AppText></Pressable> : null}</View> : null;
   const savedRefresh = useRefresh(async () => {
     const userId = profile?.userId;

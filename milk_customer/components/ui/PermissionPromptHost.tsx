@@ -69,14 +69,18 @@ export function PermissionPromptHost() {
   const declineRef = useRef<ComponentRef<typeof View>>(null);
   // SENSITIVE: permission allow/decline is a human security decision —
   // measure only, never tapped by the agent.
-  useAgentTarget(req ? 'permission.allow' : '', { measure: () => measureNode(allowRef.current), meta: { label: `${req?.allowLabel ?? 'Allow'} button`, kind: 'sensitive' } });
-  useAgentTarget(req ? 'permission.decline' : '', { measure: () => measureNode(declineRef.current), meta: { label: `${req?.declineLabel ?? 'Not now'} button`, kind: 'sensitive' } });
+  const messageRef = useRef<ComponentRef<typeof View>>(null);
+  // What the prompt asks, readable by the agent (it covers the screen).
+  useAgentTarget(req ? 'permission.message' : '', { measure: () => measureNode(messageRef.current), meta: { label: `Permission prompt: ${req?.title ?? ''} — ${req?.message ?? ''}`.slice(0, 160), kind: 'text' }, anyRoute: true, overlay: true });
+  useAgentTarget(req ? 'permission.allow' : '', { measure: () => measureNode(allowRef.current), meta: { label: `${req?.allowLabel ?? 'Allow'} button`, kind: 'sensitive' }, anyRoute: true, overlay: true });
+  useAgentTarget(req ? 'permission.decline' : '', { measure: () => measureNode(declineRef.current), meta: { label: `${req?.declineLabel ?? 'Not now'} button`, kind: 'sensitive' }, anyRoute: true, overlay: true });
 
   if (!req) return null;
   return (
     <Modal visible transparent statusBarTranslucent animationType="none" onRequestClose={() => settle(false)}>
       <View style={styles.root}>
         <Animated.View style={[styles.backdropFill, backdropStyle]}>
+          {/* agent-exempt: backdrop duplicates permission.decline (a human-only choice) */}
           <Pressable style={StyleSheet.absoluteFill} onPress={() => settle(false)} accessibilityLabel="Not now" />
         </Animated.View>
         <Animated.View
@@ -86,8 +90,8 @@ export function PermissionPromptHost() {
           <View style={styles.iconWrap}>
             <Ionicons name={(req.icon ?? 'notifications-outline') as IconName} size={26} color={colors.green} />
           </View>
-          <AppText style={styles.title}>{req.title}</AppText>
-          <AppText style={styles.body}>{req.message}</AppText>
+          <View ref={messageRef}><AppText style={styles.title}>{req.title}</AppText>
+          <AppText style={styles.body}>{req.message}</AppText></View>
           <View ref={allowRef}><Button label={req.allowLabel} fullWidth onPress={() => settle(true)} /></View>
           <View ref={declineRef}><Button label={req.declineLabel} variant="ghost" fullWidth onPress={() => settle(false)} /></View>
         </Animated.View>

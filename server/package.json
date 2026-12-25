@@ -26,6 +26,8 @@
     "migrate:down": "node --env-file-if-exists=.env --import tsx scripts/migrate.ts --down",
     "agent:evals:live": "tsc -p tsconfig.json --outDir artifacts/eval-build --sourceMap false --declaration false --incremental false && node --env-file-if-exists=.env artifacts/eval-build/scripts/agent-live-evals.js",
     "agent:checkpoints": "node --env-file-if-exists=.env --import tsx scripts/agent-checkpoints.ts",
+    "agent:screen-replay": "node --env-file-if-exists=.env --import tsx scripts/agent-screen-replay.ts",
+    "agent:screen-eval": "node --env-file-if-exists=.env --import tsx scripts/agent-screen-eval.ts",
     "seed": "node --env-file-if-exists=.env --import tsx scripts/seed.ts",
     "openapi:export": "pnpm build && node scripts/openapi-export.mjs",
     "audit:dependencies": "pnpm audit --audit-level high",

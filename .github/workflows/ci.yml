@@ -158,6 +158,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Typecheck
         run: pnpm exec tsc --noEmit
+      - name: Lint
+        run: pnpm lint
+      - name: Agent screen manifest is in sync with the server copy
+        run: node scripts/sync-agent-manifest.mjs --check
       - name: Generated API types are in sync with server contract
         run: |
           pnpm api:generate
@@ -221,3 +225,22 @@ jobs:
         run: npm run typecheck
       - name: Tests
         run: npm test
+  store-manager:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server/store_manager_web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+          cache: pnpm
+          cache-dependency-path: server/store_manager_web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
